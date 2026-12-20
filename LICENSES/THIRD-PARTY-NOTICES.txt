@@ -31,7 +31,7 @@ Summary of modifications (per Apache-2.0 Section 4(b)):
   registry key `HKCU\Software\BopoMolaMini`, data directory
   `%LOCALAPPDATA%\BopoMolaMini`, and binary names) for side-by-side operation.
 - Replaced the WinUI 3 / Windows App SDK settings application with a Rust/Slint
-  settings application (`crates/settings`).
+  settings application (`apps/settings`).
 - Removed macOS, Linux, Windows ARM64, auto-updater, diagnostic logging, C ABI,
   and WiX MSI installer components.
 - Adjusted default input behaviors (e.g., pre-tone exact lowercase English
@@ -270,7 +270,7 @@ Attribution: Chewing project contributors (`libchewing-data`).
 ================================================================================
 
 Source:  https://slint.dev/ (SixtyFPS GmbH)
-Used in: `bopomola-mini-settings.exe` (`crates/settings`)
+Used in: `bopomola-mini-settings.exe` (`apps/settings`)
 License: LicenseRef-Slint-Royalty-free-2.0 (full text in
          `LICENSES/Slint-Royalty-free-2.0.md`)
 

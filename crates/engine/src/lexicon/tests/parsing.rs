@@ -129,12 +129,10 @@ fn forms_apply_order_and_reading_condition() {
     }
 }
 
-/// The shipped table (eval/forms.tsv) on the cases of docs/spec/evaluation.md §3, judged as the scorer does: Lenient, then Forms.
 #[test]
-fn forms_shipped_table_cases() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let f = Forms::parse(&std::fs::read_to_string(root.join("eval/forms.tsv")).unwrap()).unwrap();
-    let l = Lenient::parse(&std::fs::read_to_string(root.join("eval/variants.tsv")).unwrap()).unwrap();
+fn lenient_then_forms_chains_variants_and_reading_conditions() {
+    let f = Forms::parse("# forms\nword\t姊姊\t姐姐\nchar\t濕\t溼\tㄕ\nchar\t沈\t沉\tㄔㄣˊ\n").unwrap();
+    let l = Lenient::parse("# variants\n臺北\t台北\n").unwrap();
     let same = |a: &str, b: &str, syls: &[&str]| f.apply(&l.apply(a), &v(syls)) == f.apply(&l.apply(b), &v(syls));
     assert!(same("潮濕", "潮溼", &["ㄔㄠˊ", "ㄕ"]));
     assert!(!same("潮濕", "潮溼", &["ㄔㄠˊ", "ㄒㄧˊ"]), "濕 read ㄒㄧˊ is not swapped");
@@ -142,6 +140,7 @@ fn forms_shipped_table_cases() {
     assert!(same("沈", "沉", &["ㄔㄣˊ"]));
     assert!(same("姐姐", "姊姊", &["ㄐㄧㄝˇ", "ㄐㄧㄝ˙"]));
     assert!(!same("小姐", "小姊", &["ㄒㄧㄠˇ", "ㄐㄧㄝˇ"]));
+    assert!(same("臺北潮濕", "台北潮溼", &["ㄊㄞˊ", "ㄅㄟˇ", "ㄔㄠˊ", "ㄕ"]));
 }
 
 #[test]

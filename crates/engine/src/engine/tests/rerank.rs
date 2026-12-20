@@ -2,23 +2,45 @@ use crate::engine::jobs::{pool_lists, Choice, JobWord, Stretch};
 use crate::engine::*;
 use crate::learn::SENTINEL;
 use crate::lm::{CappedLexicon, RecurGrams, SinitLayer};
+use crate::tinylm::tests::fixtures::{random_file_with_vocab, Store};
 use crate::tinylm::{manual_mask, RerankLevel, TinyLm};
 use crate::ManualSet;
 use std::collections::HashSet;
-use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-/// docs/spec/semantic-rerank.md §3.1.1 on `RerankJob::run`: hand-made stretches (one-word paths, given n-gram scores and SINIT weights, the context
-/// recurrence set of a ≥ 32-character context holding the pairs named) on the toy small model of eval/golden/tinylm-tiny; the stretch lists are made by
-/// `pool_lists`, the function `refresh_lm` makes them with.
 #[cfg(test)]
 mod pool_recur_tests {
     use super::*;
     use crate::lm::EPS_SINIT_FINE;
 
+    const VOCAB: &[char] = &['我', '們', '你', '好', '都', '他', '照', '趙', '兆', '甲', '去', '人', '的', '嗎', '丙'];
+
     fn toy() -> Arc<TinyLm> {
-        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../eval/golden/tinylm-tiny/tiny-int8.sjtl");
-        Arc::new(TinyLm::parse(&std::fs::read(p).unwrap()).unwrap())
+        static MODEL: OnceLock<Arc<TinyLm>> = OnceLock::new();
+        Arc::clone(MODEL.get_or_init(|| {
+            for seed in 1u64..=10_000 {
+                let m = TinyLm::parse(&random_file_with_vocab(Store::Int8, 1, 2, 16, 32, VOCAB, seed)).unwrap();
+                let ll0 = m.ll_many(&[("", "我們"), ("", "你好"), ("", "我好")]).unwrap();
+                let ll1 = m.ll_many(&[("", "我們好"), ("", "我都好"), ("", "我們他")]).unwrap();
+                let ll2 = m.ll_many(&[("", "我好"), ("", "他去"), ("", "你好")]).unwrap();
+                let ll3 = m.ll_many(&[("我們", "的嗎"), ("我們", "人去"), ("你好", "人去"), ("你好", "的嗎")]).unwrap();
+                let ll4 = m.ll_many(&[("", "我們他去"), ("", "我們你好")]).unwrap();
+                let alpha = 10.0 / (ll2[0] - ll2[2]);
+                if ll0[2] > ll0[0]
+                    && ll0[2] > ll0[1]
+                    && ll1[1] > ll1[0]
+                    && ll1[1] > ll1[2]
+                    && (ll2[0] - ll2[2]).abs() > 0.05
+                    && (-1.0 + alpha * ll2[0]) > (-2.0 + alpha * ll2[1])
+                    && ll3[0] > ll3[1]
+                    && ll3[2] > ll3[3]
+                    && ll4[0] != ll4[1]
+                {
+                    return Arc::new(m);
+                }
+            }
+            panic!("failed to construct deterministic toy TinyLm meeting test premises");
+        }))
     }
     /// The recurrence set of `pairs` behind 32 ASCII letters: a context of at least `POOL_RECUR_MIN_CHARS` scalar values.
     fn grams(pairs: &str) -> RecurGrams {
@@ -449,6 +471,13 @@ mod pool_recur_tests {
 mod async_rerank_tests {
     use super::*;
 
+    fn toy_tinylm() -> Arc<TinyLm> {
+        Arc::new(
+            TinyLm::parse(&random_file_with_vocab(Store::Int8, 1, 2, 16, 32, &['你', '好', '匿', '號', '霓', '嗎'], 1))
+                .unwrap(),
+        )
+    }
+
     #[test]
     fn flypy_apply_rerank_syncs_candidates_and_space_commits_reranked_text() {
         let mut lm_bytes = b"SJLM0001".to_vec();
@@ -515,6 +544,7 @@ mod async_rerank_tests {
                 sinit_diag: None,
                 key: String::new(),
             }],
+            trace: None,
         };
         let applied = e.apply_rerank(res).unwrap().expect("rerank applies on page 0 item 0");
         assert_eq!(applied.preedit, "匿號");
@@ -568,8 +598,7 @@ mod async_rerank_tests {
 ";
         let lex = Arc::new(Lexicon::parse(lex_text).unwrap());
         let capped = Arc::new(CappedLexicon::with_packs(lex.clone(), "", "", &lm, None).unwrap());
-        let toy_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../eval/golden/tinylm-tiny/tiny-int8.sjtl");
-        let tinylm = Arc::new(TinyLm::parse(&std::fs::read(toy_path).unwrap()).unwrap());
+        let tinylm = toy_tinylm();
 
         let mut e = Engine::with_lexicon(lex, Layout::Flypy);
         e.set_lm(lm, capped);
@@ -636,8 +665,7 @@ mod async_rerank_tests {
 ";
         let lex = Arc::new(Lexicon::parse(lex_text).unwrap());
         let capped = Arc::new(CappedLexicon::with_packs(lex.clone(), "", "", &lm, None).unwrap());
-        let toy_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../eval/golden/tinylm-tiny/tiny-int8.sjtl");
-        let tinylm = Arc::new(TinyLm::parse(&std::fs::read(toy_path).unwrap()).unwrap());
+        let tinylm = toy_tinylm();
 
         let mut e = Engine::with_lexicon(lex, Layout::Flypy);
         e.set_lm(lm, capped);
@@ -716,8 +744,7 @@ mod async_rerank_tests {
 ";
         let lex = Arc::new(Lexicon::parse(lex_text).unwrap());
         let capped = Arc::new(CappedLexicon::with_packs(lex.clone(), "", "", &lm, None).unwrap());
-        let toy_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../eval/golden/tinylm-tiny/tiny-int8.sjtl");
-        let tinylm = Arc::new(TinyLm::parse(&std::fs::read(toy_path).unwrap()).unwrap());
+        let tinylm = toy_tinylm();
 
         let mut e = Engine::with_lexicon(lex, Layout::Pinyin);
         e.set_lm(lm, capped);
@@ -761,6 +788,7 @@ mod async_rerank_tests {
                 sinit_diag: None,
                 key: String::new(),
             }],
+            trace: None,
         };
         assert!(e.apply_rerank(moved_res).unwrap().is_none(), "moved selection must reject apply_rerank");
 
@@ -778,6 +806,7 @@ mod async_rerank_tests {
                 sinit_diag: None,
                 key: String::new(),
             }],
+            trace: None,
         };
         assert!(e.apply_rerank(stale_res).unwrap().is_none(), "stale generation must reject apply_rerank");
 
@@ -794,6 +823,7 @@ mod async_rerank_tests {
                 sinit_diag: None,
                 key: String::new(),
             }],
+            trace: None,
         };
         let out = e.apply_rerank(ok_res).unwrap().expect("valid apply_rerank returns updated Output");
         assert_eq!(out.candidates[0], target_text);
@@ -813,6 +843,7 @@ mod async_rerank_tests {
                 sinit_diag: None,
                 key: String::new(),
             }],
+            trace: None,
         };
         assert!(e.apply_rerank(dup_res).unwrap().is_none(), "duplicate apply_rerank must be SHANJIE_NO_CHANGE");
         assert_eq!(e.pinyin.rerank_pool[0].0, target_text, "duplicate apply_rerank must not re-rotate rerank_pool");

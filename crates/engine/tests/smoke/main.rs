@@ -1,7 +1,7 @@
 mod mini_behaviors;
 
 use bopomola_engine::api::{CandidateConfig, EnglishConfig, KeyConfig, LiveConfig, PunctConfig, ToleranceConfig};
-use bopomola_engine::engine::{Engine, Key, KeyKind, Layout, Output, ResetMode, MOD_CONTROL, MOD_SHIFT};
+use bopomola_engine::engine::{Engine, Key, KeyKind, Layout, Output, ResetMode, MOD_CONTROL, MOD_SHIFT, PACK_ALL};
 use bopomola_engine::flypy::ShuangpinScheme;
 use bopomola_engine::learn::{Learner, Record, NEWWORD};
 use bopomola_engine::learn_store::{LearnStore, Opened, StoreError, FILE, HEADER, TMP};
@@ -16,7 +16,11 @@ fn lex_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/lexicon")
 }
 
-fn tiny_lex() -> Arc<Lexicon> {
+fn packs_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/packs")
+}
+
+pub(crate) fn tiny_lex() -> Arc<Lexicon> {
     Arc::new(
         Lexicon::parse(
             "ㄋㄧˇ 你 -1.0\nㄋㄧˇ 擬 -2.5\nㄏㄠˇ 好 -1.0\nㄏㄠˇ 豪 -3.0\nㄋㄧˇ-ㄏㄠˇ 你好 -0.5\nㄊㄞˊ 台 -1.2\nㄅㄟˇ 北 -1.2\nㄊㄞˊ-ㄅㄟˇ 台北 -0.6\n",
@@ -92,7 +96,8 @@ fn shuangpin_and_pinyin_compose_and_commit() {
     assert!(snap.candidates.iter().any(|c| c == "你"));
     let out = fly.key(Key::new(KeyKind::Space)).unwrap();
     assert!(out.handled);
-    assert!(out.commit.contains('你') || out.preedit.contains('你'));
+    assert_eq!(out.commit, "你");
+    assert!(out.preedit.is_empty());
 
     // Without an LM, Pinyin mode still buffers input cleanly and resets on Esc.
     let mut py = Engine::with_lexicon(tiny_lex(), Layout::Pinyin);
@@ -141,8 +146,8 @@ fn punctuation_layouts_ms_ctrl_backtick_and_keypad() {
 }
 
 #[test]
-fn prediction_row_toggles_and_abbreviation_settings_work() {
-    let mut e = Engine::new(&lex_dir(), Layout::Standard).unwrap();
+fn abbreviation_settings_without_lm_stay_in_normal_zhuyin_mode() {
+    let mut e = Engine::with_lexicon(tiny_lex(), Layout::Standard);
     e.set_prediction(true).unwrap();
     e.set_abbreviation(true).unwrap();
     e.set_pred_async(true);
@@ -150,7 +155,8 @@ fn prediction_row_toggles_and_abbreviation_settings_work() {
     let o1 = e.key(Key::ch('s', 0)).unwrap();
     let o2 = e.key(Key::ch('c', 0)).unwrap();
     assert!(o1.handled && o2.handled);
-    assert!(!o2.preedit.is_empty());
+    assert_eq!(o2.preedit, "ㄏ");
+    assert!(e.take_pred_job().is_none());
 
     let after = e.set_abbreviation(false).unwrap();
     assert!(after.handled);
@@ -159,8 +165,15 @@ fn prediction_row_toggles_and_abbreviation_settings_work() {
 }
 
 #[test]
+fn packs_all_and_protect_tables_load_cleanly() {
+    let pdir = packs_dir();
+    let _ = Engine::new_with_packs(&lex_dir(), Layout::Standard, Some((&pdir, PACK_ALL))).unwrap();
+    assert!(Engine::new_with_packs(&lex_dir(), Layout::Standard, Some((&pdir, 1u32 << 31))).is_err());
+}
+
+#[test]
 fn api_live_config_apply_and_apply_changes_update_behavior() {
-    let mut engine = Engine::new(&lex_dir(), Layout::Standard).unwrap();
+    let mut engine = Engine::with_lexicon(tiny_lex(), Layout::Standard);
     let live0 = default_live();
     engine.apply(&live0).unwrap();
     assert_eq!(engine.key(Key::ch('\'', 0)).unwrap().preedit, "‘");

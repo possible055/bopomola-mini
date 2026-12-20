@@ -4,14 +4,14 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$cratesDir = Join-Path $root 'crates'
+$sourceDirs = @('apps', 'crates') | ForEach-Object { Join-Path $root $_ }
 
 $violations = @()
 $maxSeen = 0
 $maxFile = ''
 $checked = 0
 
-Get-ChildItem -Path $cratesDir -Recurse -File -Filter '*.rs' |
+Get-ChildItem -Path $sourceDirs -Recurse -File -Filter '*.rs' |
     Where-Object { $_.FullName -notmatch '\\target\\' } |
     ForEach-Object {
         $checked++
@@ -34,4 +34,4 @@ if ($violations.Count -gt 0) {
     exit 1
 }
 
-Write-Host ("OK: {0} Rust files checked under crates/; max is {1} lines ({2}), limit is {3}." -f $checked, $maxSeen, $maxFile, $MaxLines)
+Write-Host ("OK: {0} Rust files checked under apps/ and crates/; max is {1} lines ({2}), limit is {3}." -f $checked, $maxSeen, $maxFile, $MaxLines)

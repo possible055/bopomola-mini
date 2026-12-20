@@ -1,6 +1,4 @@
-use std::path::Path;
-
-use super::fixtures::{mia, random_file, rnd, strs, test_cands, tiny_colloquial, MIA};
+use super::fixtures::{mia, random_file, random_file_with_vocab, rnd, strs, test_cands, tiny_colloquial, Store, MIA};
 use crate::learn::SENTINEL;
 use crate::lm::{Profile, SinitLayer};
 use crate::tinylm::{
@@ -57,11 +55,15 @@ fn a_masked_candidate_cannot_win_but_still_counts_for_the_gate() {
     assert_eq!(pick_masked(&[0.0, -3.0, -3.5], &[-9.0, 0.0, 0.0], 1.0, 2.0, 0.0, &[false, true, false], &[]), 0);
     // delta still applies to the best unmasked candidate
     assert_eq!(pick_masked(&ng, &ll, 1.0, 2.0, 1.5, &[false, true, false], &[]), 0, "gain 1 below delta 1.5");
-    // the real rerank: the toy model scores, the mask follows `manual_mask`
-    let toy = TinyLm::parse(
-        &std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../eval/golden/tinylm-tiny/tiny-int8.sjtl"))
-            .unwrap(),
-    )
+    let toy = TinyLm::parse(&random_file_with_vocab(
+        Store::Int8,
+        1,
+        2,
+        16,
+        32,
+        &['米', '雅', '歌', '亞', '哥'],
+        0x2545_f491_4f6c_dd1du64,
+    ))
     .unwrap();
     let cands = ["米雅歌", "米亞哥", "米雅歌"];
     let (a, b) = toy

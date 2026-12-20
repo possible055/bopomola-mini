@@ -5,13 +5,15 @@ mod inference;
 mod load;
 pub mod rerank;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
+pub mod trace;
 mod weights;
 
 pub use compute::rowpool;
 pub use inference::RerankPending;
 pub use load::TinyLm;
 pub use rerank::{broken_curated_counts, manual_mask, pick, pick_masked, pick_masked_penalized, Learning, GAMMA_SPLIT};
+pub use trace::TinyLmTraceStats;
 
 use std::fmt;
 

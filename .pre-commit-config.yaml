@@ -92,7 +92,7 @@ repos:
         language: system
         entry: rustfmt --config-path rustfmt.toml --check
         types: [rust]
-        files: ^crates/.*\.rs$
+        files: ^(apps|crates)/.*\.rs$
         groups: [rust]
         priority: 20
 
@@ -101,7 +101,7 @@ repos:
         language: system
         entry: pwsh -NoProfile -NonInteractive -File scripts/check-file-lines.ps1
         types: [rust]
-        files: ^crates/.*\.rs$
+        files: ^(apps|crates)/.*\.rs$
         pass_filenames: false
         groups: [rust]
         priority: 20
@@ -128,8 +128,8 @@ repos:
       - id: cargo-test-engine-smoke
         name: "[rust] test (engine smoke & index)"
         language: system
-        entry: pwsh -NoProfile -NonInteractive -Command "cargo test --locked -p bopomola-engine --test smoke; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; cargo test --locked -p bopomola-devtool --test index_build"
-        files: ^(crates/(engine|devtool|shuangpin)/.*|data/lexicon/.*|Cargo\.(toml|lock))$
+        entry: cargo test --locked -p bopomola-engine --test smoke --test index_build
+        files: ^(crates/(engine|shuangpin)/.*|data/(lexicon|packs)/.*|Cargo\.(toml|lock))$
         pass_filenames: false
         groups: [rust]
         priority: 41

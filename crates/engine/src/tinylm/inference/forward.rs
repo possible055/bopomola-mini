@@ -4,6 +4,7 @@ use crate::tinylm::compute::kernel::{
 use crate::tinylm::compute::rowpool;
 use crate::tinylm::inference::{ensure_len, mul_checked, Scratch};
 use crate::tinylm::load::TinyLm;
+use crate::tinylm::trace;
 use crate::tinylm::weights::{Matrix, Weights};
 use crate::tinylm::Backend;
 
@@ -21,11 +22,16 @@ impl TinyLm {
         let proj = ensure_len(&mut scratch.proj, rd);
         let big = ensure_len(&mut scratch.big, big_need);
 
+        let t_emb = trace::start();
         let mut e = vec![0f32; d];
         for (r, &id) in ids.iter().enumerate() {
             self.emb_row(id as usize, &mut e);
             let p = &self.pos[r % t * d..][..d];
             x[r * d..(r + 1) * d].iter_mut().zip(e.iter().zip(p)).for_each(|(o, (a, b))| *o = a + b);
+        }
+        if t_emb.is_some() {
+            let dt = trace::elapsed_us(t_emb);
+            trace::record(|st| st.emb_us += dt);
         }
         let scale = (dh as f32).sqrt();
         let mut s = vec![0f32; t];
@@ -35,8 +41,14 @@ impl TinyLm {
             {
                 let (qkv, att) = seg0.split_at_mut(mul_checked(3, rd));
                 bias_rows_into(&l.qkv_b, rows, qkv);
+                let t_ln = trace::start();
                 layer_norm_into(x, &l.ln1_w, &l.ln1_b, ln);
+                if t_ln.is_some() {
+                    let dt = trace::elapsed_us(t_ln);
+                    trace::record(|st| st.layernorm_us += dt);
+                }
                 self.mul(be, ln, &l.qkv_w, qkv, (rows, d, 3 * d), false);
+                let t_att = trace::start();
                 att.fill(0.0);
                 for (b, &len) in lens.iter().enumerate() {
                     for hd in 0..h {
@@ -58,19 +70,38 @@ impl TinyLm {
                         }
                     }
                 }
+                if t_att.is_some() {
+                    let dt = trace::elapsed_us(t_att);
+                    trace::record(|st| st.attn_us += dt);
+                }
                 bias_rows_into(&l.proj_b, rows, proj);
                 self.mul(be, att, &l.proj_w, proj, (rows, d, d), false);
                 x.iter_mut().zip(proj.iter()).for_each(|(a, b)| *a += b);
             }
             bias_rows_into(&l.fc1_b, rows, fc1);
+            let t_ln2 = trace::start();
             layer_norm_into(x, &l.ln2_w, &l.ln2_b, ln);
+            if t_ln2.is_some() {
+                let dt = trace::elapsed_us(t_ln2);
+                trace::record(|st| st.layernorm_us += dt);
+            }
             self.mul(be, ln, &l.fc1_w, fc1, (rows, d, 4 * d), false);
+            let t_gelu = trace::start();
             gelu_into(be, fc1, seg0, tanh_buf);
+            if t_gelu.is_some() {
+                let dt = trace::elapsed_us(t_gelu);
+                trace::record(|st| st.gelu_us += dt);
+            }
             bias_rows_into(&l.fc2_b, rows, proj);
             self.mul(be, fc1, &l.fc2_w, proj, (rows, 4 * d, d), false);
             x.iter_mut().zip(proj.iter()).for_each(|(a, b)| *a += b);
         }
+        let t_lnf = trace::start();
         layer_norm_into(x, &self.lnf_w, &self.lnf_b, ln);
+        if t_lnf.is_some() {
+            let dt = trace::elapsed_us(t_lnf);
+            trace::record(|st| st.layernorm_us += dt);
+        }
     }
 
     /// Row `id` of the embedding (d values) into `out`. An int8 embedding reads just that one row
@@ -125,13 +156,29 @@ impl TinyLm {
                 let mut loan = self.borrow_weight_scratch();
                 let ws = loan.as_mut();
                 let q = ws.q_buf.ensure_len(n_elems);
+                let t_io = trace::start();
                 self.raw.read_exact_at(*at, q);
+                if t_io.is_some() {
+                    let dt = trace::elapsed_us(t_io);
+                    trace::record(|st| {
+                        st.linear_q8_read_us += dt;
+                        st.linear_q8_read_bytes += n_elems as u64;
+                    });
+                }
+                let t_gemm = trace::start();
                 let ran = match rowpool::current() {
                     Some(pool) if !trans_b && be == Backend::Plain => {
                         pool.gemm_q8(selected_kernel(), a, q, scales, c, dims)
                     }
                     _ => gemm_q8(selected_kernel(), a, q, scales, c, dims, trans_b),
                 };
+                if t_gemm.is_some() {
+                    let dt = trace::elapsed_us(t_gemm);
+                    trace::record(|st| {
+                        st.linear_gemm_us += dt;
+                        st.linear_gemm_calls += 1;
+                    });
+                }
                 // In release too: a kernel that did not run would leave `c` at the bias and pass it on as the result.
                 assert!(ran, "the selected kernel is one this CPU has");
             }
@@ -151,10 +198,18 @@ impl TinyLm {
     ) {
         // docs/spec/semantic-rerank.md §2.4: the not-transposed product splits by rows when this thread is in a pool's scope, on the portable
         // path only.
+        let t_gemm = trace::start();
         let ran = match rowpool::current() {
             Some(pool) if !trans_b && be == Backend::Plain => pool.gemm_q8(selected_kernel(), a, q, scales, c, dims),
             _ => gemm_q8(selected_kernel(), a, q, scales, c, dims, trans_b),
         };
+        if t_gemm.is_some() {
+            let dt = trace::elapsed_us(t_gemm);
+            trace::record(|st| {
+                st.linear_gemm_us += dt;
+                st.linear_gemm_calls += 1;
+            });
+        }
         // In release too: a kernel that did not run would leave `c` at the bias and pass it on as the result.
         assert!(ran, "the selected kernel is one this CPU has");
     }
@@ -167,9 +222,21 @@ impl TinyLm {
             map.get(at..at.saturating_add(n_elems)).unwrap_or_else(|| panic!("{}", crate::block_cache::IO_PANIC_MSG))
         };
         match &w.w {
-            Weights::F32(b) => gemm(Backend::Plain, a, b, c, dims, true),
+            Weights::F32(b) => {
+                let t_g = trace::start();
+                gemm(Backend::Plain, a, b, c, dims, true);
+                if t_g.is_some() {
+                    let dt = trace::elapsed_us(t_g);
+                    trace::record(|st| st.logits_gemm_us += dt);
+                }
+            }
             Weights::Q8 { at, scales } => {
+                let t_g = trace::start();
                 let ran = gemm_q8(selected_kernel(), a, q_of(*at), scales, c, dims, true);
+                if t_g.is_some() {
+                    let dt = trace::elapsed_us(t_g);
+                    trace::record(|st| st.logits_gemm_us += dt);
+                }
                 assert!(ran, "the selected kernel is one this CPU has");
             }
         }
@@ -210,7 +277,17 @@ impl TinyLm {
                     let off = at
                         .checked_add(mul_checked(chunk0, k))
                         .unwrap_or_else(|| panic!("{}", crate::block_cache::IO_PANIC_MSG));
+                    let t_io = trace::start();
                     self.raw.read_exact_at(off, q_chunk);
+                    if t_io.is_some() {
+                        let dt = trace::elapsed_us(t_io);
+                        let bytes = q_chunk.len() as u64;
+                        trace::record(|st| {
+                            st.logits_q8_read_us += dt;
+                            st.logits_q8_read_bytes += bytes;
+                        });
+                    }
+                    let t_g = trace::start();
                     for local_r0 in (0..cur_rows).step_by(per) {
                         let local_r1 = (local_r0 + per).min(cur_rows);
                         let r0 = chunk0 + local_r0;
@@ -229,6 +306,10 @@ impl TinyLm {
                             );
                             assert!(ran, "the selected kernel is one this CPU has");
                         }
+                    }
+                    if t_g.is_some() {
+                        let dt = trace::elapsed_us(t_g);
+                        trace::record(|st| st.logits_gemm_us += dt);
                     }
                 }
             }

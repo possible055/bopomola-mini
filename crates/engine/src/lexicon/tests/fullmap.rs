@@ -205,8 +205,7 @@ fn binary_searches_agree_on_both_backings() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// The repo's shipping model files the engine test loads; `None` (the test prints why and passes) when this checkout has no models.
-fn shipping_lm_files(root: &Path) -> Option<Vec<PathBuf>> {
+fn shipping_lm_files(root: &Path) -> Vec<PathBuf> {
     let names = [
         "bigram.sjlm",
         "classes.sjc",
@@ -217,7 +216,10 @@ fn shipping_lm_files(root: &Path) -> Option<Vec<PathBuf>> {
         "colloquial.sjlm",
     ];
     let v: Vec<PathBuf> = names.iter().map(|n| root.join("data/lm").join(n)).collect();
-    v.iter().all(|p| p.is_file()).then_some(v)
+    for p in &v {
+        assert!(p.is_file(), "missing model file {}: run scripts/fetch-models.ps1 first", p.display());
+    }
+    v
 }
 
 /// What the child reports: each file's backing after the run, and the cache's hit and miss increments and resident bytes.
@@ -232,12 +234,9 @@ struct CacheUse {
 /// and `bigram.sjli`, as the App bundles them (scripts/build-app.sh builds the three files); then, with the cache emptied, an engine in
 /// `mode` loads the model, the small model and the colloquial table, types a word with the prediction row on, runs the rerank job,
 /// switches profile (the other trigram table is opened by `ensure_tri`) and types again.
-fn engine_cache_use(mode: AssetMode) -> Option<CacheUse> {
+fn engine_cache_use(mode: AssetMode) -> CacheUse {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let Some(files) = shipping_lm_files(&root) else {
-        eprintln!("SKIP: data/lm has no shipping model files");
-        return None;
-    };
+    let files = shipping_lm_files(&root);
     let dir = temp_dir("engine");
     let (lex, lmd) = (dir.join("lex"), dir.join("lm"));
     std::fs::create_dir_all(&lex).unwrap();
@@ -292,7 +291,7 @@ fn engine_cache_use(mode: AssetMode) -> Option<CacheUse> {
     let resident = block_cache::resident_bytes();
     drop(e);
     std::fs::remove_dir_all(dir).unwrap();
-    Some(CacheUse { backings, hits: h1 - h0, misses: m1 - m0, resident })
+    CacheUse { backings, hits: h1 - h0, misses: m1 - m0, resident }
 }
 
 /// Runs `name` alone in a single-threaded child (the cache and its counters are the process's: other tests running in parallel move
@@ -348,7 +347,7 @@ fn speed_first_engine_maps_every_file_and_never_uses_the_block_cache() {
     if !in_child("lexicon::tests::fullmap::speed_first_engine_maps_every_file_and_never_uses_the_block_cache") {
         return;
     }
-    let Some(u) = engine_cache_use(AssetMode::SpeedFirst) else { return };
+    let u = engine_cache_use(AssetMode::SpeedFirst);
     eprintln!("speed first: hits {} misses {} resident {}", u.hits, u.misses, u.resident);
     check_backings(&u, true);
     assert_eq!((u.hits, u.misses, u.resident), (0, 0, 0), "speed first must not touch BlockCache");
@@ -359,7 +358,7 @@ fn memory_first_engine_maps_no_file_and_reads_through_the_block_cache() {
     if !in_child("lexicon::tests::fullmap::memory_first_engine_maps_no_file_and_reads_through_the_block_cache") {
         return;
     }
-    let Some(u) = engine_cache_use(AssetMode::MemoryFirst) else { return };
+    let u = engine_cache_use(AssetMode::MemoryFirst);
     eprintln!("memory first: hits {} misses {} resident {}", u.hits, u.misses, u.resident);
     check_backings(&u, false);
     assert!(

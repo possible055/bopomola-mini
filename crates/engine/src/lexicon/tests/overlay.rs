@@ -333,12 +333,6 @@ fn loads_in_any_order_repeated_or_retried_give_the_same_engine() {
         (data_root().join("data/lexicon"), data_root().join("data/packs"), data_root().join("data/lm"));
     let mut rows: Vec<Vec<String>> = Vec::new();
     for (_, f) in engine::PACK_FILES {
-        // Optional packs not yet in the tree: skipped only while the file is absent.
-        if !packs.join(f).exists()
-            && matches!(f, "medical-add.tsv" | "legal-add.tsv" | "astro-add.tsv" | "acgmeme-add.tsv")
-        {
-            continue;
-        }
         let text = std::fs::read_to_string(packs.join(f)).unwrap();
         let ls: Vec<&str> = text.lines().collect();
         rows.extend(

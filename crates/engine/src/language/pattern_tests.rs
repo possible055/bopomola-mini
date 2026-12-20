@@ -212,9 +212,6 @@ fn matching_any_of_across_first_symbols_and_cap() {
 #[test]
 fn real_lexicon_xingqi_and_shibushi() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/lexicon");
-    if !dir.join("mcbpmf-data.txt").exists() && !dir.join("lexicon-core.sjlx").exists() {
-        return;
-    }
     let lex = crate::engine::load_lexicon(&dir).expect("load real lexicon");
     let idx = PatternIndex::new(&lex);
     let reading_has_word = |r: usize, want: &str| -> bool {

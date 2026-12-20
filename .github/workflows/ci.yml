@@ -1,0 +1,180 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    name: Checks & Tests
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+          targets: i686-pc-windows-msvc
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: checks
+
+      - name: Verify data checksums
+        shell: pwsh
+        run: pwsh -NoProfile -NonInteractive -File scripts/verify-checksums.ps1
+
+      - name: Check Rust file line limit
+        shell: pwsh
+        run: pwsh -NoProfile -NonInteractive -File scripts/check-file-lines.ps1
+
+      - name: Check formatting
+        shell: pwsh
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (x64)
+        shell: pwsh
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Clippy (i686 WOW64 TIP)
+        shell: pwsh
+        run: cargo clippy --locked --target i686-pc-windows-msvc -p bopomola-tip --all-targets -- -D warnings
+
+      - name: Test workspace crates
+        shell: pwsh
+        run: cargo test --locked -p bopomola-shuangpin -p bopomola-protocol -p bopomola-config -p bopomola-winutil -p bopomola-winres -p bopomola-host -p bopomola-settings -p bopomola-tip -- --test-threads=1
+
+      - name: Test engine smoke & index build
+        shell: pwsh
+        run: cargo test --locked -p bopomola-engine --test smoke --test index_build
+
+  binary-scan:
+    name: Release Binary Scan (Defender & BinSkim)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          targets: i686-pc-windows-msvc
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: release-scan
+
+      - name: Build release PE binaries (x64 & i686)
+        shell: pwsh
+        env:
+          # Generate PDB line tables in target/ for BinSkim without altering Cargo.toml or shipping PDBs.
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+        run: |
+          cargo build --release --locked -p bopomola-host -p bopomola-tip -p bopomola-settings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --locked --target i686-pc-windows-msvc -p bopomola-tip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $stage = Join-Path $env:RUNNER_TEMP 'stage-bin'
+          if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+
+          Copy-Item -LiteralPath 'target\release\bopomola-mini-host.exe' -Destination (Join-Path $stage 'bopomola-mini-host.exe') -Force
+          Copy-Item -LiteralPath 'target\release\bopomola-mini-settings.exe' -Destination (Join-Path $stage 'bopomola-mini-settings.exe') -Force
+          Copy-Item -LiteralPath 'target\release\bopomola_mini_tip.dll' -Destination (Join-Path $stage 'bopomola_mini_tip.dll') -Force
+          Copy-Item -LiteralPath 'target\i686-pc-windows-msvc\release\bopomola_mini_tip.dll' -Destination (Join-Path $stage 'bopomola_mini_tip32.dll') -Force
+
+      - name: Microsoft Defender scan (advisory)
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP 'stage-bin'
+          $platform = Get-ChildItem -LiteralPath "$env:ProgramData\Microsoft\Windows Defender\Platform" -Directory -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending |
+            Select-Object -First 1
+          $mpCmdRun = if ($platform) { Join-Path $platform.FullName 'MpCmdRun.exe' } else { '' }
+          if (-not $mpCmdRun -or -not (Test-Path -LiteralPath $mpCmdRun -PathType Leaf)) {
+            $mpCmdRun = 'C:\Program Files\Windows Defender\MpCmdRun.exe'
+          }
+          if (-not (Test-Path -LiteralPath $mpCmdRun -PathType Leaf)) {
+            Write-Host '::warning title=Microsoft Defender::MpCmdRun.exe not found on runner.'
+            '### Microsoft Defender' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            '- Skipped: `MpCmdRun.exe` not found.' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            exit 0
+          }
+
+          $ErrorActionPreference = 'Continue'
+          & $mpCmdRun -SignatureUpdate | Out-Host
+          $output = & $mpCmdRun -Scan -ScanType 3 -DisableRemediation -File $stage 2>&1
+          $exitCode = $LASTEXITCODE
+          $output | Out-Host
+
+          '### Microsoft Defender' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          if ($exitCode -eq 0) {
+            '- Clean (`exit 0`) for all 4 PE binaries.' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          } else {
+            Write-Host "::warning title=Microsoft Defender::MpCmdRun exited with code $exitCode (advisory for unsigned TSF binaries; inspect log)."
+            ('- Warning: `MpCmdRun.exe` exited with code `{0}` (advisory; check logs for false positives or Defender errors).' -f $exitCode) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }
+          exit 0
+
+      - name: BinSkim PE hardening analysis
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP 'stage-bin'
+          $toolDir = Join-Path $env:RUNNER_TEMP 'binskim'
+          dotnet tool install --tool-path $toolDir Microsoft.CodeAnalysis.BinSkim
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $targets = @(Get-ChildItem -LiteralPath $stage -File | ForEach-Object { $_.FullName })
+          $ErrorActionPreference = 'Continue'
+          & (Join-Path $toolDir 'binskim.exe') analyze @targets --output binskim.sarif
+          $exitCode = $LASTEXITCODE
+          if (-not (Test-Path -LiteralPath 'binskim.sarif' -PathType Leaf)) {
+            throw "BinSkim failed without producing binskim.sarif (exit $exitCode)"
+          }
+
+          $sarif = Get-Content -LiteralPath 'binskim.sarif' -Raw | ConvertFrom-Json
+          $results = @($sarif.runs | ForEach-Object { $_.results } | Where-Object { $null -ne $_ })
+          $errors = @($results | Where-Object { $_.level -eq 'error' })
+          $warnings = @($results | Where-Object { $_.level -eq 'warning' })
+
+          '### BinSkim' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          ('- Errors: **{0}**, Warnings: **{1}** (exit `{2}`)' -f $errors.Count, $warnings.Count, $exitCode) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          foreach ($item in ($errors + $warnings)) {
+            $loc = if ($item.locations -and $item.locations.Count -gt 0) { $item.locations[0].physicalLocation.artifactLocation.uri } else { 'n/a' }
+            ('- [{0}] `{1}` ({2}): {3}' -f $item.level, $item.ruleId, $loc, $item.message.text) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }
+          if ($exitCode -ne 0) {
+            Write-Host "::warning title=BinSkim::BinSkim exited with code $exitCode; review findings in Security tab and Job Summary to establish baseline."
+          }
+          exit 0
+
+      - name: Upload BinSkim SARIF
+        if: always() && hashFiles('binskim.sarif') != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: binskim.sarif
+          category: binskim-windows-pe

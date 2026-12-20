@@ -1,6 +1,7 @@
 use crate::tinylm::compute::kernel::exp_into;
 use crate::tinylm::inference::{ensure_len, mul_checked, Scratch, ScratchLoan};
 use crate::tinylm::load::TinyLm;
+use crate::tinylm::trace;
 use crate::tinylm::{Backend, TinyLmError, BATCH, BOS, LN10, PAD, SEP_CHAR, UNK};
 
 impl TinyLm {
@@ -67,7 +68,18 @@ impl TinyLm {
             ids[b * t..b * t + q.len()].copy_from_slice(q);
         }
         let lens: Vec<usize> = seqs.iter().map(|(q, _)| q.len()).collect();
+        let t_p1 = trace::start();
         self.hidden(be, &ids, &lens, t, scratch);
+        if t_p1.is_some() {
+            let dt = trace::elapsed_us(t_p1);
+            trace::record(|st| {
+                st.path = "batch";
+                st.forward_calls += 1;
+                st.n_cands += seqs.len();
+                st.prefix_rows += ids.len();
+                st.pass1_us += dt;
+            });
+        }
         // Final-LayerNorm hidden states are in `scratch.ln[..ids.len() * d]`.
         // Position p of sequence b predicts token p + 1; the scored ones are p = st - 1 ..= len - 2.
         let total_rows: usize = seqs.iter().map(|(q, st)| q.len().saturating_sub(*st)).sum();
@@ -90,7 +102,9 @@ impl TinyLm {
         let logits_need = mul_checked(total_rows, v);
         let logits = ensure_len(&mut scratch.big, logits_need);
         logits.fill(0.0);
+        let t_p3 = trace::start();
         self.mul_logits(be, rows, logits, (total_rows, d, v));
+        let t_sm = trace::start();
         let (mut ll, mut e) = (vec![0f64; seqs.len()], vec![0f32; v]);
         for (z, &(b, target)) in logits.chunks_exact_mut(v).zip(&targets) {
             let m = z.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
@@ -99,6 +113,15 @@ impl TinyLm {
             exp_into(be, z, &mut e);
             let sum: f64 = e.iter().map(|&x| x as f64).sum();
             ll[b] += (zt as f64 - sum.ln()) / LN10;
+        }
+        if t_p3.is_some() {
+            let dt_sm = trace::elapsed_us(t_sm);
+            let dt_p3 = trace::elapsed_us(t_p3);
+            trace::record(|st| {
+                st.logits_rows += total_rows;
+                st.softmax_us += dt_sm;
+                st.pass3_logits_us += dt_p3;
+            });
         }
         ll
     }

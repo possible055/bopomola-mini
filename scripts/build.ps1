@@ -24,7 +24,7 @@ Push-Location $root
 try {
     # 1. Build x64 release binaries (separate --bin so Cargo builds host, tip, and settings too).
     Invoke-Checked 'cargo' @('build', '--release', '-p', 'bopomola-host', '-p', 'bopomola-tip', '-p', 'bopomola-settings')
-    Invoke-Checked 'cargo' @('build', '--release', '-p', 'bopomola-devtool', '--bin', 'shanjie-eval')
+    Invoke-Checked 'cargo' @('build', '--release', '-p', 'bopomola-engine', '--bin', 'shanjie-eval')
 
     # 2. Build 32-bit WOW64 TIP DLL (i686-pc-windows-msvc).
     Invoke-Checked 'cargo' @('build', '--release', '--target', 'i686-pc-windows-msvc', '-p', 'bopomola-tip')

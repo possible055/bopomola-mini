@@ -79,7 +79,7 @@ $builds = [ordered]@{
     'debug'                        = $debugBuilds
     'release'                      = @(
         , @('build', '--release', '-p', 'bopomola-host', '-p', 'bopomola-tip', '-p', 'bopomola-settings')
-        , @('build', '--release', '-p', 'bopomola-devtool', '--bin', 'shanjie-eval')
+        , @('build', '--release', '-p', 'bopomola-engine', '--bin', 'shanjie-eval')
     )
     'i686-pc-windows-msvc\release' = @(
         , @('build', '--release', '--target', 'i686-pc-windows-msvc', '-p', 'bopomola-tip')

@@ -1,0 +1,260 @@
+import { ComboBox, Switch, CheckBox, Button, ScrollView, VerticalBox, HorizontalBox } from "std-widgets.slint";
+
+export struct HalfPunctItem {
+    bit: int,
+    label: string,
+    checked: bool,
+}
+
+export component GeneralPage inherits ScrollView {
+    in-out property <int> layout-idx: 0;
+    in-out property <int> shuangpin-scheme-idx: 0;
+    in-out property <int> key-scheme-idx: 1;
+    in-out property <int> punct-layout-idx: 0;
+    in-out property <int> space-behavior-idx: 0;
+    in-out property <bool> shift-enter-commit-only: false;
+    in-out property <bool> ctrl-punct: false;
+    in-out property <bool> half-punct: false;
+    in property <[HalfPunctItem]> half-punct-items: [];
+    in-out property <bool> half-punct-expanded: false;
+    in-out property <bool> english: true;
+    in-out property <bool> english-raw-preedit: false;
+    in-out property <bool> english-reversal-guard: true;
+    in-out property <bool> english-key-order: true;
+    in-out property <bool> english-overwrite: false;
+    in property <bool> abbreviation: false;
+    in-out property <bool> shift-toggle: true;
+    in-out property <int> shift-side-idx: 0;
+    in-out property <bool> cjk-spacing: false;
+    in-out property <bool> simplified-output: false;
+    in-out property <int> asset-mode-idx: 0;
+    in-out property <bool> debug-trace: false;
+    in property <string> shuangpin-status: "目前未匯入自訂方案";
+
+    callback set-int(string, int);
+    callback set-bool(string, bool);
+    callback toggle-half-punct-bit(int, bool);
+    callback import-shuangpin();
+    callback reset-shuangpin();
+
+    VerticalBox {
+        spacing: 12px;
+        padding: 16px;
+        alignment: start;
+
+        Text { text: "一般設定"; font-size: 18px; font-weight: 600; }
+
+        HorizontalBox {
+            spacing: 12px;
+            Text { text: "鍵盤排列"; width: 140px; vertical-alignment: center; }
+            ComboBox {
+                model: ["標準注音", "倚天注音", "雙拼", "漢語拼音"];
+                current-index <=> root.layout-idx;
+                selected(_) => { root.set-int("layout", root.layout-idx); }
+            }
+        }
+
+        if root.layout-idx == 2: VerticalBox {
+            spacing: 8px;
+            padding: 0px;
+
+            HorizontalBox {
+                spacing: 12px;
+                padding: 0px;
+                Text { text: "雙拼方案"; width: 140px; vertical-alignment: center; }
+                ComboBox {
+                    model: ["微軟雙拼", "國家標準 GB/T 34947-2017", "自訂方案"];
+                    current-index <=> root.shuangpin-scheme-idx;
+                    selected(_) => { root.set-int("shuangpin_scheme", root.shuangpin-scheme-idx); }
+                }
+            }
+
+            Text { text: root.shuangpin-status; font-size: 12px; }
+            HorizontalBox {
+                spacing: 8px;
+                padding: 0px;
+                alignment: start;
+                Button {
+                    text: "匯入自訂雙拼方案…";
+                    clicked => { root.import-shuangpin(); }
+                }
+                Button {
+                    text: "還原微軟雙拼";
+                    clicked => { root.reset-shuangpin(); }
+                }
+            }
+        }
+
+        HorizontalBox {
+            spacing: 12px;
+            Text { text: "按鍵習慣"; width: 140px; vertical-alignment: center; }
+            ComboBox {
+                model: ["macOS", "微軟新注音"];
+                current-index <=> root.key-scheme-idx;
+                selected(_) => { root.set-int("key_scheme", root.key-scheme-idx); }
+            }
+        }
+
+        HorizontalBox {
+            spacing: 12px;
+            Text { text: "標點表"; width: 140px; vertical-alignment: center; }
+            ComboBox {
+                model: ["Apple", "小麥注音", "拼音／雙拼"];
+                current-index <=> root.punct-layout-idx;
+                selected(_) => { root.set-int("punct_layout", root.punct-layout-idx); }
+            }
+        }
+
+        HorizontalBox {
+            spacing: 12px;
+            Text { text: "空白鍵行為"; width: 140px; vertical-alignment: center; }
+            ComboBox {
+                model: ["開啟候選窗", "句末送出並加空白", "插入空白字元"];
+                current-index <=> root.space-behavior-idx;
+                selected(_) => { root.set-int("space_behavior", root.space-behavior-idx); }
+            }
+        }
+
+        CheckBox {
+            text: "Shift+Enter 僅送出不換行";
+            checked <=> root.shift-enter-commit-only;
+            toggled => { root.set-bool("shift_enter_commit_only", root.shift-enter-commit-only); }
+        }
+
+        Switch {
+            text: "啟用 Ctrl 全形標點快捷鍵（macOS 按鍵習慣）";
+            enabled: root.key-scheme-idx == 0;
+            checked <=> root.ctrl-punct;
+            toggled => { root.set-bool("ctrl_punct", root.ctrl-punct); }
+        }
+
+        Switch {
+            text: "全形標點改半形";
+            checked <=> root.half-punct;
+            toggled => { root.set-bool("half_punct", root.half-punct); }
+        }
+
+        if root.half-punct: VerticalBox {
+            spacing: 6px;
+            padding-left: 16px;
+            padding-top: 0px;
+            padding-bottom: 0px;
+            padding-right: 0px;
+
+            HorizontalBox {
+                padding: 0px;
+                alignment: start;
+                Button {
+                    text: root.half-punct-expanded ? "收合各標點設定（27 項）▾" : "展開各標點設定（27 項）▸";
+                    clicked => { root.half-punct-expanded = !root.half-punct-expanded; }
+                }
+            }
+
+            if root.half-punct-expanded: VerticalBox {
+                spacing: 4px;
+                padding-top: 4px;
+                padding-bottom: 4px;
+                padding-left: 4px;
+                padding-right: 0px;
+
+                for item in root.half-punct-items: CheckBox {
+                    text: item.label;
+                    checked: item.checked;
+                    toggled => { root.toggle-half-punct-bit(item.bit, self.checked); }
+                }
+            }
+        }
+
+        Switch {
+            text: "中英混打";
+            enabled: root.layout-idx == 0 || root.layout-idx == 2;
+            checked <=> root.english;
+            toggled => { root.set-bool("english", root.english); }
+        }
+
+        Switch {
+            text: "未完成音節顯示原始按鍵";
+            enabled: root.layout-idx == 0 && root.english && !root.abbreviation;
+            checked <=> root.english-raw-preedit;
+            toggled => { root.set-bool("english_raw_preedit", root.english-raw-preedit); }
+        }
+
+        Switch {
+            text: "快打時鍵序顛倒不當英文";
+            enabled: root.layout-idx == 0 && root.english && root.english-key-order;
+            checked <=> root.english-reversal-guard;
+            toggled => { root.set-bool("english_reversal_guard", root.english-reversal-guard); }
+        }
+
+        Switch {
+            text: "依按鍵順序判斷英文";
+            enabled: root.layout-idx == 0 && root.english;
+            checked <=> root.english-key-order;
+            toggled => { root.set-bool("english_key_order", root.english-key-order); }
+        }
+
+        Switch {
+            text: "重複打同一個位置算英文";
+            enabled: root.layout-idx == 0 && root.english;
+            checked <=> root.english-overwrite;
+            toggled => { root.set-bool("english_overwrite", root.english-overwrite); }
+        }
+
+        Switch {
+            text: "單按 Shift 切換中英";
+            checked <=> root.shift-toggle;
+            toggled => { root.set-bool("shift_toggle", root.shift-toggle); }
+        }
+
+        HorizontalBox {
+            spacing: 12px;
+            Text { text: "切換用 Shift 鍵"; width: 140px; vertical-alignment: center; }
+            ComboBox {
+                enabled: root.shift-toggle;
+                model: ["左右皆可", "僅右 Shift", "僅左 Shift"];
+                current-index <=> root.shift-side-idx;
+                selected(_) => { root.set-int("shift_side", root.shift-side-idx); }
+            }
+        }
+
+        Switch {
+            text: "中英之間自動補空白";
+            checked <=> root.cjk-spacing;
+            toggled => { root.set-bool("cjk_spacing", root.cjk-spacing); }
+        }
+
+        Switch {
+            text: "輸出簡體中文（Ctrl+Alt+G）";
+            checked <=> root.simplified-output;
+            toggled => { root.set-bool("simplified_output", root.simplified-output); }
+        }
+
+        Rectangle { height: 1px; background: #d0d0d0; }
+
+        Text { text: "效能與資源"; font-size: 14px; font-weight: 600; }
+        HorizontalBox {
+            spacing: 12px;
+            Text { text: "資料載入模式"; width: 140px; vertical-alignment: center; }
+            ComboBox {
+                model: ["記憶體優先", "速度優先"];
+                current-index <=> root.asset-mode-idx;
+                selected(_) => { root.set-int("asset_mode", root.asset-mode-idx); }
+            }
+        }
+        Text {
+            text: "（重啟輸入法常駐服務後生效）";
+            font-size: 12px;
+        }
+
+        Switch {
+            text: "啟用除錯追蹤模式（即時生效）";
+            checked <=> root.debug-trace;
+            toggled => { root.set-bool("debug_trace", root.debug-trace); }
+        }
+        Text {
+            text: "記錄打字事件、推論階段時間軸與記憶體／CPU／I/O 消耗至 %LOCALAPPDATA%\\BopoMolaMini\\debug\\（含明文，密碼欄自動遮蔽）。";
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+}

@@ -6,10 +6,9 @@ members = [
     "crates/winutil",
     "crates/winres",
     "crates/engine",
-    "crates/host",
-    "crates/tip",
-    "crates/settings",
-    "crates/devtool",
+    "apps/host",
+    "apps/tip",
+    "apps/settings",
 ]
 resolver = "2"
 
@@ -44,6 +43,7 @@ windows = { version = "0.62.2", features = [
     "Win32_System_Ole",
     "Win32_System_Performance",
     "Win32_System_Pipes",
+    "Win32_System_ProcessStatus",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
@@ -86,9 +86,6 @@ debug = false
 [profile.dev.package.bopomola-engine]
 opt-level = 1
 debug = "line-tables-only"
-
-[profile.dev.package.bopomola-devtool]
-opt-level = 1
 
 # Dependencies (Slint, windows, ...) build without debug info. Our other crates keep full debug info.
 [profile.dev.package."*"]

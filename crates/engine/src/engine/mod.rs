@@ -20,7 +20,7 @@ pub(crate) use crate::language::pattern::{PatternPath, PatternWord};
 pub use crate::storage::backing::AssetMode;
 pub(crate) use english::EnIndex;
 pub use english::{english_writing, AutoEvent};
-pub use jobs::{PredJob, PredResult, RerankJob, RerankResult, SinitStats};
+pub use jobs::{PredJob, PredResult, PredTrace, RerankJob, RerankResult, RerankTrace, SinitStats, StretchTrace};
 pub use pinyin::{PINYIN_K, PINYIN_MAX_LETTERS, PINYIN_SENTENCES, PINYIN_WORDS};
 pub use zhuyin::{HALF_PUNCT_ALL_MASK, HALF_PUNCT_DEFAULT_MASK};
 

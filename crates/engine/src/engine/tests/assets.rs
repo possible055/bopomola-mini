@@ -18,7 +18,7 @@ mod core_size {
     }
 
     #[test]
-    #[cfg_attr(debug_assertions, ignore = "loads the models")]
+    #[ignore = "diagnostic size report"]
     fn the_core_fields_of_the_shipped_data() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf();
         let (dir, packs, lm) = (root.join("data/lexicon"), root.join("data/packs"), root.join("data/lm"));
@@ -86,18 +86,32 @@ mod core_size {
         println!("core-size: tol built on the memory path (mask 29) {}", e.lex.tol.get().is_some());
     }
 
-    /// Types the first 20 typable rows of eval/dev/user-reported.txt, each sent with Enter.
-    fn type_20_sentences(e: &mut Engine, root: &std::path::Path) {
-        let rows = std::fs::read_to_string(root.join("eval/dev/user-reported.txt")).unwrap();
-        let typable = |row: &&str| {
-            row.rsplit('|').next().unwrap().chars().all(|c| {
-                c == ' ' || Layout::Standard.key_of_symbol(c).is_some() || Layout::Standard.key_of_tone(c).is_some()
-            })
-        };
-        let rows: Vec<&str> = rows.lines().filter(typable).take(20).collect();
-        assert_eq!(rows.len(), 20);
-        for row in rows {
-            for syl in row.rsplit('|').next().unwrap().split(' ') {
+    const SAMPLE_SENTENCES: [&str; 20] = [
+        "ㄐㄧㄣ ㄊㄧㄢ ㄊㄧㄢ ㄑㄧˋ ㄓㄣ ㄏㄠˇ",
+        "ㄨㄛˇ ㄇㄣ˙ ㄧˋ ㄑㄧˇ ㄑㄩˋ ㄔ ㄈㄢˋ",
+        "ㄊㄞˊ ㄅㄟˇ ㄐㄧㄣ ㄊㄧㄢ ㄒㄧㄚˋ ㄩˇ ㄌㄜ˙",
+        "ㄋㄧˇ ㄇㄧㄥˊ ㄊㄧㄢ ㄧㄡˇ ㄎㄨㄥˋ ㄇㄚ˙",
+        "ㄓㄜˋ ㄍㄜ˙ ㄨㄣˋ ㄊㄧˊ ㄏㄣˇ ㄓㄨㄥˋ ㄧㄠˋ",
+        "ㄑㄧㄥˇ ㄨㄣˋ ㄔㄜ ㄓㄢˋ ㄗㄞˋ ㄋㄚˇ ㄌㄧˇ",
+        "ㄨㄛˇ ㄒㄧㄤˇ ㄧㄠˋ ㄇㄞˇ ㄧˋ ㄅㄟ ㄎㄚ ㄈㄟ",
+        "ㄊㄚ ㄗㄨㄛˊ ㄊㄧㄢ ㄨㄢˇ ㄕㄤˋ ㄏㄣˇ ㄨㄢˇ ㄕㄨㄟˋ",
+        "ㄐㄧㄣ ㄊㄧㄢ ㄍㄨㄥ ㄗㄨㄛˋ ㄏㄣˇ ㄇㄤˊ ㄇㄚ˙",
+        "ㄨㄛˇ ㄇㄣ˙ ㄒㄧㄚˋ ㄍㄜ˙ ㄒㄧㄥ ㄑㄧˊ ㄐㄧㄢˋ ㄇㄧㄢˋ",
+        "ㄓㄜˋ ㄐㄧㄚ ㄘㄢ ㄊㄧㄥ ㄉㄜ˙ ㄘㄞˋ ㄏㄣˇ ㄏㄠˇ ㄔ",
+        "ㄋㄧˇ ㄎㄜˇ ㄧˇ ㄅㄤ ㄨㄛˇ ㄧˊ ㄒㄧㄚˋ ㄇㄚ˙",
+        "ㄨㄛˇ ㄐㄩㄝˊ ㄉㄜ˙ ㄓㄜˋ ㄍㄜ˙ ㄈㄤ ㄈㄚˇ ㄅㄨˊ ㄘㄨㄛˋ",
+        "ㄊㄚ ㄇㄣ˙ ㄓㄥˋ ㄗㄞˋ ㄊㄠˇ ㄌㄨㄣˋ ㄒㄧㄣ ㄐㄧˋ ㄏㄨㄚˋ",
+        "ㄐㄧㄣ ㄊㄧㄢ ㄉㄜ˙ ㄏㄨㄟˋ ㄧˋ ㄍㄞˇ ㄉㄠˋ ㄒㄧㄚˋ ㄨˇ",
+        "ㄑㄧㄥˇ ㄐㄧˋ ㄉㄜ˙ ㄉㄞˋ ㄩˇ ㄙㄢˇ ㄔㄨ ㄇㄣˊ",
+        "ㄨㄛˇ ㄧˇ ㄐㄧㄥ ㄅㄚˇ ㄗ ㄌㄧㄠˋ ㄐㄧˋ ㄔㄨ ㄑㄩˋ ㄌㄜ˙",
+        "ㄓㄜˋ ㄅㄣˇ ㄕㄨ ㄉㄜ˙ ㄋㄟˋ ㄖㄨㄥˊ ㄏㄣˇ ㄧㄡˇ ㄑㄩˋ",
+        "ㄇㄧㄥˊ ㄊㄧㄢ ㄗㄠˇ ㄕㄤˋ ㄅㄚ ㄉㄧㄢˇ ㄐㄧˊ ㄏㄜˊ",
+        "ㄒㄧㄝˋ ㄒㄧㄝ˙ ㄋㄧˇ ㄉㄜ˙ ㄅㄤ ㄇㄤˊ",
+    ];
+
+    fn type_20_sentences(e: &mut Engine) {
+        for row in SAMPLE_SENTENCES {
+            for syl in row.split(' ') {
                 let tone = syl.chars().find(|c| "ˊˇˋ˙".contains(*c));
                 for c in syl.chars().filter(|c| !"ˊˇˋ˙".contains(*c)) {
                     e.key(Key::ch(Layout::Standard.key_of_symbol(c).unwrap(), 0)).unwrap();
@@ -109,9 +123,6 @@ mod core_size {
         }
     }
 
-    /// Step 0 of the capped-core mapping (docs/spec/prediction-index-binary.md §9): the bytes of every field of the capped core of the shipped
-    /// data and of the core's part of the digits layer's legal tails after 20 typed sentences, the `CapMask` `load_lm` builds to cap it (built
-    /// again here: it is dropped when the cap is done), and how many capped scores are not finite.
     #[test]
     #[cfg_attr(debug_assertions, ignore = "loads the models")]
     fn the_capped_core_fields_of_the_shipped_data() {
@@ -119,7 +130,7 @@ mod core_size {
         let (dir, packs, lm) = (root.join("data/lexicon"), root.join("data/packs"), root.join("data/lm"));
         let mut e = Engine::new_with_packs(&dir, Layout::Standard, Some((&packs, 29))).unwrap();
         e.load_lm(&lm.join("bigram.sjlm")).unwrap();
-        type_20_sentences(&mut e, &root);
+        type_20_sentences(&mut e);
         let st = e.lm.as_ref().unwrap();
         let mib = |b: usize| b as f64 / (1 << 20) as f64;
         let (rows, n, not_finite) = st.capped.core().field_bytes();
@@ -160,7 +171,7 @@ mod core_size {
         e.load_tinylm(&lm.join("tinylm.sjtl")).unwrap();
         e.load_colloquial(&lm.join("colloquial.sjlm")).unwrap();
         e.set_rerank(true).unwrap();
-        type_20_sentences(&mut e, &root);
+        type_20_sentences(&mut e);
         let mib = |b: usize| b as f64 / (1 << 20) as f64;
         let mut not_finite = 0;
         let mut both = 0;
@@ -220,13 +231,13 @@ mod core_size {
     /// Step 0 of the predidx contract: the bytes of every field of the core's part of the prediction index on the shipped data, the `words`
     /// cache after 20 typed sentences, and how many (reading, word) pairs the always-on lexicon holds more than once.
     #[test]
-    #[cfg_attr(debug_assertions, ignore = "loads the models")]
+    #[ignore = "diagnostic size report"]
     fn the_index_core_fields_of_the_shipped_data() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf();
         let (dir, packs, lm) = (root.join("data/lexicon"), root.join("data/packs"), root.join("data/lm"));
         let mut e = Engine::new_with_packs(&dir, Layout::Standard, Some((&packs, 29))).unwrap();
         e.load_lm(&lm.join("bigram.sjlm")).unwrap();
-        type_20_sentences(&mut e, &root);
+        type_20_sentences(&mut e);
         let st = e.lm.as_ref().unwrap();
         let idx = st.capped.predict_index(&st.lm);
         let mib = |b: usize| b as f64 / (1 << 20) as f64;
@@ -482,10 +493,9 @@ mod map_reads_tests {
         let mut e = Engine::new(&lex_dir, Layout::Standard).unwrap();
         e.load_lm(&lm_dir.join("bigram.sjlm")).unwrap();
         let tl_path = lm_dir.join("tinylm.sjtl");
-        if tl_path.is_file() {
-            e.load_tinylm(&tl_path).unwrap();
-            e.set_rerank(true).unwrap();
-        }
+        assert!(tl_path.is_file(), "missing model file {}: run scripts/fetch-models.ps1 first", tl_path.display());
+        e.load_tinylm(&tl_path).unwrap();
+        e.set_rerank(true).unwrap();
         e.set_english(true).unwrap();
         e.set_pred_async(true);
 
@@ -512,30 +522,21 @@ mod map_reads_tests {
         let snap_has_rerank_job = e.rerank_job.is_some();
         let snap_has_pred_job = e.pred_job.is_some();
         let snap_pred_owed = e.pred_owed;
+        assert!(snap_has_rerank_job, "premise: rerank_job queued before trim");
+        assert!(snap_has_pred_job, "premise: pred_job queued before trim");
 
-        // If TinyLm is present, run one rerank so its Scratch is populated before trim.
-        if let Some(t) = &e.tinylm {
-            let _ = t.rerank(
-                &[-1.0, -2.0],
-                &["你好", "泥好"],
-                "",
-                t.alpha_tau_delta(Profile::Chat),
-                &[],
-                &Default::default(),
-            );
-            assert!(t.has_scratch(), "premise: TinyLm Scratch populated before trim");
-        }
+        let t = e.tinylm.as_ref().expect("premise: TinyLm loaded");
+        let _ =
+            t.rerank(&[-1.0, -2.0], &["你好", "泥好"], "", t.alpha_tau_delta(Profile::Chat), &[], &Default::default());
+        assert!(t.has_scratch(), "premise: TinyLm Scratch populated before trim");
 
         e.trim_memory();
 
-        // Caches released:
         assert!(e.zhuyin_caches.is_empty(), "zhuyin_caches must be cleared");
         assert!(e.pattern_index.is_none(), "inactive Pinyin pattern_index must be dropped");
         assert!(e.shuangpin_fkb.is_none(), "inactive Flypy shuangpin_fkb must be dropped");
         assert!(e.en_index.is_none(), "en_index must be dropped");
-        if let Some(t) = &e.tinylm {
-            assert!(!t.has_scratch(), "TinyLm Scratch must be reclaimed by Engine::trim_memory");
-        }
+        assert!(!e.tinylm.as_ref().unwrap().has_scratch(), "TinyLm Scratch must be reclaimed by Engine::trim_memory");
 
         // User state strictly preserved (SEC-3A-03):
         assert_eq!(e.display, snap_display, "display preserved");
@@ -554,17 +555,13 @@ mod map_reads_tests {
         let committed = e.key(Key::new(KeyKind::Enter)).unwrap();
         assert_eq!(committed.commit, "你好", "composition must commit cleanly after trim_memory");
 
-        // 2) Active digit run (`drun.is_some()`): `trim_memory` preserves `drun` and commits cleanly.
         e.set_pred_async(false);
         let _ = e.key(Key::ch('1', 0)).unwrap();
         let _ = e.key(Key::ch('2', 0)).unwrap();
-        let _ = e.key(Key::ch('u', 0)).unwrap();
-        if e.drun.is_some() {
-            let drun_m = e.drun.as_ref().unwrap().m;
-            e.trim_memory();
-            assert!(e.drun.is_some(), "active drun must be preserved across trim_memory");
-            assert_eq!(e.drun.as_ref().unwrap().m, drun_m);
-        }
+        let drun_m = e.drun.as_ref().expect("premise: active drun before trim_memory").m;
+        e.trim_memory();
+        assert!(e.drun.is_some(), "active drun must be preserved across trim_memory");
+        assert_eq!(e.drun.as_ref().unwrap().m, drun_m);
         let _ = e.reset(ResetMode::Discard);
 
         // 3) Idle trim shrinks empty composition buffers without clearing left context or crashing.

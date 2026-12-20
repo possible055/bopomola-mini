@@ -1,0 +1,274 @@
+use super::rerank::{Owner, Slots};
+use crate::debug_trace::sysinfo::sample_process_resources;
+use crate::debug_trace::{sample_cpu, DebugTracer, JobTraceMeta};
+use bopomola_engine::api::{BackgroundJob, JobResult, PredTrace, RerankTrace};
+use bopomola_winutil::guard;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+struct TracedJob {
+    job: BackgroundJob,
+    job_id: u64,
+    generation: u64,
+    owner: Owner,
+    redacted: bool,
+    queued_at_us: u64,
+    is_rerank: bool,
+}
+
+enum CapturedTrace {
+    Rerank(Option<Box<RerankTrace>>),
+    Pred(Option<Box<PredTrace>>),
+    None,
+}
+
+struct WorkerState {
+    slots: Slots<TracedJob, JobResult>,
+    stop: bool,
+}
+
+struct ActiveWorker {
+    shared: Arc<(Mutex<WorkerState>, Condvar)>,
+    handle: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+pub struct BackgroundWorker {
+    active: Option<ActiveWorker>,
+    tracer: Arc<DebugTracer>,
+}
+
+pub(crate) fn run_job(job: BackgroundJob) -> JobResult {
+    match job {
+        BackgroundJob::Rerank(j) => JobResult::Rerank(j.run()),
+        BackgroundJob::Predict(j) => JobResult::Predict(j.run()),
+    }
+}
+
+impl BackgroundWorker {
+    pub fn spawn(
+        name: &str,
+        tracer: Arc<DebugTracer>,
+        run: impl Fn(BackgroundJob) -> JobResult + Send + 'static,
+    ) -> Self {
+        let shared = Arc::new((Mutex::new(WorkerState { slots: Slots::new(), stop: false }), Condvar::new()));
+        let s2 = Arc::clone(&shared);
+        let t_worker = Arc::clone(&tracer);
+        let active = std::thread::Builder::new()
+            .name(name.to_owned())
+            .spawn(move || loop {
+                let (token, tj) = {
+                    let (mu, cv) = &*s2;
+                    let mut g = mu.lock().unwrap_or_else(PoisonError::into_inner);
+                    loop {
+                        if g.stop {
+                            return;
+                        }
+                        if let Some((t, j)) = g.slots.start() {
+                            break (t, j);
+                        }
+                        g = cv.wait(g).unwrap_or_else(PoisonError::into_inner);
+                    }
+                };
+                let trace_on = t_worker.is_enabled();
+                let started_at_us = if trace_on { t_worker.now_us() } else { 0 };
+                let t0 = trace_on.then(Instant::now);
+                let cpu0 = trace_on.then(sample_cpu);
+                let res0 = trace_on.then(sample_process_resources);
+                let job_id = tj.job_id;
+                let generation = tj.generation;
+                let owner = tj.owner;
+                let redacted = tj.redacted;
+                let queued_at_us = tj.queued_at_us;
+                let is_rerank = tj.is_rerank;
+
+                let outcome = guard::run(None, || Some(run(tj.job)));
+
+                let captured = if trace_on {
+                    match &outcome {
+                        Some(JobResult::Rerank(r)) => CapturedTrace::Rerank(r.trace().cloned().map(Box::new)),
+                        Some(JobResult::Predict(p)) => CapturedTrace::Pred(p.trace().cloned().map(Box::new)),
+                        None => CapturedTrace::None,
+                    }
+                } else {
+                    CapturedTrace::None
+                };
+                let ran_ok = outcome.is_some();
+
+                let (dropped, kept) = {
+                    let (mu, cv) = &*s2;
+                    let mut g = mu.lock().unwrap_or_else(PoisonError::into_inner);
+                    let res = g.slots.finish_tracked(token, outcome);
+                    cv.notify_all();
+                    res
+                };
+                drop(dropped);
+
+                if trace_on {
+                    let dur_us = t0.map_or(0, |t| t.elapsed().as_micros() as u64);
+                    let cpu_us = cpu0.map_or(0, |c0| sample_cpu().delta_total_us(c0));
+                    let res1 = sample_process_resources();
+                    let io_read_bytes_delta = res0.map_or(0, |r0| res1.io_read_bytes.saturating_sub(r0.io_read_bytes));
+                    let page_faults_delta = res0.map_or(0, |r0| res1.page_faults.saturating_sub(r0.page_faults));
+                    let outcome_str = if !ran_ok {
+                        "panicked"
+                    } else if kept {
+                        "done_kept"
+                    } else {
+                        "done_stale_dropped"
+                    };
+                    let meta = JobTraceMeta {
+                        job_id,
+                        owner_conn: owner.conn,
+                        owner_ctx: owner.ctx,
+                        generation,
+                        redacted,
+                        queued_at_us,
+                        started_at_us,
+                        dur_us,
+                        cpu_us,
+                        io_read_bytes_delta,
+                        page_faults_delta,
+                        outcome: outcome_str,
+                    };
+                    match captured {
+                        CapturedTrace::Rerank(t) => t_worker.record_rerank_job(&meta, t.as_deref()),
+                        CapturedTrace::Pred(t) => t_worker.record_pred_job(&meta, t.as_deref()),
+                        CapturedTrace::None if is_rerank => t_worker.record_rerank_job(&meta, None),
+                        CapturedTrace::None => t_worker.record_pred_job(&meta, None),
+                    }
+                }
+            })
+            .ok()
+            .map(|handle| ActiveWorker { shared, handle: Mutex::new(Some(handle)) });
+        Self { active, tracer }
+    }
+
+    pub(crate) fn put(&self, owner: Owner, job: BackgroundJob, redacted: bool) {
+        let Some(active) = &self.active else {
+            drop(job);
+            return;
+        };
+        let (is_rerank, generation) = match &job {
+            BackgroundJob::Rerank(j) => (true, j.generation()),
+            BackgroundJob::Predict(j) => (false, j.generation()),
+        };
+        let trace_on = self.tracer.is_enabled();
+        let tj = TracedJob {
+            job,
+            job_id: if trace_on { self.tracer.next_job_id() } else { 0 },
+            generation,
+            owner,
+            redacted,
+            queued_at_us: if trace_on { self.tracer.now_us() } else { 0 },
+            is_rerank,
+        };
+        let (mu, cv) = &*active.shared;
+        let mut old = {
+            let mut g = mu.lock().unwrap_or_else(PoisonError::into_inner);
+            g.slots.put(owner, tj)
+        };
+        if let Some(dropped_q) = old.take_queued() {
+            if self.tracer.is_enabled() {
+                let ev = if dropped_q.is_rerank { "rerank_dropped" } else { "pred_dropped" };
+                self.tracer.record_job_dropped(
+                    ev,
+                    dropped_q.job_id,
+                    dropped_q.generation,
+                    dropped_q.queued_at_us,
+                    "replaced_by_new_job",
+                );
+            }
+            drop(dropped_q);
+        }
+        drop(old);
+        cv.notify_all();
+    }
+
+    pub(super) fn discard(&self) {
+        let Some(active) = &self.active else { return };
+        let (mu, cv) = &*active.shared;
+        let mut old = {
+            let mut g = mu.lock().unwrap_or_else(PoisonError::into_inner);
+            g.slots.discard()
+        };
+        if let Some(dropped_q) = old.take_queued() {
+            if self.tracer.is_enabled() {
+                let ev = if dropped_q.is_rerank { "rerank_dropped" } else { "pred_dropped" };
+                self.tracer.record_job_dropped(
+                    ev,
+                    dropped_q.job_id,
+                    dropped_q.generation,
+                    dropped_q.queued_at_us,
+                    "discarded",
+                );
+            }
+            drop(dropped_q);
+        }
+        drop(old);
+        cv.notify_all();
+    }
+
+    pub(crate) fn take_done(&self, owner: Owner) -> Option<JobResult> {
+        let active = self.active.as_ref()?;
+        let (mu, _) = &*active.shared;
+        let mut g = mu.lock().unwrap_or_else(PoisonError::into_inner);
+        g.slots.take_done(owner)
+    }
+
+    pub(crate) fn pending(&self, owner: Owner) -> bool {
+        self.active.as_ref().is_some_and(|active| {
+            let (mu, _) = &*active.shared;
+            mu.lock().unwrap_or_else(PoisonError::into_inner).slots.pending(owner)
+        })
+    }
+
+    pub(super) fn in_flight(&self, owner: Owner) -> bool {
+        self.active.as_ref().is_some_and(|active| {
+            let (mu, _) = &*active.shared;
+            mu.lock().unwrap_or_else(PoisonError::into_inner).slots.in_flight(owner)
+        })
+    }
+
+    pub(crate) fn wait_until_ready(&self, owner: Owner, timeout: Duration) -> bool {
+        let Some(active) = &self.active else { return false };
+        let deadline = Instant::now() + timeout;
+        let (mu, cv) = &*active.shared;
+        let mut g = mu.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut timed_out = false;
+        while g.slots.in_flight(owner) {
+            let now = Instant::now();
+            if now >= deadline {
+                timed_out = true;
+                break;
+            }
+            let (ng, res) = cv.wait_timeout(g, deadline - now).unwrap_or_else(PoisonError::into_inner);
+            g = ng;
+            if res.timed_out() {
+                timed_out = g.slots.in_flight(owner);
+                break;
+            }
+        }
+        timed_out
+    }
+}
+
+impl Drop for BackgroundWorker {
+    fn drop(&mut self) {
+        if let Some(active) = &self.active {
+            let dropped = {
+                let (mu, cv) = &*active.shared;
+                let mut g = mu.lock().unwrap_or_else(PoisonError::into_inner);
+                g.stop = true;
+                let d = g.slots.discard();
+                cv.notify_all();
+                d
+            };
+            drop(dropped);
+            if let Ok(mut h) = active.handle.lock() {
+                if let Some(jh) = h.take() {
+                    let _ = jh.join();
+                }
+            }
+        }
+    }
+}

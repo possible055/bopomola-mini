@@ -7,9 +7,11 @@ use crate::english_next::EnglishTable;
 use crate::learn::EN_PREFIX;
 use crate::lm::Scoring;
 use crate::predict::{predict_capped, predict_digits_capped, predict_english_capped, predict_next_word, Mode, Unit};
+use crate::tinylm::trace::{self as tl_trace, TinyLmTraceStats};
 use crate::tinylm::TinyLm;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Instant;
 
 /// Maximum unlearned next-word candidates passed to `TinyLm::ll_pred` in chain mode (`PRED-CHAIN-2`).
 pub(in crate::engine) const PREDICT_CHAIN_MODEL_K: usize = 16;
@@ -386,6 +388,24 @@ pub struct PredJob {
     pub(in crate::engine) demote: bool,
 }
 
+#[derive(Clone)]
+pub struct PredTrace {
+    pub generation: u64,
+    pub run_us: u64,
+    pub index_scan_us: u64,
+    pub model_score_us: u64,
+    pub query_count: usize,
+    pub q_digits: usize,
+    pub q_english: usize,
+    pub q_general: usize,
+    pub q_next_word: usize,
+    pub total_hits: usize,
+    pub model_scored: bool,
+    pub model_skip_reason: &'static str,
+    pub tinylm: Option<TinyLmTraceStats>,
+    pub top_words: Vec<String>,
+}
+
 /// The output of `PredJob::run`, for `Engine::apply_pred_job`. Holds input text, so no `Debug`.
 pub struct PredResult {
     pub(in crate::engine) generation: u64,
@@ -394,6 +414,7 @@ pub struct PredResult {
     /// docs/spec/prediction.md §3.3 step 8: the small model's log10 P per character of every hit, by (start, word); `None` when the plan did not
     /// ask for it, the job was stale before scoring, or the model returned an error.
     pub(in crate::engine) model: Option<HashMap<(usize, String), f64>>,
+    pub(in crate::engine) trace: Option<Box<PredTrace>>,
 }
 
 impl PredResult {
@@ -401,9 +422,21 @@ impl PredResult {
     pub fn model_scored(&self) -> bool {
         self.model.is_some()
     }
+
+    pub fn trace(&self) -> Option<&PredTrace> {
+        self.trace.as_deref()
+    }
 }
 
 impl PredJob {
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn query_count(&self) -> usize {
+        self.plan.qs.len()
+    }
+
     /// docs/spec/prediction.md §12.1: every query's `predict_*_capped`, its entries handed back as they came. Touches no engine; the prediction index was
     /// built when the job was planned, so this never builds it.
     pub fn run(&self) -> PredResult {
@@ -414,22 +447,30 @@ impl PredJob {
     /// `score_hits`, before its checks), so a test can plan a rerank job or a newer row between two starts.
     #[doc(hidden)]
     pub fn run_hooked(&self, before_start: &mut dyn FnMut(usize)) -> PredResult {
+        let trace_on = tl_trace::is_enabled();
+        let t_all = trace_on.then(Instant::now);
+        let (mut q_digits, mut q_english, mut q_general, mut q_next_word) = (0usize, 0usize, 0usize, 0usize);
         let idx = self.st.capped.predict_index(&self.st.lm);
         let lm = &self.st.lm;
         let hit3 = |(word, _, reading): (String, f64, Vec<String>)| PHit { word, score: 0.0, is_succ: false, reading };
         let mut hits = Vec::with_capacity(self.plan.qs.len());
+        let t_scan = trace_on.then(Instant::now);
         for q in &self.plan.qs {
             let h: Vec<PHit> = match &q.call {
-                PCall::Digits(dv) => match (self.dtable.as_deref(), self.dcache.as_deref()) {
-                    (Some(t), Some(c)) => {
-                        predict_digits_capped(idx, lm, t, &c.words, self.cfg, dv, &q.units, q.limit, q.max_chars)
-                            .into_iter()
-                            .map(hit3)
-                            .collect()
+                PCall::Digits(dv) => {
+                    q_digits += 1;
+                    match (self.dtable.as_deref(), self.dcache.as_deref()) {
+                        (Some(t), Some(c)) => {
+                            predict_digits_capped(idx, lm, t, &c.words, self.cfg, dv, &q.units, q.limit, q.max_chars)
+                                .into_iter()
+                                .map(hit3)
+                                .collect()
+                        }
+                        _ => Vec::new(),
                     }
-                    _ => Vec::new(),
-                },
+                }
                 PCall::English(word, v) => {
+                    q_english += 1;
                     match (self.etable.as_deref().and_then(|t| t.get(word)), self.ecache.as_deref()) {
                         (Some(f), Some(c)) => predict_english_capped(
                             idx,
@@ -449,11 +490,15 @@ impl PredJob {
                         _ => Vec::new(),
                     }
                 }
-                PCall::General(v) => predict_capped(idx, lm, self.cfg, v, &q.units, q.mode, q.limit, q.max_chars)
-                    .into_iter()
-                    .map(|(word, score, is_succ, reading)| PHit { word, score, is_succ, reading })
-                    .collect(),
+                PCall::General(v) => {
+                    q_general += 1;
+                    predict_capped(idx, lm, self.cfg, v, &q.units, q.mode, q.limit, q.max_chars)
+                        .into_iter()
+                        .map(|(word, score, is_succ, reading)| PHit { word, score, is_succ, reading })
+                        .collect()
+                }
                 PCall::NextWord { u, v } => {
+                    q_next_word += 1;
                     predict_next_word(idx, lm, &self.st.capped, self.cfg, self.demote, u.as_deref(), v, q.limit)
                         .into_iter()
                         .map(|(word, score, reading)| PHit { word, score, is_succ: true, reading })
@@ -462,8 +507,45 @@ impl PredJob {
             };
             hits.push(h);
         }
-        let model = self.score_hits(&hits, before_start);
-        PredResult { generation: self.generation, plan: self.plan.clone(), hits, model }
+        let index_scan_us = t_scan.map_or(0, |t0| t0.elapsed().as_micros() as u64);
+        let t_model = trace_on.then(Instant::now);
+        let mut skip_reason = "none";
+        let (model, tl_stats) = tl_trace::scope(|| self.score_hits_traced(&hits, before_start, &mut skip_reason));
+        let model_score_us = t_model.map_or(0, |t0| t0.elapsed().as_micros() as u64);
+        let trace = t_all.map(|t0| {
+            let total_hits: usize = hits.iter().map(Vec::len).sum();
+            let mut top_words = Vec::new();
+            for h in &hits {
+                for item in h.iter().take(PREDICT_MAX) {
+                    if !item.word.is_empty() && !top_words.contains(&item.word) {
+                        top_words.push(item.word.clone());
+                        if top_words.len() >= PREDICT_MAX {
+                            break;
+                        }
+                    }
+                }
+                if top_words.len() >= PREDICT_MAX {
+                    break;
+                }
+            }
+            Box::new(PredTrace {
+                generation: self.generation,
+                run_us: t0.elapsed().as_micros() as u64,
+                index_scan_us,
+                model_score_us,
+                query_count: self.plan.qs.len(),
+                q_digits,
+                q_english,
+                q_general,
+                q_next_word,
+                total_hits,
+                model_scored: model.is_some(),
+                model_skip_reason: if model.is_some() { "scored" } else { skip_reason },
+                tinylm: tl_stats,
+                top_words,
+            })
+        });
+        PredResult { generation: self.generation, plan: self.plan.clone(), hits, model, trace }
     }
 
     /// docs/spec/prediction.md §3.3 step 8, on this thread: the words each start can put in the row scored once under that start's text, through the
@@ -472,12 +554,16 @@ impl PredJob {
     /// at most `PREDICT_MAX` words: its query's first ones (the abbreviation's cuts merged first, as step 3 merges them), without the text it shows.
     /// Checked before every start: once the engine has planned a newer row (the result would be dropped anyway) the rest is skipped, so typing fast
     /// spends no inference on stale rows.
-    pub(in crate::engine) fn score_hits(
+    pub(in crate::engine) fn score_hits_traced(
         &self,
         hits: &[Vec<PHit>],
         before_start: &mut dyn FnMut(usize),
+        skip_reason: &mut &'static str,
     ) -> Option<HashMap<(usize, String), f64>> {
-        let tl = self.plan.model.as_ref()?;
+        let Some(tl) = self.plan.model.as_ref() else {
+            *skip_reason = "no_model";
+            return None;
+        };
         if let Some((next_q, next_hits)) = self.plan.qs.iter().zip(hits).find(|(q, _)| q.group == PGroup::Next) {
             let mut learned_words: HashSet<&str> = HashSet::new();
             if let Some(ws) = &next_q.weights {
@@ -512,16 +598,29 @@ impl PredJob {
                 }
             }
             if learned_words.len() >= PREDICT_MAX || unlearned_next.len() < 2 {
+                *skip_reason = "few_unlearned";
                 return None;
             }
             before_start(0);
-            if self.live.load(std::sync::atomic::Ordering::Relaxed) != self.generation || tl.rerank_pending() {
+            if self.live.load(std::sync::atomic::Ordering::Relaxed) != self.generation {
+                *skip_reason = "stale";
+                return None;
+            }
+            if tl.rerank_pending() {
+                *skip_reason = "rerank_pending";
                 return None;
             }
             let words: Vec<&str> = unlearned_next.iter().map(|h| h.word.as_str()).collect();
             let n = words.iter().map(|w| w.chars().count()).max().unwrap_or(1);
             let key = tl.key_for_len(&next_q.before, n);
-            let ll = crate::tinylm::rowpool::scope(None, || tl.ll_pred(&words, &key))?.ok()?;
+            let Some(ll_res) = crate::tinylm::rowpool::scope(None, || tl.ll_pred(&words, &key)) else {
+                *skip_reason = "scratch_busy";
+                return None;
+            };
+            let Ok(ll) = ll_res else {
+                *skip_reason = "model_error";
+                return None;
+            };
             let mut out = HashMap::with_capacity(words.len());
             for (h, v) in unlearned_next.into_iter().zip(ll) {
                 let len = h.word.chars().count().max(1) as f64;
@@ -576,7 +675,12 @@ impl PredJob {
             };
             let row = assemble_row(&self.plan.qs, hits, &weight);
             let learned = row.iter().take_while(|p| p.weight > 0.0).count();
-            if row.len() - learned < 2 || row.iter().any(|p| p.key == EN_WORD_KEY || p.key.starts_with(EN_PREFIX)) {
+            if row.len() - learned < 2 {
+                *skip_reason = "few_unlearned";
+                return None;
+            }
+            if row.iter().any(|p| p.key == EN_WORD_KEY || p.key.starts_with(EN_PREFIX)) {
+                *skip_reason = "english_item";
                 return None;
             }
             Some(row.into_iter().skip(learned).map(|p| (p.start, p.word)).collect())
@@ -595,13 +699,26 @@ impl PredJob {
         for (i, (st, before, words, n)) in starts.enumerate() {
             before_start(i);
             // A newer row was planned, or a rerank job is planned, waiting or running (it has the model first): the row keeps step 7's order.
-            if self.live.load(std::sync::atomic::Ordering::Relaxed) != self.generation || tl.rerank_pending() {
+            if self.live.load(std::sync::atomic::Ordering::Relaxed) != self.generation {
+                *skip_reason = "stale";
+                return None;
+            }
+            if tl.rerank_pending() {
+                *skip_reason = "rerank_pending";
                 return None;
             }
             let key = tl.key_for_pred(before, n);
             // On this thread only (no rerank pool) and in the row's own scratch; `None` when another row job holds it, or an engine cleared its left
             // text since the row was planned.
-            let ll = crate::tinylm::rowpool::scope(None, || tl.ll_pred_at(&words, &key, self.plan.epoch))?.ok()?;
+            let Some(ll_res) = crate::tinylm::rowpool::scope(None, || tl.ll_pred_at(&words, &key, self.plan.epoch))
+            else {
+                *skip_reason = "scratch_busy";
+                return None;
+            };
+            let Ok(ll) = ll_res else {
+                *skip_reason = "model_error";
+                return None;
+            };
             for (w, v) in words.into_iter().zip(ll) {
                 out.insert((st, w.to_string()), v / w.chars().count().max(1) as f64);
             }

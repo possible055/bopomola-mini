@@ -6,13 +6,13 @@ Two decisions are independent: **what the caller may do** and **what the current
 
 ## Connection and identity checks
 
-The [host](../crates/host/src/server.rs) requires an unpackaged desktop process with a non-elevated, unrestricted Medium-integrity token outside AppContainer. It rejects session 0 and service accounts. The TIP applies the same restrictions to starting a missing host. A process that cannot launch the host may still be able to use an existing one.
+The [host](../apps/host/src/server.rs) requires an unpackaged desktop process with a non-elevated, unrestricted Medium-integrity token outside AppContainer. It rejects session 0 and service accounts. The TIP applies the same restrictions to starting a missing host. A process that cannot launch the host may still be able to use an existing one.
 
 The local pipe name is `\\.\pipe\bopomola-mini-<user SID>-<session>`. The host requests the first pipe instance exclusively, rejects remote clients, and applies a pipe security descriptor. The name alone does not establish identity.
 
 ### Clients checking the host
 
-Before sending `Hello`, the [TIP](../crates/tip/src/link/client/transport.rs) and [Settings](../crates/settings/src/pipe.rs) check the pipe owner's SID and the server session against their own.
+Before sending `Hello`, the [TIP](../apps/tip/src/link/client/transport.rs) and [Settings](../apps/settings/src/pipe.rs) check the pipe owner's SID and the server session against their own.
 
 - Settings and non-AppContainer TIP clients also check the server process token: same user, exactly Medium integrity, neither restricted nor AppContainer. The executable must match the expected host beside the client binary.
 - An AppContainer TIP uses the pipe owner and session checks without opening the server process. This exception does not grant additional host permissions.
@@ -28,7 +28,7 @@ The host allows up to 64 pipe instances and four admitted connections per client
 
 ## Caller permissions
 
-[Token checks](../crates/winutil/src/token.rs) determine the upper bounds in this table. The [input service](../crates/host/src/service/mod.rs) enforces them for each connection. “Read learning” means the engine may use learned entries for scoring, not that the client can retrieve the learning file.
+[Token checks](../crates/winutil/src/token.rs) determine the upper bounds in this table. The [input service](../apps/host/src/service/mod.rs) enforces them for each connection. “Read learning” means the engine may use learned entries for scoring, not that the client can retrieve the learning file.
 
 | Operation after admission | Plain Medium | Other unrestricted desktop token at Medium or higher | Low integrity, restricted, or AppContainer |
 |---|---|---|---|
@@ -42,16 +42,16 @@ The host allows up to 64 pipe instances and four admitted connections per client
 Plain Medium means exactly Medium integrity, non-elevated, unrestricted, and outside AppContainer. A package identity alone does not imply AppContainer. These permissions do not bypass the TIP's own connection checks or the field rules below.
 
 - **Learning:** On a key, the host combines write permission with the request's `allow_learning` flag. A candidate pick must also have permission from the owning context's last key. A mode switch uses its own request flag and the caller's write permission.
-- **Menu actions:** The host checks [action prerequisites](../crates/host/src/startup.rs) against current settings. Settings launches and preference writes are rate-limited separately. A configuration reply alone does not prove a requested toggle took effect.
+- **Menu actions:** The host checks [action prerequisites](../apps/host/src/startup.rs) against current settings. Settings launches and preference writes are rate-limited separately. A configuration reply alone does not prove a requested toggle took effect.
 - **Per-app Chat:** The menu toggle additionally requires automatic profile selection and an eligible executable basename obtained by the host from the client process. A missing or blocked name cannot be replaced by a client-supplied name for this action.
 
-The [profile resolver](../crates/host/src/config/profile.rs) uses process-local keyed hashes for lookups. An unverified `Hello.app_id` can inform scoring but cannot authorize writes. AppContainer clients skip per-app overrides. The host can retain a verified basename for the connection, and saved per-app preferences use executable names in the registry. See [profile selection](behavior.md#chat-and-formal-profiles).
+The [profile resolver](../apps/host/src/config/profile.rs) uses process-local keyed hashes for lookups. An unverified `Hello.app_id` can inform scoring but cannot authorize writes. AppContainer clients skip per-app overrides. The host can retain a verified basename for the connection, and saved per-app preferences use executable names in the registry. See [profile selection](behavior.md#chat-and-formal-profiles).
 
 ## Field privacy and surrounding text
 
-In TSF secure mode (`TF_TMAE_SECUREMODE`), the [text service](../crates/tip/src/com/service/lifecycle.rs) remains inactive and does not register its event sinks.
+In TSF secure mode (`TF_TMAE_SECUREMODE`), the [text service](../apps/tip/src/com/service/lifecycle.rs) remains inactive and does not register its event sinks.
 
-During normal operation the [TIP privacy gate](../crates/tip/src/input/privacy_gate.rs) samples TSF input scopes and checks the active Edit or RichEdit window for `ES_PASSWORD`. For multiple scopes, a password or PIN restriction takes precedence.
+During normal operation the [TIP privacy gate](../apps/tip/src/input/privacy_gate.rs) samples TSF input scopes and checks the active Edit or RichEdit window for `ES_PASSWORD`. For multiple scopes, a password or PIN restriction takes precedence.
 
 | Field verdict | Learning writes, left-context reads, automatic CJK spacing | Candidate UI | Mode hints |
 |---|---|---|---|
@@ -66,15 +66,15 @@ A separate process check blocks learning on key requests for known password mana
 
 ### Left context
 
-The TIP considers reading text only for a character key with no modifiers or Shift alone, before composition starts and with no candidate selected. It checks the token, application, and [selection range](../crates/tip/src/document/doc.rs) before reading. It reads to the left of the selection start, excluding highlighted text.
+The TIP considers reading text only for a character key with no modifiers or Shift alone, before composition starts and with no candidate selected. It checks the token, application, and [selection range](../apps/tip/src/document/doc.rs) before reading. It reads to the left of the selection start, excluding highlighted text.
 
-The [sanitizer](../crates/tip/src/input/leftctx.rs) keeps text after the last hard boundary, drops unpaired surrogates, and limits ordinary context to 64 Unicode scalar values. Terminals contribute at most two trailing consecutive Han characters. The wire limit is 256 UTF-16 code units.
+The [sanitizer](../apps/tip/src/input/leftctx.rs) keeps text after the last hard boundary, drops unpaired surrogates, and limits ordinary context to 64 Unicode scalar values. Terminals contribute at most two trailing consecutive Han characters. The wire limit is 256 UTF-16 code units.
 
 The host clears context for an ineligible caller. For an eligible caller, an empty payload means **no update**, so later keys can reuse the composition's initial context. Switching owners discards the old composition and clears its context.
 
 ## Learning storage and clearing
 
-The host acquires an exclusive [`host.lock`](../crates/host/src/learn_lock.rs) under `%LOCALAPPDATA%\BopoMolaMini` before opening `learning\`. Another logon session can have its own host but cannot share that disk store concurrently. A lock or store-open failure leaves the new engine without persistence; authorized learning can still operate in memory.
+The host acquires an exclusive [`host.lock`](../apps/host/src/learn_lock.rs) under `%LOCALAPPDATA%\BopoMolaMini` before opening `learning\`. Another logon session can have its own host but cannot share that disk store concurrently. A lock or store-open failure leaves the new engine without persistence; authorized learning can still operate in memory.
 
 The [Windows store](../crates/engine/src/learn/store/io.rs) pins the directory, checks ownership, and applies a protected user/SYSTEM DACL and a Medium mandatory label with no-read-up and no-write-up. It does not read through a reparse point or accept a multiply linked or foreign-owned learning file.
 
@@ -84,20 +84,20 @@ The [Windows store](../crates/engine/src/learn/store/io.rs) pins the directory, 
 
 ### Clear requests
 
-[Settings](../crates/settings/src/actions.rs) distinguishes three outcomes:
+[Settings](../apps/settings/src/actions.rs) distinguishes three outcomes:
 
 1. **Host replied:** Use the returned result. The engine clears memory and pending learns even if disk deletion fails. No open store or failed deletion means the clear cannot be reported as successful.
-2. **Opening the pipe returned `ERROR_FILE_NOT_FOUND`:** [Offline clear](../crates/settings/src/clear_offline.rs) may run. Missing application or learning directories require no deletion. Otherwise it pins the directories, acquires the exclusive lock, and deletes only the three files named above after validating their handles.
+2. **Opening the pipe returned `ERROR_FILE_NOT_FOUND`:** [Offline clear](../apps/settings/src/clear_offline.rs) may run. Missing application or learning directories require no deletion. Otherwise it pins the directories, acquires the exclusive lock, and deletes only the three files named above after validating their handles.
 3. **Verification, protocol, timeout, or other I/O failure:** Report failure. Never use offline deletion as a retry for these errors or a host refusal.
 
 ## Settings and imported files
 
 - The [registry store](../crates/config/src/registry.rs) opens key paths one component at a time without following registry links. Settings values are sanitized by the schema.
-- [Shuangpin import](../crates/settings/src/shuangpin_store/mod.rs) accepts local drive paths and files of 1–65,536 bytes. It checks the final path and file type on opened handles. The source probe permits supported cloud placeholders, not arbitrary reparse points.
-- The importer validates the scheme, flushes a protected temporary file, and replaces `shuangpin-custom.dat` by handle before updating the registry. The [host reader](../crates/host/src/config/shuangpin.rs) independently verifies the directory and file, including ownership, link count, and size. If the custom scheme cannot be read or parsed, the host uses a built-in scheme.
+- [Shuangpin import](../apps/settings/src/shuangpin_store/mod.rs) accepts local drive paths and files of 1–65,536 bytes. It checks the final path and file type on opened handles. The source probe permits supported cloud placeholders, not arbitrary reparse points.
+- The importer validates the scheme, flushes a protected temporary file, and replaces `shuangpin-custom.dat` by handle before updating the registry. The [host reader](../apps/host/src/config/shuangpin.rs) independently verifies the directory and file, including ownership, link count, and size. If the custom scheme cannot be read or parsed, the host uses a built-in scheme.
 
 ## Memory and diagnostics
 
 Do not log keystrokes, composition text, candidates, surrounding text, learning records, or raw application identifiers. Keep input-bearing protocol messages free of `Debug` and keep panic payloads out of diagnostics.
 
-Preserve the cleanup paths for [IPC buffers](../crates/tip/src/link/client/connection.rs), host left-context buffers, [pending key metadata](../crates/tip/src/com/service/keyboard/pending.rs), and the [TinyLM prediction cache](../crates/engine/src/tinylm/inference/scratch.rs). These clear specific buffers on completion or drop; they do not guarantee erasure of every copy held by Windows or the calling application.
+Preserve the cleanup paths for [IPC buffers](../apps/tip/src/link/client/connection.rs), host left-context buffers, [pending key metadata](../apps/tip/src/com/service/keyboard/pending.rs), and the [TinyLM prediction cache](../crates/engine/src/tinylm/inference/scratch.rs). These clear specific buffers on completion or drop; they do not guarantee erasure of every copy held by Windows or the calling application.

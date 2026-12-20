@@ -317,6 +317,7 @@ define_settings! {
     ModeHint, mode_hint, VAL_MODE_HINT = "ModeHint" : bool = true;
 
     AssetMode, asset_mode, VAL_ASSET_MODE = "AssetMode" : enum_u8(ASSET_MODE_MAX) = 0;
+    DebugTrace, debug_trace, VAL_DEBUG_TRACE = "DebugTrace" : bool = false;
 }
 
 impl Settings {

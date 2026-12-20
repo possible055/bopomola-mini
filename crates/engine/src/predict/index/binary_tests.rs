@@ -852,10 +852,6 @@ fn the_fixed_input_builds_the_pinned_image() {
     std::fs::remove_dir_all(&dir_nolx).unwrap();
 }
 
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()
-}
-
 #[test]
 fn build_image_errors_omit_parent_directories() {
     let base = scratch("err-parent");
@@ -864,7 +860,7 @@ fn build_image_errors_omit_parent_directories() {
     std::fs::create_dir_all(&nested).unwrap();
     let e1 = build_image(&nested, &base.join(marker).join("missing.sjlm")).unwrap_err();
     assert!(!e1.contains(marker) && !e1.contains(std::path::MAIN_SEPARATOR), "{e1}");
-    let lm = crate::lm::Lm::load(&root().join("eval/golden/kn-tiny/bigram.sjlm")).unwrap();
+    let lm = toy_lm_with(2);
     let e2 = build_image_with(&nested, &lm, TOOL).unwrap_err();
     assert!(e2.contains("lex") && !e2.contains(marker) && !e2.contains(std::path::MAIN_SEPARATOR), "{e2}");
     let e3 = build_image_with(&nested.join(".."), &lm, TOOL).unwrap_err();

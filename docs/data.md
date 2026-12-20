@@ -36,7 +36,7 @@ The [engine constructor](../crates/engine/src/engine/lifecycle.rs) and [table lo
 
 The [English spelling table](../crates/engine/src/engine/english/index.rs) embeds `data/english-extra.txt` and `data/lexicon/names-english.txt` at compile time. Replacing just the installed text files does not update it.
 
-The host uses [OpenCC](../crates/host/src/simplified.rs) only for committed text when Simplified output is enabled. It needs both `TSPhrases.txt` and `TSCharacters.txt`. If the converter cannot load, the host sends the original commit. It does not convert the preedit or candidate list.
+The host uses [OpenCC](../apps/host/src/simplified.rs) only for committed text when Simplified output is enabled. It needs both `TSPhrases.txt` and `TSCharacters.txt`. If the converter cannot load, the host sends the original commit. It does not convert the preedit or candidate list.
 
 ### Pack composition
 
@@ -124,4 +124,4 @@ From the repository root, run the steps relevant to the change:
 2. [`pwsh scripts/verify-checksums.ps1`](../scripts/verify-checksums.ps1) checks OpenCC files against `data/opencc/SHA256SUMS` and validates `data/models.tsv`. It does not verify the downloaded model binaries.
 3. [`pwsh scripts/build.ps1`](../scripts/build.ps1) recreates `dist/`, copies the data directories and builds the indexes. `-SkipIndexes` skips generation only: existing indexes in the source directories can still be copied into `dist/`.
 
-A required asset failure during startup stops the host before it opens the pipe. If a settings change instead fails to [rebuild the engine](../crates/host/src/service/reload.rs), the host keeps the previous build settings and engine. Independent live settings can still take effect.
+A required asset failure during startup stops the host before it opens the pipe. If a settings change instead fails to [rebuild the engine](../apps/host/src/service/reload.rs), the host keeps the previous build settings and engine. Independent live settings can still take effect.

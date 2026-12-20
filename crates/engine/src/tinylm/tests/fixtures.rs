@@ -13,7 +13,7 @@ pub(super) fn rnd(state: &mut u64, s: f32) -> f32 {
 /// How a random matrix is stored: f32, int8 rows plus f32 scales, or (`Dequant`) f32 holding exactly what the int8 form restores to, so an int8
 /// file and its `Dequant` twin are the same model, one through the int8 path and one through the f32 path.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Store {
+pub(crate) enum Store {
     F32,
     Int8,
     Dequant,
@@ -56,7 +56,21 @@ pub(super) fn random_file_as(store: Store) -> Vec<u8> {
 }
 
 pub(super) fn random_file_dims(store: Store, n_layer: usize, n_head: usize, d: usize, ctx: usize, v: usize) -> Vec<u8> {
-    let mut st = 0x2545_f491_4f6c_dd1du64;
+    let vocab: Vec<char> = (0..v - 3).map(|i| char::from_u32(0x4e00 + i as u32).unwrap()).collect();
+    random_file_with_vocab(store, n_layer, n_head, d, ctx, &vocab, 0x2545_f491_4f6c_dd1du64)
+}
+
+pub(crate) fn random_file_with_vocab(
+    store: Store,
+    n_layer: usize,
+    n_head: usize,
+    d: usize,
+    ctx: usize,
+    vocab: &[char],
+    seed: u64,
+) -> Vec<u8> {
+    let v = vocab.len() + 3;
+    let mut st = seed;
     let mut b = Vec::new();
     b.extend_from_slice(MAGIC);
     for x in [VERSION, (store == Store::Int8) as u32, n_layer as u32, n_head as u32, d as u32, ctx as u32, v as u32] {
@@ -66,7 +80,9 @@ pub(super) fn random_file_dims(store: Store, n_layer: usize, n_head: usize, d: u
         b.extend_from_slice(&x.to_le_bytes());
     }
     b.extend_from_slice(&[7u8; 32]);
-    (0..v - 3).for_each(|i| b.extend_from_slice(&(0x4e00 + i as u32).to_le_bytes()));
+    for &ch in vocab {
+        b.extend_from_slice(&(ch as u32).to_le_bytes());
+    }
     put_mat(&mut b, &mut st, store, v, d);
     put_mat(&mut b, &mut st, store, ctx, d);
     put_vec(&mut b, &mut st, d, 1.0);
@@ -248,10 +264,10 @@ pub(super) fn tiny_colloquial(tag: &str) -> Colloquial {
     co
 }
 
-/// The shipped model, or `None` when this checkout has no `data/lm` (the tests that need it then do nothing).
-pub(super) fn shipped_sjtl() -> Option<PathBuf> {
+pub(super) fn shipped_sjtl() -> PathBuf {
     let p = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().join("data/lm/tinylm.sjtl");
-    p.exists().then_some(p)
+    assert!(p.is_file(), "missing model file {}: run scripts/fetch-models.ps1 first", p.display());
+    p
 }
 
 /// The logits backends this host can run (the default one first).

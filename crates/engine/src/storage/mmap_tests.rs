@@ -538,7 +538,6 @@ fn all_nine_loaders_drop_resident_pages_synthetic() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// Real shipped `data/lm/*` + built `lexicon-core.sjlx` / `predidx-core.sjpi` per-loader residency test (skips cleanly if `data/lm` is absent).
 #[test]
 fn real_shipped_models_drop_resident_pages_when_present() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf();
@@ -552,8 +551,12 @@ fn real_shipped_models_drop_resident_pages_when_present() {
         "colloquial.sjlm",
         "tinylm.sjtl",
     ];
-    if !required.iter().all(|f| lm_dir.join(f).exists()) {
-        return;
+    for f in required {
+        assert!(
+            lm_dir.join(f).is_file(),
+            "missing model file {}: run scripts/fetch-models.ps1 first",
+            lm_dir.join(f).display()
+        );
     }
     let model_path = lm_dir.join("bigram.sjlm");
 

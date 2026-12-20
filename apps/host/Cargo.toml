@@ -1,0 +1,37 @@
+[package]
+name = "bopomola-host"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "bopomola-mini-host"
+path = "src/main.rs"
+
+[dependencies]
+bopomola-config = { path = "../../crates/config" }
+bopomola-protocol = { path = "../../crates/protocol" }
+bopomola-winutil = { path = "../../crates/winutil" }
+bopomola-engine = { path = "../../crates/engine" }
+windows-core = "0.62"
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_System_Com",
+    "Win32_System_Environment",
+    "Win32_System_ErrorReporting",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_TextServices",
+] }
+
+[build-dependencies]
+bopomola-winres = { path = "../../crates/winres" }

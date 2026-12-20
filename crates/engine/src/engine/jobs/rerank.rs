@@ -4,9 +4,11 @@ use crate::colloquial::{self, Colloquial};
 use crate::engine::composition::PathWord;
 use crate::engine::flypy::{FlypyCandView, FlypyDecodedWord};
 use crate::engine::{Engine, EngineError, Layout, Output};
+use crate::tinylm::trace::{self as tl_trace, TinyLmTraceStats};
 use crate::tinylm::{Learning, RerankLevel, TinyLm, TOPK};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 
 /// docs/spec/semantic-rerank.md §6.2: one counter for the whole process, so a job of one engine never matches another engine, nor an engine
 /// built later at the same address.
@@ -65,10 +67,40 @@ pub(in crate::engine) struct Choice {
     pub(in crate::engine) sinit_diag: Option<(f64, f64)>,
 }
 
+#[derive(Clone)]
+pub struct StretchTrace {
+    pub n_cands: usize,
+    pub left_chars: usize,
+    pub max_cand_chars: usize,
+    pub colloquial: bool,
+    pub level: u8,
+    pub model_ran: bool,
+    pub shown: usize,
+    pub pick: usize,
+    pub changed_pick: bool,
+    pub overturned: bool,
+    pub stretch_us: u64,
+    pub tinylm: Option<TinyLmTraceStats>,
+    pub key: String,
+    pub cands: Vec<String>,
+    pub ng: Vec<f64>,
+    pub ll: Option<Vec<f64>>,
+    pub shown_text: String,
+    pub picked_text: String,
+}
+
+#[derive(Clone)]
+pub struct RerankTrace {
+    pub generation: u64,
+    pub run_us: u64,
+    pub stretches: Vec<StretchTrace>,
+}
+
 /// The output of `RerankJob::run`, for `Engine::apply_rerank`. Holds input text, so no `Debug`.
 pub struct RerankResult {
     pub(in crate::engine) generation: u64,
     pub(in crate::engine) choices: Vec<Choice>,
+    pub(in crate::engine) trace: Option<Box<RerankTrace>>,
 }
 
 impl RerankJob {
@@ -100,11 +132,15 @@ impl RerankJob {
     }
 
     pub(in crate::engine) fn run_scoped(&self) -> RerankResult {
+        let trace_on = tl_trace::is_enabled();
+        let t_all = trace_on.then(Instant::now);
+        let mut stretch_traces = if trace_on { Vec::with_capacity(self.stretches.len()) } else { Vec::new() };
         let mut before = self.left.clone();
         let choices = self
             .stretches
             .iter()
             .map(|s| {
+                let t_st = trace_on.then(Instant::now);
                 before.push_str(&s.gap);
                 let surfaces: Vec<String> = s.paths.iter().map(|p| p.iter().map(|w| w.0.as_str()).collect()).collect();
                 // The rerank's view: `paths` indices in the order the rerank sees them, and the lists in that order.
@@ -118,13 +154,12 @@ impl RerankJob {
                 let masked: Vec<bool> = view.iter().map(|&i| s.masked.get(i).copied().unwrap_or(false)).collect();
                 let broken: Vec<u16> = view.iter().map(|&i| s.broken_curated.get(i).copied().unwrap_or(0)).collect();
                 let cands: Vec<&str> = view.iter().map(|&i| surfaces[i].as_str()).collect();
+                let max_cand_chars = cands.iter().take(TOPK).map(|c| c.chars().count()).max().unwrap_or(0);
                 // The key of a boundary-format model depends on the longest candidate the rerank scores (docs/spec/semantic-rerank.md §5.2).
-                let key = self
-                    .model
-                    .key_for_len(&before, cands.iter().take(TOPK).map(|c| c.chars().count()).max().unwrap_or(0));
+                let key = self.model.key_for_len(&before, max_cand_chars);
                 let learn = Learning { layer: s.layer, b: b.clone(), scale: self.eps_sinit };
                 let alpha = if self.colloquial.is_some() { colloquial::cell(self.level).0 } else { self.params.0 };
-                let picked = match &self.colloquial {
+                let (picked, tl_stats) = tl_trace::scope(|| match &self.colloquial {
                     Some(co) => {
                         let words: Vec<Vec<&str>> =
                             view.iter().map(|&i| s.paths[i].iter().map(|w| w.0.as_str()).collect()).collect();
@@ -133,7 +168,7 @@ impl RerankJob {
                         )
                     }
                     None => self.model.rerank_with_broken(&ng, &cands, &key, self.params, &masked, &learn, &broken),
-                };
+                });
                 // (`paths` index, position in the view, the LLs); an error keeps the decoder's first and is no choice of the model.
                 let (pick, at, ll) = match picked {
                     Ok((p, ll)) => match view.get(p) {
@@ -151,10 +186,48 @@ impl RerankJob {
                 let words = if pick == s.shown { Vec::new() } else { s.paths[pick].clone() };
                 let expect = s.paths[s.shown].iter().map(|w| w.0.clone()).collect();
                 let overturned = b.first().is_some_and(|&b0| b0 > 0.0) && b[at] == 0.0;
+                if let Some(t0) = t_st {
+                    let n_top = cands.len().min(TOPK);
+                    stretch_traces.push(StretchTrace {
+                        n_cands: n_top,
+                        left_chars: key.chars().count(),
+                        max_cand_chars,
+                        colloquial: self.colloquial.is_some(),
+                        level: self.level as u8,
+                        model_ran: ll.is_some(),
+                        shown: s.shown,
+                        pick,
+                        changed_pick: pick != s.shown,
+                        overturned,
+                        stretch_us: t0.elapsed().as_micros() as u64,
+                        tinylm: tl_stats,
+                        key: key.clone(),
+                        cands: cands.iter().take(n_top).map(|&c| c.to_owned()).collect(),
+                        ng: ng.iter().take(n_top).copied().collect(),
+                        ll,
+                        shown_text: surfaces.get(s.shown).cloned().unwrap_or_default(),
+                        picked_text: surfaces.get(pick).cloned().unwrap_or_default(),
+                    });
+                }
                 Choice { at: s.at, expect, pick, shown: s.shown, words, key, overturned, sinit_diag }
             })
             .collect();
-        RerankResult { generation: self.generation, choices }
+        let trace = t_all.map(|t0| {
+            Box::new(RerankTrace {
+                generation: self.generation,
+                run_us: t0.elapsed().as_micros() as u64,
+                stretches: stretch_traces,
+            })
+        });
+        RerankResult { generation: self.generation, choices, trace }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn stretch_count(&self) -> usize {
+        self.stretches.len()
     }
 
     /// Test hook: every stretch's `lm::pool_order` (indices into the candidates of `candidates()`, the rerank's first candidate first; empty when the
@@ -218,6 +291,10 @@ impl RerankResult {
     /// The context key each stretch was scored with, in composition order (holds input text: never log it).
     pub fn keys(&self) -> Vec<String> {
         self.choices.iter().map(|c| c.key.clone()).collect()
+    }
+
+    pub fn trace(&self) -> Option<&RerankTrace> {
+        self.trace.as_deref()
     }
 }
 

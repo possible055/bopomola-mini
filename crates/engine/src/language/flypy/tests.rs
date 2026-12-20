@@ -4,12 +4,9 @@ use crate::Lexicon;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-fn repo_lexicon() -> Option<std::sync::Arc<Lexicon>> {
+fn repo_lexicon() -> std::sync::Arc<Lexicon> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/lexicon");
-    if !dir.join("mcbpmf-data.txt").exists() {
-        return None;
-    }
-    Some(crate::engine::load_lexicon(&dir).expect("data/lexicon should load when mcbpmf-data.txt exists"))
+    crate::engine::load_lexicon(&dir).expect("data/lexicon should load")
 }
 
 #[test]
@@ -156,9 +153,7 @@ fn small_lexicon_toneless_index_first_key_bodies_includes_semicolon() {
 
 #[test]
 fn builtin_tables_cover_data_lexicon_mandarin_syllables() {
-    let Some(lex) = repo_lexicon() else {
-        return;
-    };
+    let lex = repo_lexicon();
     let lex_bodies: BTreeSet<&str> = lex.syl_names().iter().map(|s| strip_tone(s)).collect();
     let bare_zhuyin: BTreeSet<&str> =
         ["", "ㄅ", "ㄆ", "ㄇ", "ㄈ", "ㄉ", "ㄊ", "ㄋ", "ㄌ", "ㄍ", "ㄎ", "ㄏ", "ㄐ", "ㄑ", "ㄒ", "ㄧㄜ"]

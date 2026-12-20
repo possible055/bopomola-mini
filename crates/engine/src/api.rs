@@ -6,8 +6,13 @@
 use crate::engine::{
     AssetMode, Engine, EngineError, Key, Layout, Output, PredJob, PredResult, RerankJob, RerankResult, Shared,
 };
+pub use crate::engine::{PredTrace, RerankTrace, StretchTrace};
 use crate::flypy::ShuangpinScheme;
 use crate::lm::Profile;
+pub use crate::tinylm::trace::{
+    is_enabled as is_debug_trace_enabled, selected_kernel_name as tinylm_kernel_name,
+    set_enabled as set_debug_trace_enabled, TinyLmTraceStats,
+};
 use crate::tinylm::RerankLevel;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

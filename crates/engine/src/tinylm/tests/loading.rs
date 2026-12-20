@@ -138,7 +138,7 @@ fn load_paired_preserves_colloquial_pairing() {
 /// memory first (streamed) for the rerank and the prediction row, and again after a trim.
 #[test]
 fn speed_first_scores_match_memory_first_bit_for_bit() {
-    let Some(path) = shipped_sjtl() else { return };
+    let path = shipped_sjtl();
     let cands = [
         "\u{4eca}\u{5929}\u{5929}\u{6c23}\u{771f}\u{597d}",
         "\u{4eca}\u{5929}\u{5929}\u{5668}\u{771f}\u{597d}",

@@ -64,16 +64,15 @@ For the keys that wait for an in-flight rerank and the timeout behavior, see [Co
 
 | Path | Responsibility |
 |---|---|
-| `crates/engine` | Core IME engine, language models, and user learning |
+| `crates/engine` | Core IME engine, language models, user learning, and `shanjie-eval` (precompiled index builder and sentence-decoding evaluator) |
 | `crates/shuangpin` | Shuangpin scheme format and importer |
 | `crates/config` | Settings schema, range validation, and registry I/O |
 | `crates/protocol` | Host–client wire protocol and shared application identity |
 | `crates/winutil` | Shared pipe, token, and file-security helpers |
 | `crates/winres` | Executable version resources and icons (build-time only) |
-| `crates/host` | Resident input service (`bopomola-mini-host.exe`) |
-| `crates/tip` | TSF DLL built for both 64-bit (`x86_64`) and 32-bit (`i686`) |
-| `crates/settings` | Slint-based Settings application (`bopomola-mini-settings.exe`) |
-| `crates/devtool` | `shanjie-eval`: precompiled index builder and sentence-decoding evaluator |
+| `apps/host` | Resident input service (`bopomola-mini-host.exe`) |
+| `apps/tip` | TSF DLL built for both 64-bit (`x86_64`) and 32-bit (`i686`) |
+| `apps/settings` | Slint-based Settings application (`bopomola-mini-settings.exe`) |
 
 ```mermaid
 flowchart BT
@@ -83,7 +82,6 @@ flowchart BT
   host --> engine & config & protocol & winutil
   tip --> protocol & winutil
   settings --> config & protocol & shuangpin & winutil
-  devtool --> engine
 ```
 
 Build-only `winres` is omitted from the diagram.
@@ -169,7 +167,7 @@ The host resolves the scoring profile for each application. See [Chat and Formal
 
 The TIP and Settings communicate with the host through a local named pipe. The [protocol codec](../crates/protocol/src/codec.rs) uses little-endian frames up to 64 KiB, including the 16-byte header: total length, protocol version, message type, and sequence number.
 
-A connection starts with `Hello` and `Welcome`. **Bump `PROTO` on any wire-format change.** A version mismatch causes refusal; restart affected applications to reload the TIP. A different build identifier with the same protocol instead puts the TIP into [compatibility mode](../crates/tip/src/link/client/compatibility.rs).
+A connection starts with `Hello` and `Welcome`. **Bump `PROTO` on any wire-format change.** A version mismatch causes refusal; restart affected applications to reload the TIP. A different build identifier with the same protocol instead puts the TIP into [compatibility mode](../apps/tip/src/link/client/compatibility.rs).
 
 The host authorizes requests using the caller's token. The TIP applies additional field-level privacy rules. See [Security and Privacy](security.md) for peer verification, the permission matrix, and protection of user data.
 
@@ -208,22 +206,22 @@ This project excludes upstream auto-update, diagnostic logging, C ABI, WiX MSI i
 
 ## 12. Modification Guide
 
-All paths are under `crates/`. For changes to key handling or candidate selection, check the corresponding [input behavior](behavior.md) before editing the implementation.
+For changes to key handling or candidate selection, check the corresponding [input behavior](behavior.md) before editing the implementation.
 
 | Area | Location |
 |---|---|
-| Add or remove a setting | `config/src/schema.rs` → `host/src/config/mod.rs` → `settings/src/main.rs`, `settings/ui/` |
-| Key-handling rules | `engine/src/engine/`: `zhuyin/dispatch.rs`, `flypy/dispatch.rs`, `pinyin/dispatch.rs` |
-| Keys intercepted by the IME | `tip/src/input/keys.rs` (must stay aligned with engine rules) |
-| Single-Shift mode toggle | `tip/src/input/shift_tap.rs` |
-| Candidate window | `tip/src/ui/candidate/`: `layout/` (geometry), `render.rs` (Direct2D rendering) |
-| Language-bar menu | `tip/src/ui/langbar/menu.rs`, `MenuAction` in `protocol`, `host/src/service/mod.rs` |
-| Keyboard layouts, Shuangpin schemes | `engine/src/language/`, `shuangpin/` |
-| Punctuation | `engine/src/engine/zhuyin/punctuation.rs`, `engine/src/api.rs` |
-| Mixed English input, digit runs | `engine/src/engine/english/`, `engine/src/engine/zhuyin/digits.rs` |
-| Prediction | `engine/src/engine/jobs/prediction.rs`, `engine/src/predict/` |
-| Semantic reranking | `engine/src/engine/jobs/rerank.rs`, `engine/src/tinylm/` |
-| Caller permissions and field privacy | `host/src/server.rs`, `host/src/service/mod.rs`, `tip/src/input/privacy_gate.rs`; see [Security and Privacy](security.md) |
-| User learning | `engine/src/engine/learning.rs`, `engine/src/learn/`; see [storage and clearing](security.md#learning-storage-and-clearing) |
-| Model and index loading | `engine/src/assets/`, `engine/src/lm/model/`, `engine/src/tinylm/load.rs`; see [Data and Models](data.md) |
-| Built-in chat-app list | `BUILTIN_CHAT_APPS` in `host/src/config/profile.rs` |
+| Add or remove a setting | `crates/config/src/schema.rs` → `apps/host/src/config/mod.rs` → `apps/settings/src/main.rs`, `apps/settings/ui/` |
+| Key-handling rules | `crates/engine/src/engine/`: `zhuyin/dispatch.rs`, `flypy/dispatch.rs`, `pinyin/dispatch.rs` |
+| Keys intercepted by the IME | `apps/tip/src/input/keys.rs` (must stay aligned with engine rules) |
+| Single-Shift mode toggle | `apps/tip/src/input/shift_tap.rs` |
+| Candidate window | `apps/tip/src/ui/candidate/`: `layout/` (geometry), `render.rs` (Direct2D rendering) |
+| Language-bar menu | `apps/tip/src/ui/langbar/menu.rs`, `MenuAction` in `crates/protocol`, `apps/host/src/service/mod.rs` |
+| Keyboard layouts, Shuangpin schemes | `crates/engine/src/language/`, `crates/shuangpin/` |
+| Punctuation | `crates/engine/src/engine/zhuyin/punctuation.rs`, `crates/engine/src/api.rs` |
+| Mixed English input, digit runs | `crates/engine/src/engine/english/`, `crates/engine/src/engine/zhuyin/digits.rs` |
+| Prediction | `crates/engine/src/engine/jobs/prediction.rs`, `crates/engine/src/predict/` |
+| Semantic reranking | `crates/engine/src/engine/jobs/rerank.rs`, `crates/engine/src/tinylm/` |
+| Caller permissions and field privacy | `apps/host/src/server.rs`, `apps/host/src/service/mod.rs`, `apps/tip/src/input/privacy_gate.rs`; see [Security and Privacy](security.md) |
+| User learning | `crates/engine/src/engine/learning.rs`, `crates/engine/src/learn/`; see [storage and clearing](security.md#learning-storage-and-clearing) |
+| Model and index loading | `crates/engine/src/assets/`, `crates/engine/src/lm/model/`, `crates/engine/src/tinylm/load.rs`; see [Data and Models](data.md) |
+| Built-in chat-app list | `BUILTIN_CHAT_APPS` in `apps/host/src/config/profile.rs` |

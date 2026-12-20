@@ -1,7 +1,7 @@
 use bopomola_engine::api::{
     Assets, BuildConfig, CandidateConfig, EnglishConfig, KeyConfig, LiveConfig, PunctConfig, ToleranceConfig,
 };
-use bopomola_engine::engine::{AssetMode, Engine, Key, KeyKind, Layout, PACK_ACG, PACK_IT};
+use bopomola_engine::engine::{AssetMode, Engine, Key, KeyKind, Layout, ResetMode, PACK_ALL};
 use bopomola_engine::flypy::ShuangpinScheme;
 use bopomola_engine::lm::Profile;
 use bopomola_engine::tinylm::RerankLevel;
@@ -58,14 +58,16 @@ fn memory_first_and_speed_first_produce_identical_decode_rerank_and_prediction()
     let mut spd = load_full_engine(AssetMode::SpeedFirst);
 
     for e in [&mut mem, &mut spd] {
+        e.set_rerank(true).unwrap();
         e.set_prediction(true).unwrap();
         e.set_pred_async(true);
         e.set_pred_model(true);
     }
 
-    // 今天天氣真好: ru0 1p0 w0 ru4 5p0 cl3
-    let script = "ru0 1p0 w0 ru4 5p0 cl3";
+    let script = "rup wu0 wu0 fu45p cl3";
     let (mut last_mem, mut last_spd) = (String::new(), String::new());
+    let mut rerank_jobs = 0usize;
+    let mut model_scored_preds = 0usize;
     for ch in script.chars() {
         let k = if ch == ' ' { Key::new(KeyKind::Space) } else { Key::ch(ch, 0) };
         let om = mem.key(k).unwrap();
@@ -75,29 +77,57 @@ fn memory_first_and_speed_first_produce_identical_decode_rerank_and_prediction()
         last_mem = om.preedit;
         last_spd = os.preedit;
 
-        if let (Some(jm), Some(js)) = (mem.take_rerank_job(), spd.take_rerank_job()) {
-            let rm = jm.run();
-            let rs = js.run();
-            let am = mem.apply_rerank(rm).unwrap().unwrap();
-            let as_ = spd.apply_rerank(rs).unwrap().unwrap();
-            assert_eq!(am.preedit, as_.preedit);
-            last_mem = am.preedit;
-            last_spd = as_.preedit;
+        match (mem.take_rerank_job(), spd.take_rerank_job()) {
+            (Some(jm), Some(js)) => {
+                rerank_jobs += 1;
+                let rm = jm.run();
+                let rs = js.run();
+                assert_eq!(rm.picks(), rs.picks());
+                match (mem.apply_rerank(rm).unwrap(), spd.apply_rerank(rs).unwrap()) {
+                    (Some(am), Some(as_)) => {
+                        assert_eq!(am.preedit, as_.preedit);
+                        last_mem = am.preedit;
+                        last_spd = as_.preedit;
+                    }
+                    (None, None) => {}
+                    (m, s) => panic!("apply_rerank diverged: mem={} spd={}", m.is_some(), s.is_some()),
+                }
+            }
+            (None, None) => {}
+            (m, s) => panic!("take_rerank_job diverged: mem={} spd={}", m.is_some(), s.is_some()),
         }
-        if let (Some(pm), Some(ps)) = (mem.take_pred_job(), spd.take_pred_job()) {
-            let rm = pm.run();
-            let rs = ps.run();
-            assert_eq!(rm.model_scored(), rs.model_scored());
-            let am = mem.apply_pred_job(rm).unwrap().unwrap();
-            let as_ = spd.apply_pred_job(rs).unwrap().unwrap();
-            assert_eq!(am.candidates, as_.candidates);
+        match (mem.take_pred_job(), spd.take_pred_job()) {
+            (Some(pm), Some(ps)) => {
+                let rm = pm.run();
+                let rs = ps.run();
+                assert_eq!(rm.model_scored(), rs.model_scored());
+                if rm.model_scored() {
+                    model_scored_preds += 1;
+                }
+                match (mem.apply_pred_job(rm).unwrap(), spd.apply_pred_job(rs).unwrap()) {
+                    (Some(am), Some(as_)) => assert_eq!(am.candidates, as_.candidates),
+                    (None, None) => {}
+                    (m, s) => panic!("apply_pred_job diverged: mem={} spd={}", m.is_some(), s.is_some()),
+                }
+            }
+            (None, None) => {}
+            (m, s) => panic!("take_pred_job diverged: mem={} spd={}", m.is_some(), s.is_some()),
         }
     }
-    assert_eq!(last_mem, last_spd);
+    assert!(rerank_jobs > 0, "expected at least one rerank job");
+    assert!(model_scored_preds > 0, "expected at least one TinyLM-scored prediction job");
+    assert_eq!(last_mem, "今天天氣真好");
+    assert_eq!(last_spd, "今天天氣真好");
+
+    let cm = mem.key(Key::new(KeyKind::Enter)).unwrap();
+    let cs = spd.key(Key::new(KeyKind::Enter)).unwrap();
+    assert_eq!(cm.commit, "今天天氣真好");
+    assert_eq!(cs.commit, "今天天氣真好");
+    assert!(cm.preedit.is_empty() && cs.preedit.is_empty());
 }
 
 #[test]
-fn assets_load_install_dir_and_rerank_stale_generation() {
+fn assets_load_install_dir_and_background_rerank_lifecycle() {
     let r = root();
     let assets = Assets::load(&r, AssetMode::MemoryFirst).unwrap();
     assert_eq!(assets.install_dir(), r.as_path());
@@ -122,19 +152,16 @@ fn assets_load_install_dir_and_rerank_stale_generation() {
     let mut e = Engine::from_assets(&assets, &BuildConfig::new(Layout::Standard, 0), &live).unwrap();
 
     type_keys(&mut e, "su3cl3");
-    let first_job = e.take_rerank_job();
+    let stale_job = e.take_rerank_job().expect("LiveConfig rerank must produce a background job");
 
-    // Advance composition so any earlier job becomes stale.
     type_keys(&mut e, "w0 ");
-    if let Some(stale_job) = first_job {
-        let res = stale_job.run();
-        assert!(e.apply_rerank(res).unwrap().is_none(), "stale rerank job must be ignored");
-    }
+    let stale_res = stale_job.run();
+    assert!(e.apply_rerank(stale_res).unwrap().is_none(), "superseded rerank job must not apply");
 
-    if let Some(fresh_job) = e.take_rerank_job() {
-        let res = fresh_job.run();
-        assert!(e.apply_rerank(res).unwrap().is_some(), "current rerank job must apply");
-    }
+    let fresh_job = e.take_rerank_job().expect("advancing composition must produce a fresh rerank job");
+    let fresh_res = fresh_job.run();
+    let applied = e.apply_rerank(fresh_res).unwrap().expect("current rerank job must apply");
+    assert!(!applied.preedit.is_empty());
 }
 
 #[test]
@@ -237,19 +264,23 @@ fn auto_english_table_loads_from_data_folder_and_handles_missing_or_bad() {
 #[test]
 fn packs_layer_and_rerank_protect_load_cleanly() {
     let pdir = packs_dir();
-    let mut e = Engine::new_with_packs(&lex_dir(), Layout::Standard, Some((&pdir, PACK_ACG | PACK_IT))).unwrap();
+    let mut e = Engine::new_with_packs(&lex_dir(), Layout::Standard, Some((&pdir, PACK_ALL))).unwrap();
     e.load_lm(&lm_dir().join("bigram.sjlm")).unwrap();
     e.load_tinylm(&lm_dir().join("tinylm.sjtl")).unwrap();
+    e.set_profile(Profile::Chat).unwrap();
+    e.set_rerank(true).unwrap();
 
-    // Invalid pack bit is rejected.
     assert!(Engine::new_with_packs(&lex_dir(), Layout::Standard, Some((&pdir, 1u32 << 31))).is_err());
 
-    // Compose a sentence and verify rerank job succeeds with packs & rerank-protect active.
-    type_keys(&mut e, "su3cl3");
+    // `波符` is listed in astro-protect.tsv so reranking must keep it rather than switching to `波幅`.
+    type_keys(&mut e, "1i zj6");
     if let Some(job) = e.take_rerank_job() {
         let res = job.run();
-        assert!(e.apply_rerank(res).unwrap().is_some());
+        let _ = e.apply_rerank(res).unwrap();
     }
+    let committed = e.key(Key::new(KeyKind::Enter)).unwrap();
+    assert_eq!(committed.commit, "波符");
+    assert!(committed.preedit.is_empty());
 }
 
 #[test]
@@ -264,7 +295,16 @@ fn pinyin_decode_and_abbreviation_prediction_with_lm() {
     assert!(snap.candidates.iter().any(|c| c == "你好"));
     let out = py.key(Key::new(KeyKind::Enter)).unwrap();
     assert!(out.handled);
-    assert!(!out.commit.is_empty());
+    assert_eq!(out.commit, "nihao");
+    assert!(out.preedit.is_empty());
+
+    for ch in "nihao".chars() {
+        py.key(Key::ch(ch, 0)).unwrap();
+    }
+    let chosen = py.key(Key::new(KeyKind::Space)).unwrap();
+    assert!(chosen.handled);
+    assert_eq!(chosen.commit, "你好");
+    assert!(chosen.preedit.is_empty());
 
     let mut abbr = Engine::new(&lex_dir(), Layout::Standard).unwrap();
     abbr.load_lm(&lm_dir().join("bigram.sjlm")).unwrap();
@@ -277,4 +317,15 @@ fn pinyin_decode_and_abbreviation_prediction_with_lm() {
     assert!(!o2.candidates.is_empty());
     let after = abbr.set_abbreviation(false).unwrap();
     assert!(after.preedit.is_empty());
+
+    abbr.set_abbreviation(true).unwrap();
+    abbr.key(Key::ch('s', 0)).unwrap();
+    let o3 = abbr.key(Key::ch('c', 0)).unwrap();
+    assert_eq!(o3.preedit, "ㄋㄏ");
+    let after_pred_off = abbr.set_prediction(false).unwrap();
+    assert!(after_pred_off.preedit.is_empty());
+    abbr.key(Key::ch('s', 0)).unwrap();
+    let o4 = abbr.key(Key::ch('c', 0)).unwrap();
+    assert_eq!(o4.preedit, "ㄏ");
+    abbr.reset(ResetMode::Discard);
 }
