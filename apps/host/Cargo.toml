@@ -23,6 +23,7 @@ windows = { workspace = true, features = [
     "Win32_System_Com",
     "Win32_System_Environment",
     "Win32_System_ErrorReporting",
+    "Win32_System_EventLog",
     "Win32_System_IO",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
@@ -32,6 +33,9 @@ windows = { workspace = true, features = [
     "Win32_UI_Shell",
     "Win32_UI_TextServices",
 ] }
+
+[dev-dependencies]
+bopomola-tip = { path = "../tip" }
 
 [build-dependencies]
 bopomola-winres = { path = "../../crates/winres" }

@@ -506,3 +506,56 @@ fn ll_pred_at_checks_the_epoch_first_and_scores_a_large_set_in_chunks() {
         assert_eq!(bits(&m.ll_pred(&[*c], &key).unwrap().unwrap()), bits(&[*ll]), "{c}");
     }
 }
+
+#[test]
+fn cancel_between_passes_aborts_before_pass2_and_pass3() {
+    use crate::tinylm::{cancel, trace};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+
+    let ch = |i: u32| char::from_u32(0x4e00 + i).unwrap();
+    let word = |ids: &[u32]| -> String { ids.iter().map(|&i| ch(i)).collect() };
+    let m = TinyLm::parse(&random_file_dims(Store::Int8, 2, 2, 16, 40, 80)).unwrap();
+    // 8-token prefix × 5 candidates -> 32 saved prefix rows (enters shared_prefix_ll Pass 1/2/3).
+    let k7 = word(&[0, 1, 2, 3, 4, 5, 6]);
+    let owned: Vec<String> = (40..45).map(|i| word(&[i, i + 10])).collect();
+    let cands: Vec<&str> = owned.iter().map(String::as_str).collect();
+
+    let live = Arc::new(AtomicU64::new(7));
+    let live_hook = Arc::clone(&live);
+    let was_trace = trace::is_enabled();
+    trace::set_enabled(true);
+    let (res, stats) = cancel::scope(Arc::clone(&live), 7, || {
+        trace::scope(|| {
+            m.rerank_ll_with_hook(Backend::Plain, &cands, &k7, || {
+                live_hook.store(8, Ordering::Release);
+            })
+        })
+    });
+    trace::set_enabled(was_trace);
+
+    assert_eq!(res, Err(TinyLmError::Cancelled));
+    let st = stats.expect("trace stats recorded");
+    assert_eq!(st.path, "shared_prefix");
+    assert_eq!(st.pass2_us, 0, "Pass 2 must not run after cancellation between passes");
+    assert_eq!(st.pass3_logits_us, 0, "Pass 3 must not run after cancellation between passes");
+    assert_eq!(st.logits_rows, 0, "logits must not be computed after cancellation");
+
+    // Subsequent uncancelled run on the same model and scratch matches baseline bit-for-bit.
+    let items: Vec<(&str, &str)> = cands.iter().map(|&c| (k7.as_str(), c)).collect();
+    let want = m.ll_many_with(Backend::Plain, &items).unwrap();
+    let got =
+        cancel::scope(Arc::new(AtomicU64::new(9)), 9, || m.rerank_ll_with_hook(Backend::Plain, &cands, &k7, || {}))
+            .unwrap();
+    assert_eq!(bits(&got), bits(&want));
+
+    let wide = TinyLm::parse(&random_file_dims(Store::Int8, 1, 2, 128, 40, 80)).unwrap();
+    let long: Vec<String> = (0..8).map(|i| word(&(i..i + 19).collect::<Vec<_>>())).collect();
+    let candidates: Vec<_> = long.iter().map(String::as_str).collect();
+    for prefix in ["", &k7] {
+        let score = || wide.rerank_ll_with(Backend::Plain, &candidates, prefix).unwrap();
+        let expected = score();
+        let live = cancel::scope(Arc::new(AtomicU64::new(1)), 1, score);
+        assert_eq!(bits(&live), bits(&expected));
+    }
+}

@@ -22,7 +22,7 @@ const ALL_CLUIE_FLAGS: u32 = TF_CLUIE_DOCUMENTMGR
     | TF_CLUIE_CURRENTPAGE;
 
 /// Constant UIElement description (R2 / W8-04: NEVER contains candidate text).
-pub(super) const DESCRIPTION: &str = "Shanjie Candidates";
+pub(super) const DESCRIPTION: &str = bopomola_protocol::ids::CANDIDATE_DESCRIPTION;
 
 /// Overwrites every `u16` in `buf` with `0` using volatile writes so R2 zeroing cannot be elided.
 pub(crate) fn zero_u16_slice(buf: &mut [u16]) {

@@ -62,7 +62,7 @@ During normal operation the [TIP privacy gate](../apps/tip/src/input/privacy_gat
 
 An unsupported scope property is distinct from a failed sample. A missing property interface or `E_NOTIMPL` can mean no scope is provided. The initial value query also tolerates `E_FAIL` on a verified non-password RichEdit control. Invalid values and excessive scope counts take the restrictive failure path.
 
-A separate process check blocks learning on key requests for known password managers or an unavailable executable name. The TIP also skips surrounding-text reads when process information is missing or privacy-blocked.
+When the host identifies a known password manager from the client process, it denies learning writes and left context. The TIP independently blocks learning on key requests for known password managers or an unavailable executable name. The TIP also skips surrounding-text reads when process information is missing or privacy-blocked.
 
 ### Left context
 
@@ -79,8 +79,8 @@ The host acquires an exclusive [`host.lock`](../apps/host/src/learn_lock.rs) und
 The [Windows store](../crates/engine/src/learn/store/io.rs) pins the directory, checks ownership, and applies a protected user/SYSTEM DACL and a Medium mandatory label with no-read-up and no-write-up. It does not read through a reparse point or accept a multiply linked or foreign-owned learning file.
 
 - `learning.tsv` is a local text file, not encrypted storage. It records context, reading, word, weight, and day. The size limit is 16 MiB.
-- A missing file starts empty. An oversized or wrong-header regular file is quarantined as `learning.tsv.corrupt` if the safe rename succeeds. Malformed individual records are skipped.
-- A full rewrite uses `learning.tsv.tmp` and replaces the destination by handle. An unsuccessful append triggers a full rewrite. An unsuccessful rewrite sets the cannot-save status.
+- A missing file starts empty. An oversized or wrong-header regular file is quarantined as `learning.tsv.corrupt` if the safe rename succeeds. If safe quarantine fails, the store cannot be opened and learning remains in memory. Malformed individual records are skipped.
+- A full rewrite rejects output over 16 MiB before replacing the existing file. It uses `learning.tsv.tmp` and replaces the destination by handle. An unsuccessful append triggers a full rewrite. An unsuccessful rewrite sets the cannot-save status.
 
 ### Clear requests
 
@@ -99,5 +99,7 @@ The [Windows store](../crates/engine/src/learn/store/io.rs) pins the directory, 
 ## Memory and diagnostics
 
 Do not log keystrokes, composition text, candidates, surrounding text, learning records, or raw application identifiers. Keep input-bearing protocol messages free of `Debug` and keep panic payloads out of diagnostics.
+
+Opt-in host tracing writes JSONL files under `%LOCALAPPDATA%\BopoMolaMini\debug\`. Events carry processing times, sizes, counts, model statistics and resource usage, not input or application names. Rotation targets 16 MiB per file and ten files. Older traces may contain plaintext; the analyzer filters legacy input fields before reporting or exporting. Upgrading does not sanitize existing files.
 
 Preserve the cleanup paths for [IPC buffers](../apps/tip/src/link/client/connection.rs), host left-context buffers, [pending key metadata](../apps/tip/src/com/service/keyboard/pending.rs), and the [TinyLM prediction cache](../crates/engine/src/tinylm/inference/scratch.rs). These clear specific buffers on completion or drop; they do not guarantee erasure of every copy held by Windows or the calling application.

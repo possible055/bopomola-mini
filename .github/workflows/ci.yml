@@ -21,7 +21,7 @@ jobs:
   checks:
     name: Checks & Tests
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,6 +67,10 @@ jobs:
         shell: pwsh
         run: cargo test --locked -p bopomola-engine --test smoke --test index_build
 
+      - name: Test engine units and models
+        shell: pwsh
+        run: cargo test --locked -p bopomola-engine --lib --test models
+
   wow64:
     name: WOW64 TIP
     runs-on: windows-latest
@@ -90,6 +94,10 @@ jobs:
       - name: Clippy (i686 WOW64 TIP)
         shell: pwsh
         run: cargo clippy --locked --target i686-pc-windows-msvc -p bopomola-tip --all-targets -- -D warnings
+
+      - name: Test i686 WOW64 TIP
+        shell: pwsh
+        run: cargo test --locked --target i686-pc-windows-msvc -p bopomola-tip -- --test-threads=1
 
   binary-scan:
     name: Release Binary Scan (Defender & BinSkim)

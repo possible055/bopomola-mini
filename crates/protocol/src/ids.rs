@@ -1,8 +1,37 @@
-//! The identity of BopoMola Mini (`善解 Mini`): COM class, language profile, display attributes,
-//! UI element GUID, pipe prefix, registry settings key, and `%LOCALAPPDATA%` folder.
-//!
-//! All 5 GUIDs and names are distinct from upstream BopoMola (`Shanjie`), so both can be
-//! installed side by side without interfering.
+pub const BUILTIN_CHAT_APPS: [&str; 14] = [
+    "discord.exe",
+    "line.exe",
+    "slack.exe",
+    "telegram.exe",
+    "whatsapp.exe",
+    "whatsapp.root.exe",
+    "wechat.exe",
+    "weixin.exe",
+    "messenger.exe",
+    "signal.exe",
+    "element.exe",
+    "teams.exe",
+    "ms-teams.exe",
+    "qq.exe",
+];
+
+pub const PASSWORD_MANAGERS: [&str; 10] = [
+    "1password.exe",
+    "bitwarden.exe",
+    "keepassxc.exe",
+    "keepass.exe",
+    "enpass.exe",
+    "dashlane.exe",
+    "lastpass.exe",
+    "protonpass.exe",
+    "roboform.exe",
+    "nordpass.exe",
+];
+
+pub const CANDIDATE_CLASS: &str = "BopoMolaMiniCandidate";
+pub const CANDIDATE_DESCRIPTION: &str = "善解 Mini 候選字";
+pub const ACTIVE_DESCRIPTION: &str = "善解 Mini 作用中範圍";
+pub const COMPOSITION_DESCRIPTION: &str = "善解 Mini 組字";
 
 pub struct Ids {
     /// The text service's COM class.

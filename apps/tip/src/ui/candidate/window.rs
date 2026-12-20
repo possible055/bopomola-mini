@@ -8,7 +8,7 @@ use crate::ui::langbar;
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Once;
-use windows::core::{w, PCWSTR};
+use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{MonitorFromWindow, HMONITOR, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::UI::Accessibility::NotifyWinEvent;
@@ -22,7 +22,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
-const CLASS_NAME: PCWSTR = w!("ShanjieDevCandidate");
+fn class_name() -> PCWSTR {
+    static NAME: std::sync::OnceLock<Vec<u16>> = std::sync::OnceLock::new();
+    PCWSTR(NAME.get_or_init(|| bopomola_protocol::ids::CANDIDATE_CLASS.encode_utf16().chain([0]).collect()).as_ptr())
+}
 
 /// Minimal redraw snapshot for hover highlight while visible. No `Debug`; zeroes every `u16` on clear/drop (W8-04).
 pub(super) struct HoverSnap {
@@ -211,7 +214,7 @@ fn register_class() -> bool {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wnd_proc),
             hInstance: dll::module().into(),
-            lpszClassName: CLASS_NAME,
+            lpszClassName: class_name(),
             cbWndExtra: 0,
             ..Default::default()
         };
@@ -470,7 +473,7 @@ pub(super) fn ensure_window(owner: HWND, x: i32, y: i32) -> Option<HWND> {
     let hwnd = unsafe {
         CreateWindowExW(
             ex,
-            CLASS_NAME,
+            class_name(),
             PCWSTR::null(),
             WS_POPUP,
             x,

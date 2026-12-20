@@ -26,16 +26,6 @@ impl JsonObj {
         write_escaped_str(&mut self.buf, v);
     }
 
-    pub fn opt_str(&mut self, k: &str, v: Option<&str>) {
-        match v {
-            Some(s) => self.str(k, s),
-            None => {
-                self.key(k);
-                self.buf.push_str("null");
-            }
-        }
-    }
-
     pub fn bool(&mut self, k: &str, v: bool) {
         self.key(k);
         self.buf.push_str(if v { "true" } else { "false" });
@@ -46,28 +36,11 @@ impl JsonObj {
         let _ = write!(self.buf, "{v}");
     }
 
-    pub fn i64(&mut self, k: &str, v: i64) {
-        self.key(k);
-        let _ = write!(self.buf, "{v}");
-    }
-
     pub fn obj(&mut self, k: &str, f: impl FnOnce(&mut JsonObj)) {
         self.key(k);
         let mut child = JsonObj::new();
         f(&mut child);
         self.buf.push_str(&child.finish());
-    }
-
-    pub fn str_arr(&mut self, k: &str, items: &[String]) {
-        self.key(k);
-        self.buf.push('[');
-        for (i, item) in items.iter().enumerate() {
-            if i > 0 {
-                self.buf.push(',');
-            }
-            write_escaped_str(&mut self.buf, item);
-        }
-        self.buf.push(']');
     }
 
     pub fn f64_arr(&mut self, k: &str, items: &[f64]) {

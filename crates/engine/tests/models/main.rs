@@ -1,3 +1,5 @@
+mod mini_behaviors;
+
 use bopomola_engine::api::{
     Assets, BuildConfig, CandidateConfig, EnglishConfig, KeyConfig, LiveConfig, PunctConfig, ToleranceConfig,
 };

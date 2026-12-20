@@ -9,6 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 /// A run of digit-alphabet keys (docs/spec/english-mixed.md §7.1 "串").
+#[derive(Clone)]
 pub(in crate::engine) struct DRun {
     /// The history word of the text before the run (`lm::history(context_key(..))`, `<s>` for none), fixed when the run starts.
     pub ctx: String,

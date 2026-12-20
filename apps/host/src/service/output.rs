@@ -10,6 +10,29 @@ use bopomola_protocol::{
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 impl InputService {
+    pub(super) fn sync_rerank(&self, slot: &mut EngineSlot) -> bool {
+        let Some(owner) = slot.owner else { return false };
+        if let Some(job) = slot.engine.take_rerank_job() {
+            return self.rerank_worker.put(owner, BackgroundJob::Rerank(job));
+        }
+        if slot.composing {
+            self.rerank_worker.discard_if_stale(owner, slot.engine.rerank_generation());
+        } else {
+            self.rerank_worker.discard();
+        }
+        false
+    }
+
+    pub(super) fn sync_prediction(&self, slot: &mut EngineSlot, me: Owner) -> bool {
+        if let Some(job) = slot.engine.take_pred_job() {
+            return self.pred_worker.put(me, BackgroundJob::Predict(job));
+        }
+        if !slot.engine.pred_pending() {
+            self.pred_worker.discard();
+        }
+        false
+    }
+
     pub(super) fn finalize_output(
         &self,
         slot: &mut EngineSlot,
@@ -30,24 +53,12 @@ impl InputService {
             && unfinished_len == 0
             && (o.cursor_utf16.min(pre_len as u32) as usize) == pre_len;
         slot.snap = None;
-        let redacted = slot.ctx_redacted;
-        let mut rerank_queued = false;
-        let mut pred_queued = false;
-        if let Some(job) = slot.engine.take_rerank_job() {
-            rerank_queued = true;
-            self.rerank_worker.put(me, BackgroundJob::Rerank(job), redacted);
-        } else if !slot.composing {
-            self.rerank_worker.discard();
-        }
-        if let Some(job) = slot.engine.take_pred_job() {
-            pred_queued = true;
-            self.pred_worker.put(me, BackgroundJob::Predict(job), redacted);
-        }
+        let rerank_queued = self.sync_rerank(slot);
+        let pred_queued = self.sync_prediction(slot, me);
         let pending = self.rerank_worker.pending(me);
-        let pred_pending = slot.engine.pred_pending() || self.pred_worker.pending(me);
+        let pred_pending = self.pred_worker.pending(me);
         if !slot.composing {
             slot.ctx_allow_learning = false;
-            slot.ctx_redacted = false;
             let _ = slot.engine.set_ascii(false);
             slot.engine.set_left_context("");
             slot.engine.set_learning(false);

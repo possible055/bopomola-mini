@@ -20,7 +20,9 @@ pub(crate) use crate::language::pattern::{PatternPath, PatternWord};
 pub use crate::storage::backing::AssetMode;
 pub(crate) use english::EnIndex;
 pub use english::{english_writing, AutoEvent};
-pub use jobs::{PredJob, PredResult, PredTrace, RerankJob, RerankResult, RerankTrace, SinitStats, StretchTrace};
+pub use jobs::{
+    PredJob, PredResult, PredTrace, RerankJob, RerankOutcome, RerankResult, RerankTrace, SinitStats, StretchTrace,
+};
 pub use pinyin::{PINYIN_K, PINYIN_MAX_LETTERS, PINYIN_SENTENCES, PINYIN_WORDS};
 pub use zhuyin::{HALF_PUNCT_ALL_MASK, HALF_PUNCT_DEFAULT_MASK};
 
@@ -40,7 +42,7 @@ use flypy::FlypyState;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use zhuyin::{DRun, DigitCache, DigitEvent, Late, LateEvent, PunctPopup};
+use zhuyin::{DRun, DigitCache, DigitEvent, Late, LateEvent, PunctPopup, PunctUndo};
 
 pub const MOD_SHIFT: u32 = 1;
 pub const MOD_CONTROL: u32 = 2;
@@ -494,6 +496,9 @@ pub struct Engine {
     /// The token the comparison made at Space, for the Esc right after it: (position, the keys typed, the syllable they are today). Lives as `last_short` does.
     pub(in crate::engine) last_auto: Option<(usize, String, String)>,
     pub(in crate::engine) la_now: Option<(usize, String, String)>,
+    pub(in crate::engine) last_punct_undo: Option<PunctUndo>,
+    pub(in crate::engine) pu_now: Option<PunctUndo>,
+    pub(in crate::engine) punct_insertion: Option<PunctUndo>,
     /// Tool hooks, cleared at every `key()`: (n_ow, n_dup, n_rev) when the key closed a syllable at a decision point; the comparison when one was made.
     pub(in crate::engine) auto_point: Option<(u32, u32, u32)>,
     pub(in crate::engine) auto_event: Option<AutoEvent>,

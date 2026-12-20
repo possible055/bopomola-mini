@@ -94,6 +94,7 @@ impl Engine {
         self.ls_now = short.clone();
         let auto = self.last_auto.take();
         self.la_now = auto.clone();
+        self.pu_now = self.last_punct_undo.take();
         let chain_before = self.pred_chain;
         (self.auto_point, self.auto_event) = (None, None);
         // docs/spec/learning.md §8.1: `paused` marks a composition with a key handled while learning was off. A key on an empty
@@ -106,6 +107,8 @@ impl Engine {
         }
         self.cap_snapshot();
         let mut r = self.dispatch(k).and_then(|mut o| self.cap_after(&mut o).map(|()| o));
+        self.punct_insertion = None;
+        let punct_undo = self.pu_now.take();
         // docs/spec/english-mixed.md §7.4: a key the engine passes on untouched (key-and-composition rule 1, rule 5q: not handled, nothing committed) leaves the late
         // tokens as they were, and so does a key rule 1o ate. Rule 9 put them back itself (`late_keep`); every other key lets them go.
         if matches!(&r, Ok(o) if o.commit.is_empty() && (self.eaten || !o.handled)) {
@@ -120,6 +123,7 @@ impl Engine {
         if matches!(&r, Ok(o) if o.commit.is_empty() && (self.noop || !o.handled)) {
             self.last_short = self.last_short.take().or(short);
             self.last_auto = self.last_auto.take().or(auto);
+            self.last_punct_undo = self.last_punct_undo.take().or(punct_undo);
             self.pred_chain = chain_before;
         }
         self.mixed_sweep();

@@ -30,7 +30,6 @@ export component SettingsWindow inherits Window {
     in-out property <int> key-scheme-idx: 1;
     in-out property <int> punct-layout-idx: 0;
     in-out property <int> space-behavior-idx: 0;
-    in-out property <bool> shift-enter-commit-only: false;
     in-out property <bool> ctrl-punct: false;
     in-out property <bool> half-punct: false;
     in property <[HalfPunctItem]> half-punct-items: [];
@@ -182,7 +181,6 @@ export component SettingsWindow inherits Window {
                 key-scheme-idx <=> root.key-scheme-idx;
                 punct-layout-idx <=> root.punct-layout-idx;
                 space-behavior-idx <=> root.space-behavior-idx;
-                shift-enter-commit-only <=> root.shift-enter-commit-only;
                 ctrl-punct <=> root.ctrl-punct;
                 half-punct <=> root.half-punct;
                 half-punct-items: root.half-punct-items;

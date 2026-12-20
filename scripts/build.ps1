@@ -17,8 +17,12 @@ function Invoke-Checked([string]$Exe, [string[]]$CmdArgs) {
     }
 }
 
+$previousBuildId = $env:SHANJIE_BUILD_ID
 Push-Location $root
 try {
+    if (-not $previousBuildId -and -not $env:SHANJIE_VERSION) {
+        $env:SHANJIE_BUILD_ID = [guid]::NewGuid().ToString('N')
+    }
     Invoke-Checked 'cargo' @('build', '--locked', '--release', '-p', 'bopomola-host', '-p', 'bopomola-tip', '-p', 'bopomola-settings')
     if (-not $BinariesOnly) {
         Invoke-Checked 'cargo' @('build', '--locked', '--release', '-p', 'bopomola-engine', '--bin', 'shanjie-eval')
@@ -151,5 +155,6 @@ try {
 
     Write-Host "Build complete -> $dist"
 } finally {
+    $env:SHANJIE_BUILD_ID = $previousBuildId
     Pop-Location
 }

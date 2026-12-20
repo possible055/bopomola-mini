@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::tinylm::rerank::colloquial::Colloquial;
-use crate::tinylm::{default_logits_backend, LogitsBackend, HEADER_V6, MAGIC, MAGIC_V6, VERSION, VERSION_V6};
+use crate::tinylm::{HEADER_V6, MAGIC, MAGIC_V6, VERSION, VERSION_V6};
 use crate::ManualSet;
 
 /// Uniform in +-s from a fixed LCG.
@@ -268,9 +268,4 @@ pub(super) fn shipped_sjtl() -> PathBuf {
     let p = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().join("data/lm/tinylm.sjtl");
     assert!(p.is_file(), "missing model file {}: run scripts/fetch-models.ps1 first", p.display());
     p
-}
-
-/// The logits backends this host can run (the default one first).
-pub(super) fn host_logits_backends() -> Vec<LogitsBackend> {
-    vec![default_logits_backend()]
 }

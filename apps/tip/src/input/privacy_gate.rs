@@ -1,7 +1,3 @@
-//! Shared fail-closed privacy gate for the Windows TSF text service (WIN-W4 / WIN-W5 §1.1, F3, F8).
-//!
-//! R2: no process name, window class, or document text is ever logged or transmitted to the resident host.
-
 use windows::Win32::Foundation::{E_FAIL, E_NOTIMPL, HWND, S_OK};
 use windows::Win32::UI::TextServices::{
     ITfContext, ITfRange, IS_ALPHANUMERIC_PIN, IS_ALPHANUMERIC_PIN_SET, IS_EMAILNAME_OR_ADDRESS,
@@ -69,20 +65,7 @@ pub const EDIT_PASSWORD_CLASSES: [&str; 9] = [
     "richeditd2dpt",
 ];
 
-/// Unified 10 password-manager executable basenames (lowercase ASCII, shared by WIN-W4 and WIN-W5).
-/// Never bypassed by `AppProfiles`.
-pub const PASSWORD_MANAGERS: [&str; 10] = [
-    "1password.exe",
-    "bitwarden.exe",
-    "keepassxc.exe",
-    "keepass.exe",
-    "enpass.exe",
-    "dashlane.exe",
-    "lastpass.exe",
-    "protonpass.exe",
-    "roboform.exe",
-    "nordpass.exe",
-];
+pub use bopomola_protocol::ids::PASSWORD_MANAGERS;
 
 /// Classification of the active TSF view window (`GetClassNameW` + `GWL_STYLE`) for privacy gating.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

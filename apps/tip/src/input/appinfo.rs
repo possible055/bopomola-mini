@@ -1,9 +1,3 @@
-//! Self-process application identity for `Hello.app_id`, terminal detection, and privacy gating
-//! (WIN-W5 §1.1, §1.3, F8).
-//!
-//! Pure helpers are compiled on every platform for unit testing. No full filesystem path is ever
-//! kept or sent on the wire (F8), and no struct here derives `Debug` (R2).
-
 use super::leftctx;
 use super::privacy_gate;
 use bopomola_protocol::sanitize_app_profile_name;
@@ -11,23 +5,7 @@ use bopomola_protocol::sanitize_app_profile_name;
 /// Upper bound on UTF-16 code units for `GetModuleFileNameW` doubling buffer (F8).
 pub const MAX_MODULE_PATH_UTF16: usize = 65_536;
 
-/// Known desktop chat executable basenames (aligned with `windows/host/src/profile.rs`).
-const KNOWN_DESKTOP_CHAT_EXES: [&str; 14] = [
-    "discord.exe",
-    "line.exe",
-    "slack.exe",
-    "telegram.exe",
-    "whatsapp.exe",
-    "whatsapp.root.exe",
-    "wechat.exe",
-    "weixin.exe",
-    "messenger.exe",
-    "signal.exe",
-    "element.exe",
-    "teams.exe",
-    "ms-teams.exe",
-    "qq.exe",
-];
+use bopomola_protocol::ids::BUILTIN_CHAT_APPS;
 
 /// Store chat package family name prefixes (lowercase) mapped to canonical chat exe basenames
 /// when the hosting executable is a generic host (contract §1.3 option (a)).
@@ -90,7 +68,7 @@ pub fn resolve_hello_app_id(exe_basename: Option<&str>, lower_pfn: Option<&str>)
     if privacy_gate::is_app_blocked(Some(exe)) {
         return None;
     }
-    if KNOWN_DESKTOP_CHAT_EXES.contains(&exe) {
+    if BUILTIN_CHAT_APPS.contains(&exe) {
         return Some(exe.to_owned());
     }
     if let Some(pfn) = lower_pfn {

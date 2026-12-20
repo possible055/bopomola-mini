@@ -514,7 +514,7 @@ fn build_k2_keys() -> Vec<MatrixKey> {
     out
 }
 
-fn default_live_config(key_scheme: u32, english: bool) -> LiveConfig {
+fn default_live_config(key_scheme: u32, english: bool, raw_preedit: bool) -> LiveConfig {
     LiveConfig {
         keys: KeyConfig { key_scheme, space_behavior: 0, ctrl_punct: false },
         punct: PunctConfig { punct_layout: 0, half_punct_mask: HALF_PUNCT_DEFAULT_MASK },
@@ -524,7 +524,7 @@ fn default_live_config(key_scheme: u32, english: bool) -> LiveConfig {
             reversal_guard: true,
             key_order: true,
             overwrite: false,
-            raw_preedit: false,
+            raw_preedit,
         },
         tolerance: ToleranceConfig { fuzzy: 0, tone3_sandhi: true },
         shuangpin: ShuangpinScheme::builtin_microsoft(),
@@ -712,14 +712,16 @@ fn eval_slice(
     scheme: u32,
     state: &'static str,
     english: bool,
+    raw_preedit: bool,
     k2_list: &[MatrixKey],
     want_full: bool,
     want_anom: bool,
 ) -> Result<SliceResult, String> {
     let layout_name = if layout == Layout::Eten { "eten" } else { "standard" };
     let scheme_name = if scheme == 1 { "ms" } else { "mac" };
-    let mut eng = Engine::from_assets(assets, &BuildConfig::new(layout, 0), &default_live_config(scheme, english))
-        .map_err(|e| format!("failed to build engine ({layout_name}/{scheme_name}): {e:?}"))?;
+    let mut eng =
+        Engine::from_assets(assets, &BuildConfig::new(layout, 0), &default_live_config(scheme, english, raw_preedit))
+            .map_err(|e| format!("failed to build engine ({layout_name}/{scheme_name}): {e:?}"))?;
     let k1_list = build_k1_keys(layout);
     let mut res = SliceResult {
         layout_name,
@@ -809,7 +811,7 @@ fn eval_slice(
 }
 
 fn run_keymatrix(args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "usage: shanjie-eval keymatrix [--data DIR] [--layout standard,eten] [--scheme ms,mac] [--state empty,mid] [--english on|off] [--out FILE] [--anomalies FILE]";
+    const USAGE: &str = "usage: shanjie-eval keymatrix [--data DIR] [--layout standard,eten] [--scheme ms,mac] [--state empty,mid] [--english on|off] [--raw-preedit on|off] [--out FILE] [--anomalies FILE]";
     const HEADER: &str = "layout\tscheme\tstate\tarity\tk1\tk1_role\tk2\tk2_cat\thandled1\tcommit1\tpreedit1\thandled2\tcommit2\tpreedit2\ttotal_text\tflags\n";
     let d = root().join("dist");
     let mut data_dir =
@@ -818,6 +820,7 @@ fn run_keymatrix(args: &[String]) -> Result<(), String> {
     let mut schemes = vec![1u32, 0u32];
     let mut states = vec!["empty", "mid"];
     let mut english = true;
+    let mut raw_preedit = false;
     let mut out_path: Option<PathBuf> = None;
     let mut anom_path: Option<PathBuf> = None;
 
@@ -854,6 +857,13 @@ fn run_keymatrix(args: &[String]) -> Result<(), String> {
                     other => return Err(format!("invalid --english value: {other}")),
                 };
             }
+            "--raw-preedit" => {
+                raw_preedit = match val()?.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    other => return Err(format!("invalid --raw-preedit value: {other}")),
+                };
+            }
             "--out" => out_path = Some(PathBuf::from(val()?)),
             "--anomalies" => anom_path = Some(PathBuf::from(val()?)),
             "--help" | "-h" => {
@@ -886,8 +896,9 @@ fn run_keymatrix(args: &[String]) -> Result<(), String> {
             .map(|(layout, scheme, state)| {
                 let assets_ref = assets.as_ref();
                 let k2_ref = k2_list.as_slice();
-                scope
-                    .spawn(move || eval_slice(assets_ref, layout, scheme, state, english, k2_ref, want_full, want_anom))
+                scope.spawn(move || {
+                    eval_slice(assets_ref, layout, scheme, state, english, raw_preedit, k2_ref, want_full, want_anom)
+                })
             })
             .collect();
         handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("worker thread panicked".into()))).collect()

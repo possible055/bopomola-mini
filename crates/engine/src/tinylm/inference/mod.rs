@@ -9,4 +9,4 @@ pub(in crate::tinylm) use scratch::{
     WeightScratchLoan, WeightScratchSlot,
 };
 #[cfg(test)]
-pub(in crate::tinylm) use scratch::{forget_pred_in_with_hook, ScratchBuf, ScratchStorage};
+pub(in crate::tinylm) use scratch::{forget_pred_in_with_hook, ScratchBuf};

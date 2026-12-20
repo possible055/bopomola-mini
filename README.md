@@ -20,17 +20,21 @@ Windows 的智慧注音輸入法。依整句前後文選字，可以直接中英
 - **不需要網路**：選字、預測和記憶都在本機執行，輸入內容不會上傳。
 - **可以和原版並存**：設定、選字記憶與安裝位置都各自獨立。
 
-需要 macOS、Linux、ARM64、現成的安裝檔或自動更新時，請改用[原版善解](https://bopomola.dev/)。
+需要 macOS、Linux、ARM64 或自動更新時，請改用[原版善解](https://bopomola.dev/)。
 
 ## 系統需求
 
 - Windows 10 22H2 或 Windows 11，x64 處理器
-- 約 310 MB 的安裝空間
+- 約 315 MiB 的安裝空間
 - 安裝與移除時需要系統管理員權限
 
 ## 安裝
 
-目前沒有現成的安裝檔，需要自行建置。
+先到 [GitHub Releases](https://github.com/possible055/bopomola-mini/releases) 查看版本。若有 `BopoMola-Mini-v版本號-Setup.exe`，請以一般使用者身分開啟安裝檔，依提示允許提升權限。安裝時可以選擇匯入原版善解的選字記憶，不會覆寫 Mini 已有的記錄。更新後請登出再登入 Windows。
+
+## 從原始碼建置與安裝
+
+若尚無安裝檔，或要使用自行修改的版本，請依下列步驟建置。
 
 ### 1. 準備工具
 
@@ -69,7 +73,13 @@ pwsh scripts\install.ps1
 | 參數 | 用途 |
 | :--- | :--- |
 | `-InstallDir <路徑>` | 安裝到其他資料夾 |
-| `-CopyUpstreamLearning` | 第一次安裝時，複製原版善解的選字記憶 |
+| `-CopyUpstreamLearning` | 只在 Mini 還沒有記憶檔時複製原版記憶。請改用一般權限執行下方指令。 |
+
+要匯入記憶時，請在**一般權限**的 PowerShell 7 執行以下指令，取代上面的安裝指令。只有安裝程式檔案與註冊輸入法時會要求提升權限，記憶檔會由原本的使用者複製。
+
+```powershell
+pwsh scripts\install.ps1 -CopyUpstreamLearning
+```
 
 ### 更新
 
@@ -102,6 +112,8 @@ pwsh scripts\install.ps1
 
 ## 移除
 
+使用安裝檔安裝的版本，請從 Windows「設定 → 應用程式」移除 BopoMola Mini。使用 PowerShell 安裝的版本，請依下列步驟移除：
+
 1. 以**系統管理員身分**開啟 PowerShell 7，在專案資料夾執行：
 
    ```powershell
@@ -133,12 +145,12 @@ pwsh scripts\install.ps1
 - 輸入內容只在本機處理。只有建置時下載模型和套件需要連線。
 - 選字記憶存放在 `%LOCALAPPDATA%\BopoMolaMini\learning\`，隨時可以從設定程式清除。
 - 密碼欄不顯示候選，也不記憶。登入、電子郵件和私密欄位，以及常見的密碼管理程式，同樣不記憶。
+- 除錯追蹤預設關閉。開啟後會在 `%LOCALAPPDATA%\BopoMolaMini\debug\` 記錄處理時間、長度、數量和資源用量，不記錄按鍵內容、文字、候選詞或應用程式名稱。舊版追蹤檔可能含明文，更新不會改寫這些檔案。
 
 ## 已知限制
 
 - 程式沒有數位簽章，也不會自動更新。
 - 不支援 ARM64 和 32 位元的 Windows。
-- 設定裡的「Shift+Enter 僅送出不換行」目前沒有作用。
 
 ## 參與開發
 
@@ -147,6 +159,8 @@ pwsh scripts\install.ps1
 ```powershell
 prek install --force
 ```
+
+提交前的測試不需要語言模型。推送前會執行 host、引擎單元與模型測試，請先執行 `pwsh scripts\fetch-models.ps1`。CI 另外會跑完整的慢速測試和 32 位元 TIP 測試。
 
 ## 授權與致謝
 

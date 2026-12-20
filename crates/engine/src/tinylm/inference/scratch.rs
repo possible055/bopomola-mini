@@ -3,37 +3,8 @@ use crate::tinylm::inference::prefix::prefix_kv_counter;
 use crate::tinylm::load::TinyLm;
 use crate::tinylm::BATCH;
 
-/// Growable `f32` scratch buffer backed by `Vec<f32>` with fallible `try_reserve(cap)` and lazy
-/// `resize(need, 0.0)` on first touch.
-pub(in crate::tinylm) enum ScratchStorage {
-    Heap(Vec<f32>),
-}
-
-impl ScratchStorage {
-    #[inline]
-    fn cap(&self) -> usize {
-        match self {
-            ScratchStorage::Heap(v) => v.len(),
-        }
-    }
-
-    #[inline]
-    fn as_slice(&self) -> &[f32] {
-        match self {
-            ScratchStorage::Heap(v) => v.as_slice(),
-        }
-    }
-
-    #[inline]
-    fn as_mut_slice(&mut self) -> &mut [f32] {
-        match self {
-            ScratchStorage::Heap(v) => v.as_mut_slice(),
-        }
-    }
-}
-
 pub(in crate::tinylm) struct ScratchBuf {
-    pub(in crate::tinylm) storage: ScratchStorage,
+    pub(in crate::tinylm) storage: Vec<f32>,
     pub(in crate::tinylm) len: usize,
 }
 
@@ -43,34 +14,27 @@ impl ScratchBuf {
         if let Some(n) = cap {
             let _ = v.try_reserve(n);
         }
-        Self { storage: ScratchStorage::Heap(v), len: 0 }
-    }
-
-    fn grow_to(&mut self, need: usize) {
-        let ScratchStorage::Heap(v) = &mut self.storage;
-        if need > v.len() {
-            v.resize(need, 0.0);
-        }
+        Self { storage: v, len: 0 }
     }
 
     #[inline]
     pub(in crate::tinylm) fn ensure_len(&mut self, need: usize) -> &mut [f32] {
-        if need > self.storage.cap() {
-            self.grow_to(need);
+        if need > self.storage.len() {
+            self.storage.resize(need, 0.0);
         }
         if self.len < need {
             self.len = need;
         }
-        &mut self.storage.as_mut_slice()[..need]
+        &mut self.storage[..need]
     }
 
     #[cfg(test)]
     pub(in crate::tinylm) fn resize(&mut self, new_len: usize, val: f32) {
-        if new_len > self.storage.cap() {
-            self.grow_to(new_len);
+        if new_len > self.storage.len() {
+            self.storage.resize(new_len, 0.0);
         }
         if new_len > self.len {
-            self.storage.as_mut_slice()[self.len..new_len].fill(val);
+            self.storage[self.len..new_len].fill(val);
         }
         self.len = new_len;
     }
@@ -80,23 +44,21 @@ impl std::ops::Deref for ScratchBuf {
     type Target = [f32];
     #[inline]
     fn deref(&self) -> &[f32] {
-        &self.storage.as_slice()[..self.len]
+        &self.storage[..self.len]
     }
 }
 
 impl std::ops::DerefMut for ScratchBuf {
     #[inline]
     fn deref_mut(&mut self) -> &mut [f32] {
-        &mut self.storage.as_mut_slice()[..self.len]
+        &mut self.storage[..self.len]
     }
 }
 
 /// Reusable per-model inference working memory (`docs/spec/semantic-rerank.md` §2.4,
 /// `docs/spec/privacy.md` §5.2).
 ///
-/// Intentionally does NOT implement `Debug` (`docs/spec/c-abi.md` §7). Backed by demand-zeroed
-/// `AnonBuf<f32>` on Unix (unmapping 100% on `Drop`) and lazy-resized `Vec<f32>` on non-Unix, grown
-/// monotonically via `ensure_len` so pages beyond the historical high-water mark are never touched.
+/// The high-water mark is retained between calls. Do not derive Debug for input-bearing scratch data.
 pub(in crate::tinylm) struct Scratch {
     pub(in crate::tinylm) x: ScratchBuf,
     pub(in crate::tinylm) ln: ScratchBuf,

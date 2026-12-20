@@ -5,7 +5,7 @@ use crate::engine::composition::PathWord;
 use crate::engine::flypy::{FlypyCandView, FlypyDecodedWord};
 use crate::engine::{Engine, EngineError, Layout, Output};
 use crate::tinylm::trace::{self as tl_trace, TinyLmTraceStats};
-use crate::tinylm::{Learning, RerankLevel, TinyLm, TOPK};
+use crate::tinylm::{Learning, RerankLevel, TinyLm, TinyLmError, TOPK};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
@@ -81,12 +81,8 @@ pub struct StretchTrace {
     pub overturned: bool,
     pub stretch_us: u64,
     pub tinylm: Option<TinyLmTraceStats>,
-    pub key: String,
-    pub cands: Vec<String>,
     pub ng: Vec<f64>,
     pub ll: Option<Vec<f64>>,
-    pub shown_text: String,
-    pub picked_text: String,
 }
 
 #[derive(Clone)]
@@ -101,6 +97,11 @@ pub struct RerankResult {
     pub(in crate::engine) generation: u64,
     pub(in crate::engine) choices: Vec<Choice>,
     pub(in crate::engine) trace: Option<Box<RerankTrace>>,
+}
+
+pub enum RerankOutcome {
+    Completed(RerankResult),
+    Cancelled(Option<Box<RerankTrace>>),
 }
 
 impl RerankJob {
@@ -118,6 +119,17 @@ impl RerankJob {
     /// The small model's not-transposed products go to the job's row-split pool when it has one (docs/spec/semantic-rerank.md §2.4): the same
     /// bits as on one thread.
     pub fn run(&self) -> RerankResult {
+        match self.run_inner() {
+            RerankOutcome::Completed(res) => res,
+            RerankOutcome::Cancelled(_) => unreachable!("run() executes outside any cancel scope"),
+        }
+    }
+
+    pub fn run_cancellable(&self, live: Arc<AtomicU64>, expected: u64) -> RerankOutcome {
+        crate::tinylm::cancel::scope(live, expected, || self.run_inner())
+    }
+
+    fn run_inner(&self) -> RerankOutcome {
         // docs/spec/prediction.md §3.3 step 8: no longer pending once it has run, on every way out (a panic included). A job may run again
         // (`shanjie_rerank_run`); every run counts itself while it runs, so the first run's release does not let the row take the model.
         struct Ran<'a>(&'a crate::tinylm::RerankPending);
@@ -131,95 +143,97 @@ impl RerankJob {
         crate::tinylm::rowpool::scope(self.pool, || self.run_scoped())
     }
 
-    pub(in crate::engine) fn run_scoped(&self) -> RerankResult {
+    pub(in crate::engine) fn run_scoped(&self) -> RerankOutcome {
         let trace_on = tl_trace::is_enabled();
         let t_all = trace_on.then(Instant::now);
         let mut stretch_traces = if trace_on { Vec::with_capacity(self.stretches.len()) } else { Vec::new() };
+        let build_trace = |t_all: Option<Instant>, stretches: Vec<StretchTrace>| {
+            t_all.map(|t0| {
+                Box::new(RerankTrace {
+                    generation: self.generation,
+                    run_us: t0.elapsed().as_micros() as u64,
+                    stretches,
+                })
+            })
+        };
+        if crate::tinylm::cancel::is_cancelled() {
+            return RerankOutcome::Cancelled(build_trace(t_all, stretch_traces));
+        }
         let mut before = self.left.clone();
-        let choices = self
-            .stretches
-            .iter()
-            .map(|s| {
-                let t_st = trace_on.then(Instant::now);
-                before.push_str(&s.gap);
-                let surfaces: Vec<String> = s.paths.iter().map(|p| p.iter().map(|w| w.0.as_str()).collect()).collect();
-                // The rerank's view: `paths` indices in the order the rerank sees them, and the lists in that order.
-                let view: Vec<usize> = if s.order.is_empty() { (0..s.paths.len()).collect() } else { s.order.clone() };
-                let ng: Vec<f64> = if s.order.is_empty() {
-                    s.ng.clone()
-                } else {
-                    view.iter().map(|&i| s.ng[i] + s.bonus[i]).collect()
-                };
-                let b: Vec<f64> = view.iter().map(|&i| s.b.get(i).copied().unwrap_or(0.0)).collect();
-                let masked: Vec<bool> = view.iter().map(|&i| s.masked.get(i).copied().unwrap_or(false)).collect();
-                let broken: Vec<u16> = view.iter().map(|&i| s.broken_curated.get(i).copied().unwrap_or(0)).collect();
-                let cands: Vec<&str> = view.iter().map(|&i| surfaces[i].as_str()).collect();
-                let max_cand_chars = cands.iter().take(TOPK).map(|c| c.chars().count()).max().unwrap_or(0);
-                // The key of a boundary-format model depends on the longest candidate the rerank scores (docs/spec/semantic-rerank.md §5.2).
-                let key = self.model.key_for_len(&before, max_cand_chars);
-                let learn = Learning { layer: s.layer, b: b.clone(), scale: self.eps_sinit };
-                let alpha = if self.colloquial.is_some() { colloquial::cell(self.level).0 } else { self.params.0 };
-                let (picked, tl_stats) = tl_trace::scope(|| match &self.colloquial {
-                    Some(co) => {
-                        let words: Vec<Vec<&str>> =
-                            view.iter().map(|&i| s.paths[i].iter().map(|w| w.0.as_str()).collect()).collect();
-                        self.model.rerank_colloquial_with_broken(
-                            &ng, &cands, &words, &key, co, self.level, &masked, &learn, &broken,
-                        )
-                    }
-                    None => self.model.rerank_with_broken(&ng, &cands, &key, self.params, &masked, &learn, &broken),
-                });
-                // (`paths` index, position in the view, the LLs); an error keeps the decoder's first and is no choice of the model.
-                let (pick, at, ll) = match picked {
-                    Ok((p, ll)) => match view.get(p) {
-                        Some(&i) => (i, p, ll),
-                        None => (view[0], 0, ll),
-                    },
-                    Err(_) => (0, 0, None),
-                };
-                let sinit_diag = ll.as_ref().and_then(|ll| {
-                    let i = b.iter().position(|&b| b > 0.0)?;
-                    Some((ng[0] - ng[i], alpha * (ll[0] - ll[i])))
-                });
-                let pick = if pick < s.paths.len() { pick } else { 0 };
-                before.push_str(&surfaces[pick]);
-                let words = if pick == s.shown { Vec::new() } else { s.paths[pick].clone() };
-                let expect = s.paths[s.shown].iter().map(|w| w.0.clone()).collect();
-                let overturned = b.first().is_some_and(|&b0| b0 > 0.0) && b[at] == 0.0;
-                if let Some(t0) = t_st {
-                    let n_top = cands.len().min(TOPK);
-                    stretch_traces.push(StretchTrace {
-                        n_cands: n_top,
-                        left_chars: key.chars().count(),
-                        max_cand_chars,
-                        colloquial: self.colloquial.is_some(),
-                        level: self.level as u8,
-                        model_ran: ll.is_some(),
-                        shown: s.shown,
-                        pick,
-                        changed_pick: pick != s.shown,
-                        overturned,
-                        stretch_us: t0.elapsed().as_micros() as u64,
-                        tinylm: tl_stats,
-                        key: key.clone(),
-                        cands: cands.iter().take(n_top).map(|&c| c.to_owned()).collect(),
-                        ng: ng.iter().take(n_top).copied().collect(),
-                        ll,
-                        shown_text: surfaces.get(s.shown).cloned().unwrap_or_default(),
-                        picked_text: surfaces.get(pick).cloned().unwrap_or_default(),
-                    });
+        let mut choices = Vec::with_capacity(self.stretches.len());
+        for s in &self.stretches {
+            if crate::tinylm::cancel::is_cancelled() {
+                return RerankOutcome::Cancelled(build_trace(t_all, stretch_traces));
+            }
+            let t_st = trace_on.then(Instant::now);
+            before.push_str(&s.gap);
+            let surfaces: Vec<String> = s.paths.iter().map(|p| p.iter().map(|w| w.0.as_str()).collect()).collect();
+            let view: Vec<usize> = if s.order.is_empty() { (0..s.paths.len()).collect() } else { s.order.clone() };
+            let ng: Vec<f64> =
+                if s.order.is_empty() { s.ng.clone() } else { view.iter().map(|&i| s.ng[i] + s.bonus[i]).collect() };
+            let b: Vec<f64> = view.iter().map(|&i| s.b.get(i).copied().unwrap_or(0.0)).collect();
+            let masked: Vec<bool> = view.iter().map(|&i| s.masked.get(i).copied().unwrap_or(false)).collect();
+            let broken: Vec<u16> = view.iter().map(|&i| s.broken_curated.get(i).copied().unwrap_or(0)).collect();
+            let cands: Vec<&str> = view.iter().map(|&i| surfaces[i].as_str()).collect();
+            let max_cand_chars = cands.iter().take(TOPK).map(|c| c.chars().count()).max().unwrap_or(0);
+            let key = self.model.key_for_len(&before, max_cand_chars);
+            let learn = Learning { layer: s.layer, b: b.clone(), scale: self.eps_sinit };
+            let alpha = if self.colloquial.is_some() { colloquial::cell(self.level).0 } else { self.params.0 };
+            let (picked, tl_stats) = tl_trace::scope(|| match &self.colloquial {
+                Some(co) => {
+                    let words: Vec<Vec<&str>> =
+                        view.iter().map(|&i| s.paths[i].iter().map(|w| w.0.as_str()).collect()).collect();
+                    self.model.rerank_colloquial_with_broken(
+                        &ng, &cands, &words, &key, co, self.level, &masked, &learn, &broken,
+                    )
                 }
-                Choice { at: s.at, expect, pick, shown: s.shown, words, key, overturned, sinit_diag }
-            })
-            .collect();
-        let trace = t_all.map(|t0| {
-            Box::new(RerankTrace {
-                generation: self.generation,
-                run_us: t0.elapsed().as_micros() as u64,
-                stretches: stretch_traces,
-            })
-        });
-        RerankResult { generation: self.generation, choices, trace }
+                None => self.model.rerank_with_broken(&ng, &cands, &key, self.params, &masked, &learn, &broken),
+            });
+            let (pick, at, ll) = match picked {
+                Ok((p, ll)) => match view.get(p) {
+                    Some(&i) => (i, p, ll),
+                    None => (view[0], 0, ll),
+                },
+                Err(TinyLmError::Cancelled) => {
+                    return RerankOutcome::Cancelled(build_trace(t_all, stretch_traces));
+                }
+                Err(_) => (0, 0, None),
+            };
+            let sinit_diag = ll.as_ref().and_then(|ll| {
+                let i = b.iter().position(|&b| b > 0.0)?;
+                Some((ng[0] - ng[i], alpha * (ll[0] - ll[i])))
+            });
+            let pick = if pick < s.paths.len() { pick } else { 0 };
+            before.push_str(&surfaces[pick]);
+            let words = if pick == s.shown { Vec::new() } else { s.paths[pick].clone() };
+            let expect = s.paths[s.shown].iter().map(|w| w.0.clone()).collect();
+            let overturned = b.first().is_some_and(|&b0| b0 > 0.0) && b[at] == 0.0;
+            if let Some(t0) = t_st {
+                let n_top = cands.len().min(TOPK);
+                stretch_traces.push(StretchTrace {
+                    n_cands: n_top,
+                    left_chars: key.chars().count(),
+                    max_cand_chars,
+                    colloquial: self.colloquial.is_some(),
+                    level: self.level as u8,
+                    model_ran: ll.is_some(),
+                    shown: s.shown,
+                    pick,
+                    changed_pick: pick != s.shown,
+                    overturned,
+                    stretch_us: t0.elapsed().as_micros() as u64,
+                    tinylm: tl_stats,
+                    ng: ng.iter().take(n_top).copied().collect(),
+                    ll,
+                });
+            }
+            choices.push(Choice { at: s.at, expect, pick, shown: s.shown, words, key, overturned, sinit_diag });
+        }
+        let trace = build_trace(t_all, stretch_traces);
+        if crate::tinylm::cancel::is_cancelled() {
+            return RerankOutcome::Cancelled(trace);
+        }
+        RerankOutcome::Completed(RerankResult { generation: self.generation, choices, trace })
     }
 
     pub fn generation(&self) -> u64 {
@@ -308,6 +322,7 @@ const _: () = {
         sync::<TinyLm>();
         send::<RerankJob>();
         send::<RerankResult>();
+        send::<RerankOutcome>();
         // docs/spec/prediction.md §12.1: the prediction row's job runs on another thread, so it holds only what is `Send`.
         send::<PredJob>();
         send::<PredResult>();
@@ -315,6 +330,10 @@ const _: () = {
 };
 
 impl Engine {
+    pub fn rerank_generation(&self) -> u64 {
+        self.generation
+    }
+
     /// The job of the last change, if it has one (none without a model, with rerank or demotion off, or with nothing to rerank).
     pub fn take_rerank_job(&mut self) -> Option<RerankJob> {
         self.rerank_job.take()

@@ -312,7 +312,7 @@ fn mode_a_mul_logits_zero_ulp_parity_zero_and_nonzero_c() {
             let mut ref_plain = c_init.clone();
             assert!(gemm_q8(selected_kernel(), a, &emb_q, scales, &mut ref_plain, (m, d, v), true));
             let mut got_plain = c_init.clone();
-            m_plain.mul_logits(Backend::Plain, a, &mut got_plain, (m, d, v));
+            m_plain.mul_logits(Backend::Plain, a, &mut got_plain, (m, d, v)).unwrap();
             assert_eq!(bits32(&got_plain), bits32(&ref_plain), "Plain mul_logits parity mismatch m={m} c={c_label}");
         }
     }

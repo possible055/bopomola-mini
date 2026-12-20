@@ -1,6 +1,23 @@
-//! The resident host's command line, menu/modifier policy helpers, and pure-Rust startup utilities.
 use bopomola_protocol::{ClientConfig, MenuAction};
 use std::time::{Duration, Instant};
+
+pub fn report_failure(event_id: u32, stage: &'static str, kind: &'static str) {
+    use windows::core::{w, HSTRING, PCWSTR};
+    use windows::Win32::System::EventLog::{
+        DeregisterEventSource, RegisterEventSourceW, ReportEventW, EVENTLOG_ERROR_TYPE,
+    };
+
+    let stage = HSTRING::from(stage);
+    let kind = HSTRING::from(kind);
+    let messages = [PCWSTR(stage.as_ptr()), PCWSTR(kind.as_ptr())];
+    // SAFETY: both NUL-terminated strings outlive the call and the handle is closed after reporting.
+    unsafe {
+        if let Ok(log) = RegisterEventSourceW(PCWSTR::null(), w!("BopoMolaMini")) {
+            let _ = ReportEventW(log, EVENTLOG_ERROR_TYPE, 0, event_id, None, 0, Some(&messages), None);
+            let _ = DeregisterEventSource(log);
+        }
+    }
+}
 
 pub fn exit(code: i32) -> ! {
     std::process::exit(code)
@@ -32,43 +49,13 @@ pub fn has_debug_trace_flag(args: &[String]) -> bool {
         .is_some_and(|v| matches!(v.to_str(), Some("1" | "true" | "TRUE" | "yes" | "on")))
 }
 
-const PASSWORD_MANAGER_EXES: [&str; 10] = [
-    "1password.exe",
-    "bitwarden.exe",
-    "keepassxc.exe",
-    "keepass.exe",
-    "enpass.exe",
-    "dashlane.exe",
-    "lastpass.exe",
-    "protonpass.exe",
-    "roboform.exe",
-    "nordpass.exe",
-];
-
 pub fn is_password_manager_exe(clean_lower: &str) -> bool {
-    PASSWORD_MANAGER_EXES.contains(&clean_lower)
+    bopomola_protocol::ids::PASSWORD_MANAGERS.contains(&clean_lower)
 }
 
-/// Executable basenames unconditionally excluded from `ToggleThisAppChat` and `app_chat_state` (WIN-W12 S3):
-/// the 10 password managers plus `bopomola-mini-settings.exe` and `bopomola-mini-host.exe`.
-pub const APP_CHAT_BLOCKED_EXES: [&str; 12] = [
-    "1password.exe",
-    "bitwarden.exe",
-    "keepassxc.exe",
-    "keepass.exe",
-    "enpass.exe",
-    "dashlane.exe",
-    "lastpass.exe",
-    "protonpass.exe",
-    "roboform.exe",
-    "nordpass.exe",
-    "bopomola-mini-settings.exe",
-    "bopomola-mini-host.exe",
-];
-
-/// Returns `true` if `clean_lower` is excluded from per-app chat toggling (WIN-W12 S3).
 pub fn is_app_chat_blocked(clean_lower: &str) -> bool {
-    APP_CHAT_BLOCKED_EXES.contains(&clean_lower)
+    let ids = bopomola_protocol::ids::IDS;
+    is_password_manager_exe(clean_lower) || clean_lower == ids.settings_exe || clean_lower == ids.host_exe
 }
 
 /// Extracts and sanitizes the lowercase ASCII executable basename from an OS-queried UTF-16 Win32 image path (WIN-W12 S3).
@@ -183,7 +170,7 @@ mod tests {
     #[test]
     fn token_auth_predicates_enforce_privilege_boundaries() {
         const LOW_RID: u32 = 0x1000;
-        const UIACCESS_RID: u32 = 0x2100;
+        const MEDIUM_PLUS_RID: u32 = 0x2100;
         const HIGH_RID: u32 = 0x3000;
 
         // Plain Medium desktop: passes both plain-medium (write/left-context/app-chat) and medium-or-higher (read/clear/menu).
@@ -191,10 +178,10 @@ mod tests {
         assert!(token::is_plain_medium_user(&plain_med));
         assert!(token::is_medium_or_higher_non_restricted(&plain_med));
 
-        // Elevated / High / UIAccess / System: allowed medium-or-higher, DENIED plain-medium (prevents UAC/UIPI write/context leak).
+        // Elevated / High / Medium Plus / System: allowed medium-or-higher, DENIED plain-medium (prevents UAC/UIPI write/context leak).
         for f in [
             make_facts(MEDIUM_RID, false, false, true),
-            make_facts(UIACCESS_RID, false, false, false),
+            make_facts(MEDIUM_PLUS_RID, false, false, false),
             make_facts(HIGH_RID, false, false, false),
             make_facts(HIGH_RID, false, false, true),
             make_facts(SYSTEM_RID, false, false, true),

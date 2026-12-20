@@ -26,7 +26,6 @@ export component GeneralPage inherits ScrollView {
     in-out property <int> key-scheme-idx: 1;
     in-out property <int> punct-layout-idx: 0;
     in-out property <int> space-behavior-idx: 0;
-    in-out property <bool> shift-enter-commit-only: false;
     in-out property <bool> ctrl-punct: false;
     in-out property <bool> half-punct: false;
     in property <[HalfPunctItem]> half-punct-items: [];
@@ -178,17 +177,6 @@ export component GeneralPage inherits ScrollView {
                     model: ["開啟候選窗", "句末送出並加空白", "插入空白字元"];
                     current-index <=> root.space-behavior-idx;
                     selected(_) => { root.set-int("space_behavior", root.space-behavior-idx); }
-                }
-            }
-
-            RowDivider {}
-
-            SettingRow {
-                title: "Shift+Enter 僅送出不換行";
-
-                M3Switch {
-                    checked <=> root.shift-enter-commit-only;
-                    toggled => { root.set-bool("shift_enter_commit_only", root.shift-enter-commit-only); }
                 }
             }
 
@@ -392,7 +380,7 @@ export component GeneralPage inherits ScrollView {
 
             SettingRow {
                 title: "啟用除錯追蹤模式";
-                subtitle: "即時生效；記錄打字事件、推論階段時間軸與記憶體／CPU／I/O 消耗至 %LOCALAPPDATA%\\BopoMolaMini\\debug\\（含明文，密碼欄自動遮蔽）。";
+                subtitle: "即時生效；記錄處理時間、字數、候選數量與記憶體／CPU／I/O 用量至 %LOCALAPPDATA%\\BopoMolaMini\\debug\\（不記錄按鍵、文字或應用程式名稱）。";
 
                 M3Switch {
                     checked <=> root.debug-trace;

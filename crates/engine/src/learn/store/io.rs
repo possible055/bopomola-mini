@@ -64,12 +64,11 @@ fn mark_delete_handle(h: HANDLE) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Deletes a non-directory entry (deleting a file symlink itself without following it).
-/// Missing file is success; directories and directory junctions fail with `StoreError::Io`.
-fn delete_file_safe(path: &Path) -> Result<(), StoreError> {
+/// Missing files are already clear. Only delete a plain, single-link file owned by the current caller.
+fn delete_file_safe(path: &Path, tok: &TokenIdentity) -> Result<(), StoreError> {
     let h = match open_handle_raw(
         path,
-        DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        DELETE | READ_CONTROL | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         OPEN_EXISTING,
         FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
@@ -80,7 +79,12 @@ fn delete_file_safe(path: &Path) -> Result<(), StoreError> {
         Err(_) => return Err(StoreError::Io),
     };
     let info = file_info(h.raw())?;
-    if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 {
+    // SAFETY: the handle remains open until deletion has been requested.
+    if unsafe { GetFileType(h.raw()) } != FILE_TYPE_DISK
+        || info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        || info.nNumberOfLinks != 1
+        || !is_handle_owned_by_us(h.raw(), tok)?
+    {
         return Err(StoreError::Io);
     }
     mark_delete_handle(h.raw())
@@ -339,6 +343,9 @@ impl LearnStore {
         buf.push_str(HEADER);
         buf.push('\n');
         lines(records, &mut buf);
+        if buf.len() as u64 > MAX_BYTES {
+            return Err(StoreError::Io);
+        }
 
         let tok = TokenIdentity::current()?;
         // CreateFileW takes DACL-only SECURITY_ATTRIBUTES (protected DACL from creation without needing
@@ -346,7 +353,7 @@ impl LearnStore {
         let file_create_sd = SecurityDesc::from_sddl(&tok.file_dacl_sddl()?)?;
         let file_sd = SecurityDesc::from_sddl(&tok.file_sddl()?)?;
         let tmp = self.abs_dir.join(TMP);
-        delete_file_safe(&tmp)?;
+        delete_file_safe(&tmp, &tok)?;
 
         let sa = SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
@@ -384,7 +391,7 @@ impl LearnStore {
         if res.is_err() {
             let _ = mark_delete_handle(h.raw());
             drop(h);
-            let _ = delete_file_safe(&tmp);
+            let _ = delete_file_safe(&tmp, &tok);
             return Err(StoreError::Io);
         }
         Ok(())
@@ -436,9 +443,10 @@ impl LearnStore {
     /// Deletes `FILE`, `TMP`, and `CORRUPT` via `FILE_FLAG_OPEN_REPARSE_POINT` + `FileDispositionInfoEx`,
     /// attempting all three while preserving the directory and its ACL.
     pub fn clear(&self) -> Result<(), StoreError> {
+        let tok = TokenIdentity::current()?;
         let mut res = Ok(());
         for name in [FILE, TMP, CORRUPT] {
-            if delete_file_safe(&self.abs_dir.join(name)).is_err() {
+            if delete_file_safe(&self.abs_dir.join(name), &tok).is_err() {
                 res = Err(StoreError::Io);
             }
         }

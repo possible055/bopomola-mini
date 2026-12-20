@@ -1,6 +1,6 @@
 use super::digits::{DRun, Late, LateEvent};
 use crate::digits::{is_alphabet, CompCtx, MAX_BUF};
-use crate::engine::{Engine, EngineError, Key, KeyKind, Layout, Output, MOD_SHIFT};
+use crate::engine::{Engine, EngineError, Key, KeyKind, Layout, Output};
 use crate::language::layout::{TONE_KEYS_STANDARD, TONE_MARKS};
 use crate::learn::digit_of;
 
@@ -393,12 +393,10 @@ impl Engine {
     /// recomputed for them (a window opened by this key lists it), and the key is handled as it would be. Down, Enter and Shift+Enter
     /// (docs/spec/english-mixed.md §7.5) end it as the screen shows it instead: the tail that shows as Zhuyin stays an unfinished syllable.
     pub(in crate::engine) fn drun_boundary(&mut self, k: Key) -> Result<Output, EngineError> {
-        let by_screen = matches!(k.kind, KeyKind::Down | KeyKind::Enter)
-            || (self.key_scheme == 1
-                && self.drun_is_s1()
-                && ((k.kind == KeyKind::Char && k.modifiers == MOD_SHIFT && k.ch.is_ascii_alphabetic())
-                    || (k.kind == KeyKind::Char && k.modifiers == 0 && k.ch == '`')
-                    || self.ms_punct_of(k.ch, k.modifiers, k.kind == KeyKind::Char).is_some()));
+        let by_screen = matches!(k.kind, KeyKind::Down | KeyKind::Enter);
+        if k.kind == KeyKind::Char {
+            self.begin_punct_undo();
+        }
         let (commit, _) = self.digit_end(by_screen)?;
         let tail = self.pend.iter().any(Option::is_some);
         if k.kind == KeyKind::Enter && !commit.is_empty() && self.syls.is_empty() && !tail {

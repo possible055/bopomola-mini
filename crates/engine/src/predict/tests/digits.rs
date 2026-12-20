@@ -264,7 +264,7 @@ mod flat_tests {
 
     /// (b) and (c) over every `Q` key times every `W` key (and the out-of-table words): about 1.7e8 pairs, release only.
     #[test]
-    #[ignore = "release only: cargo test --release -p core --lib -- --ignored digit_table_flat_equals_hashmap_oracle_full"]
+    #[ignore = "release only: cargo test --release -p bopomola-engine --lib -- --ignored digit_table_flat_equals_hashmap_oracle_full"]
     fn digit_table_flat_equals_hashmap_oracle_full() {
         let text = shipped();
         let (new, old) = (DigitTable::parse(&text).unwrap(), DigitTableOracle::parse(&text).unwrap());

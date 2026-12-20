@@ -1,9 +1,3 @@
-//! Thin named-pipe transport wrapping `InputService`.
-//!
-//! Responsibilities: process self-check, WER exclusion, model loading & `InputService` creation,
-//! `RegistryStore` watch registration, named-pipe accept loop, per-client token authorization,
-//! frame encode/decode, and resident memory trimming.
-
 use crate::config;
 use crate::config::profile::AppIdentity;
 use crate::config::shuangpin;
@@ -14,6 +8,7 @@ use crate::service::{self, ConnAuth, InputService, LaunchCallback, ShuangpinLoad
 use crate::startup::{exit, Launch};
 use bopomola_config::{RegistryStore, SettingsStore};
 use bopomola_engine::api::Assets;
+use bopomola_engine::engine::EngineError;
 use bopomola_protocol::ids::IDS;
 use bopomola_protocol::{self as proto, Accept, ClientMsg, HostSession, ServerMsg};
 use bopomola_winutil::fs::{OwnedHandle, OwnedSd};
@@ -340,6 +335,15 @@ fn spawn_prefetch_models(dir: PathBuf, profile_mode: u8) {
     });
 }
 
+fn exit_load(stage: &'static str, error: EngineError) -> ! {
+    let kind = match error {
+        EngineError::LoadFailed => "LoadFailed",
+        EngineError::Internal => "Internal",
+    };
+    crate::startup::report_failure(EXIT_LOAD as u32, stage, kind);
+    exit(EXIT_LOAD)
+}
+
 pub fn run(launch: Launch, force_debug_trace: bool) -> ! {
     guard::install_hook();
     let me = token::process_facts().filter(self_check).unwrap_or_else(|| exit(EXIT_SELF_CHECK));
@@ -363,7 +367,8 @@ pub fn run(launch: Launch, force_debug_trace: bool) -> ! {
     let tracer = Arc::new(DebugTracer::new(DebugTracer::default_dir(), force_debug_trace));
     let res_before_load = sample_process_resources();
     let t_assets = Instant::now();
-    let assets = Assets::load(&dir, config::asset_mode_of(initial.asset_mode)).unwrap_or_else(|_| exit(EXIT_LOAD));
+    let assets =
+        Assets::load(&dir, config::asset_mode_of(initial.asset_mode)).unwrap_or_else(|e| exit_load("Assets", e));
     let assets_load_us = t_assets.elapsed().as_micros() as u64;
 
     let (_host_lock, learning_dir) = match learn_lock::acquire_default() {
@@ -391,7 +396,7 @@ pub fn run(launch: Launch, force_debug_trace: bool) -> ! {
             Some(sp_loader),
             Arc::clone(&tracer),
         )
-        .unwrap_or_else(|_| exit(EXIT_LOAD)),
+        .unwrap_or_else(|e| exit_load("InputService", e)),
     );
     let service_init_us = t_svc.elapsed().as_micros() as u64;
     if tracer.is_enabled() {
@@ -780,7 +785,7 @@ pub(crate) fn resolve_client_app_chat(
     (exe_basename, may_toggle_app_chat, verified_identity)
 }
 
-fn check_client(p: &Pipe, me: &Facts, hello_identity: AppIdentity, hello_app_raw: Option<String>) -> Option<Client> {
+fn check_client(p: &Pipe, me: &Facts, hello_identity: AppIdentity) -> Option<Client> {
     let mut t = HANDLE::default();
     // SAFETY: impersonation lasts only for the token query; token is closed below; failed revert exits process.
     let facts = unsafe {
@@ -813,26 +818,19 @@ fn check_client(p: &Pipe, me: &Facts, hello_identity: AppIdentity, hello_app_raw
     let plain_medium = token::is_plain_medium_user(&facts);
     let medium_or_higher = token::is_medium_or_higher_non_restricted(&facts);
     let queried_exe = query_pid_exe_basename(pid);
-    let debug_app = queried_exe.clone().or(hello_app_raw).map(|name| {
-        if crate::startup::is_password_manager_exe(&name) {
-            "<password_manager>".to_owned()
-        } else {
-            name
-        }
-    });
+    let password_manager = queried_exe.as_deref().is_some_and(crate::startup::is_password_manager_exe);
     let (exe_basename, may_toggle_app_chat, verified_identity) =
         resolve_client_app_chat(plain_medium, if plain_medium { queried_exe } else { None }, hello_identity);
     let auth = ConnAuth {
         may_learn_read: medium_or_higher,
-        may_learn_write: plain_medium,
+        may_learn_write: plain_medium && !password_manager,
         may_clear_learning: medium_or_higher,
         may_menu_action: medium_or_higher,
         may_toggle_app_chat,
-        allow_left_context: plain_medium,
+        allow_left_context: plain_medium && !password_manager,
         is_app_container: facts.app_container.is_some(),
         identity: verified_identity,
         exe_basename,
-        debug_app,
     };
     Some(Client { who, auth })
 }
@@ -846,9 +844,8 @@ fn serve(p: &Pipe, conn: u64, ctx: &Arc<ServerCtx>) {
         _ => return,
     };
     let hello_identity = AppIdentity::from_hello_app_id(&app_id);
-    let hello_app_raw = String::from_utf16(&app_id).ok().and_then(|s| bopomola_config::sanitize_app_profile_name(&s));
     drop(app_id);
-    let Some(client) = check_client(p, &ctx.me, hello_identity, hello_app_raw) else {
+    let Some(client) = check_client(p, &ctx.me, hello_identity) else {
         return last_word(p, seq, &ServerMsg::Refuse { reason: proto::REFUSE_CLIENT });
     };
     let Some(_slot) = Slot::take(ctx, client.who.clone()) else {
@@ -860,24 +857,12 @@ fn serve(p: &Pipe, conn: u64, ctx: &Arc<ServerCtx>) {
         return;
     }
     ctx.active_conns.fetch_add(1, Ordering::Relaxed);
-    ctx.service.tracer().record_conn(
-        "conn_open",
-        conn,
-        client.auth.debug_app.as_deref(),
-        client.auth.is_app_container,
-        client.auth.may_learn_write,
-    );
+    ctx.service.tracer().record_conn("conn_open", conn, client.auth.is_app_container, client.auth.may_learn_write);
     struct ConnDrop<'a>(&'a ServerCtx, u64, &'a ConnAuth);
     impl Drop for ConnDrop<'_> {
         fn drop(&mut self) {
             self.0.active_conns.fetch_sub(1, Ordering::Relaxed);
-            self.0.service.tracer().record_conn(
-                "conn_close",
-                self.1,
-                self.2.debug_app.as_deref(),
-                self.2.is_app_container,
-                self.2.may_learn_write,
-            );
+            self.0.service.tracer().record_conn("conn_close", self.1, self.2.is_app_container, self.2.may_learn_write);
         }
     }
     let _conn_drop = ConnDrop(ctx, conn, &client.auth);

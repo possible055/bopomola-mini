@@ -1,8 +1,9 @@
 use super::rerank::{Owner, Slots};
 use crate::debug_trace::sysinfo::sample_process_resources;
 use crate::debug_trace::{sample_cpu, DebugTracer, JobTraceMeta};
-use bopomola_engine::api::{BackgroundJob, JobResult, PredTrace, RerankTrace};
+use bopomola_engine::api::{BackgroundJob, JobResult, PredTrace, RerankOutcome, RerankTrace};
 use bopomola_winutil::guard;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -11,7 +12,6 @@ struct TracedJob {
     job_id: u64,
     generation: u64,
     owner: Owner,
-    redacted: bool,
     queued_at_us: Option<u64>,
     is_rerank: bool,
 }
@@ -25,16 +25,32 @@ enum CapturedTrace {
 struct WorkerState {
     slots: Slots<TracedJob, JobResult>,
     stop: bool,
+    cancel_requested: Option<Instant>,
+}
+
+impl WorkerState {
+    fn publish_token(&mut self, live: &AtomicU64, trace_on: bool) {
+        if trace_on {
+            self.cancel_requested.get_or_insert_with(Instant::now);
+        }
+        live.store(self.slots.token(), Ordering::Release);
+    }
 }
 
 struct ActiveWorker {
     shared: Arc<(Mutex<WorkerState>, Condvar)>,
+    live_token: Arc<AtomicU64>,
     handle: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 pub struct BackgroundWorker {
     active: Option<ActiveWorker>,
     tracer: Arc<DebugTracer>,
+}
+
+pub(crate) enum WorkerOutcome {
+    Completed(JobResult),
+    Cancelled(Option<Box<RerankTrace>>),
 }
 
 pub(crate) fn run_job(job: BackgroundJob) -> JobResult {
@@ -44,14 +60,35 @@ pub(crate) fn run_job(job: BackgroundJob) -> JobResult {
     }
 }
 
+pub(crate) fn run_job_cancellable(job: BackgroundJob, live: Arc<AtomicU64>, expected: u64) -> WorkerOutcome {
+    match job {
+        BackgroundJob::Rerank(j) => match j.run_cancellable(live, expected) {
+            RerankOutcome::Completed(r) => WorkerOutcome::Completed(JobResult::Rerank(r)),
+            RerankOutcome::Cancelled(t) => WorkerOutcome::Cancelled(t),
+        },
+        BackgroundJob::Predict(j) => WorkerOutcome::Completed(JobResult::Predict(j.run())),
+    }
+}
+
 impl BackgroundWorker {
     pub fn spawn(
         name: &str,
         tracer: Arc<DebugTracer>,
         run: impl Fn(BackgroundJob) -> JobResult + Send + 'static,
     ) -> Self {
-        let shared = Arc::new((Mutex::new(WorkerState { slots: Slots::new(), stop: false }), Condvar::new()));
+        Self::spawn_cancellable(name, tracer, move |job, _, _| WorkerOutcome::Completed(run(job)))
+    }
+
+    pub(crate) fn spawn_cancellable(
+        name: &str,
+        tracer: Arc<DebugTracer>,
+        run: impl Fn(BackgroundJob, Arc<AtomicU64>, u64) -> WorkerOutcome + Send + 'static,
+    ) -> Self {
+        let state = WorkerState { slots: Slots::new(), stop: false, cancel_requested: None };
+        let shared = Arc::new((Mutex::new(state), Condvar::new()));
+        let live_token = Arc::new(AtomicU64::new(0));
         let s2 = Arc::clone(&shared);
+        let live_worker = Arc::clone(&live_token);
         let t_worker = Arc::clone(&tracer);
         let active = std::thread::Builder::new()
             .name(name.to_owned())
@@ -64,6 +101,7 @@ impl BackgroundWorker {
                             return;
                         }
                         if let Some((t, j)) = g.slots.start() {
+                            g.cancel_requested = None;
                             break (t, j);
                         }
                         g = cv.wait(g).unwrap_or_else(PoisonError::into_inner);
@@ -77,29 +115,38 @@ impl BackgroundWorker {
                 let job_id = tj.job_id;
                 let generation = tj.generation;
                 let owner = tj.owner;
-                let redacted = tj.redacted;
                 let queued_at_us = tj.queued_at_us;
                 let is_rerank = tj.is_rerank;
 
-                let outcome = guard::run(None, || Some(run(tj.job)));
-
-                let captured = if trace_on {
-                    match &outcome {
-                        Some(JobResult::Rerank(r)) => CapturedTrace::Rerank(r.trace().cloned().map(Box::new)),
-                        Some(JobResult::Predict(p)) => CapturedTrace::Pred(p.trace().cloned().map(Box::new)),
-                        None => CapturedTrace::None,
+                let outcome = guard::run(None, || Some(run(tj.job, Arc::clone(&live_worker), token)));
+                let (result, cancelled, captured) = match outcome {
+                    Some(WorkerOutcome::Completed(res)) => {
+                        let cap = if trace_on {
+                            match &res {
+                                JobResult::Rerank(r) => CapturedTrace::Rerank(r.trace().cloned().map(Box::new)),
+                                JobResult::Predict(p) => CapturedTrace::Pred(p.trace().cloned().map(Box::new)),
+                            }
+                        } else {
+                            CapturedTrace::None
+                        };
+                        (Some(res), false, cap)
                     }
-                } else {
-                    CapturedTrace::None
+                    Some(WorkerOutcome::Cancelled(t)) => {
+                        let cap = if trace_on { CapturedTrace::Rerank(t) } else { CapturedTrace::None };
+                        (None, true, cap)
+                    }
+                    None => (None, false, CapturedTrace::None),
                 };
-                let ran_ok = outcome.is_some();
+                let ran_ok = result.is_some();
 
-                let (dropped, kept) = {
+                let (dropped, kept, cancel_latency_us) = {
                     let (mu, cv) = &*s2;
                     let mut g = mu.lock().unwrap_or_else(PoisonError::into_inner);
-                    let res = g.slots.finish_tracked(token, outcome);
+                    let (dropped, kept) = g.slots.finish_tracked(token, result);
+                    let latency =
+                        g.cancel_requested.take().filter(|_| cancelled).map(|t| t.elapsed().as_micros() as u64);
                     cv.notify_all();
-                    res
+                    (dropped, kept, latency)
                 };
                 drop(dropped);
 
@@ -109,7 +156,9 @@ impl BackgroundWorker {
                     let res1 = sample_process_resources();
                     let io_read_bytes_delta = res0.map_or(0, |r0| res1.io_read_bytes.saturating_sub(r0.io_read_bytes));
                     let page_faults_delta = res0.map_or(0, |r0| res1.page_faults.saturating_sub(r0.page_faults));
-                    let outcome_str = if !ran_ok {
+                    let outcome_str = if cancelled {
+                        "cancelled"
+                    } else if !ran_ok {
                         "panicked"
                     } else if kept {
                         "done_kept"
@@ -121,10 +170,10 @@ impl BackgroundWorker {
                         owner_conn: owner.conn,
                         owner_ctx: owner.ctx,
                         generation,
-                        redacted,
                         queued_at_us,
                         started_at_us,
                         dur_us,
+                        cancel_latency_us,
                         cpu_us,
                         io_read_bytes_delta,
                         page_faults_delta,
@@ -138,16 +187,16 @@ impl BackgroundWorker {
                     }
                 }
             })
+            .inspect_err(|_| {
+                crate::startup::report_failure(6, "BackgroundWorker", "SpawnFailed");
+            })
             .ok()
-            .map(|handle| ActiveWorker { shared, handle: Mutex::new(Some(handle)) });
+            .map(|handle| ActiveWorker { shared, live_token, handle: Mutex::new(Some(handle)) });
         Self { active, tracer }
     }
 
-    pub(crate) fn put(&self, owner: Owner, job: BackgroundJob, redacted: bool) {
-        let Some(active) = &self.active else {
-            drop(job);
-            return;
-        };
+    pub(crate) fn put(&self, owner: Owner, job: BackgroundJob) -> bool {
+        let Some(active) = &self.active else { return false };
         let (is_rerank, generation) = match &job {
             BackgroundJob::Rerank(j) => (true, j.generation()),
             BackgroundJob::Predict(j) => (false, j.generation()),
@@ -158,14 +207,15 @@ impl BackgroundWorker {
             job_id: if trace_on { self.tracer.next_job_id() } else { 0 },
             generation,
             owner,
-            redacted,
             queued_at_us: trace_on.then(|| self.tracer.now_us()),
             is_rerank,
         };
         let (mu, cv) = &*active.shared;
         let mut old = {
             let mut g = mu.lock().unwrap_or_else(PoisonError::into_inner);
-            g.slots.put(owner, tj)
+            let old = g.slots.put(owner, generation, tj);
+            g.publish_token(&active.live_token, trace_on);
+            old
         };
         if let Some(dropped_q) = old.take_queued() {
             if self.tracer.is_enabled() {
@@ -182,6 +232,7 @@ impl BackgroundWorker {
         }
         drop(old);
         cv.notify_all();
+        true
     }
 
     pub(super) fn discard(&self) {
@@ -189,7 +240,9 @@ impl BackgroundWorker {
         let (mu, cv) = &*active.shared;
         let mut old = {
             let mut g = mu.lock().unwrap_or_else(PoisonError::into_inner);
-            g.slots.discard()
+            let old = g.slots.discard();
+            g.publish_token(&active.live_token, self.tracer.is_enabled());
+            old
         };
         if let Some(dropped_q) = old.take_queued() {
             if self.tracer.is_enabled() {
@@ -206,6 +259,39 @@ impl BackgroundWorker {
         }
         drop(old);
         cv.notify_all();
+    }
+
+    pub(super) fn discard_if_stale(&self, owner: Owner, live_gen: u64) {
+        let Some(active) = &self.active else { return };
+        let (mu, cv) = &*active.shared;
+        let (mut old, changed) = {
+            let mut g = mu.lock().unwrap_or_else(PoisonError::into_inner);
+            let prev = g.slots.token();
+            let old = g.slots.discard_if_stale(owner, live_gen);
+            let cur = g.slots.token();
+            let changed = cur != prev;
+            if changed {
+                g.publish_token(&active.live_token, self.tracer.is_enabled());
+            }
+            (old, changed)
+        };
+        if let Some(dropped_q) = old.take_queued() {
+            if self.tracer.is_enabled() {
+                let ev = if dropped_q.is_rerank { "rerank_dropped" } else { "pred_dropped" };
+                self.tracer.record_job_dropped(
+                    ev,
+                    dropped_q.job_id,
+                    dropped_q.generation,
+                    dropped_q.queued_at_us,
+                    "stale_generation",
+                );
+            }
+            drop(dropped_q);
+        }
+        drop(old);
+        if changed {
+            cv.notify_all();
+        }
     }
 
     pub(crate) fn take_done(&self, owner: Owner) -> Option<JobResult> {
@@ -260,6 +346,7 @@ impl Drop for BackgroundWorker {
                 let mut g = mu.lock().unwrap_or_else(PoisonError::into_inner);
                 g.stop = true;
                 let d = g.slots.discard();
+                g.publish_token(&active.live_token, self.tracer.is_enabled());
                 cv.notify_all();
                 d
             };

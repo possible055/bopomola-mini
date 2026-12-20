@@ -327,6 +327,9 @@ impl Engine {
             pend_plain: false,
             last_auto: None,
             la_now: None,
+            last_punct_undo: None,
+            pu_now: None,
+            punct_insertion: None,
             auto_point: None,
             auto_event: None,
             noop: false,
@@ -392,6 +395,7 @@ impl Engine {
     pub(in crate::engine) fn setting_changed(&mut self) {
         self.last_short = None;
         self.last_auto = None;
+        self.last_punct_undo = None;
         self.prev_reranked = false;
     }
 

@@ -7,10 +7,10 @@ use crate::tinylm::compute::kernel::restore_rows;
 use crate::tinylm::inference::{ScratchSlot, WeightScratchSlot};
 use crate::tinylm::weights::{Layer, Matrix, SjtlBytes, Weights};
 use crate::tinylm::{
-    default_logits_backend, valid_params, KnPairing, LogitsBackend, RerankLevel, TinyLmError, HEADER, HEADER_V2,
-    HEADER_V3, HEADER_V4, HEADER_V5, HEADER_V6, MAGIC, MAGIC_V2, MAGIC_V3, MAGIC_V4, MAGIC_V5, MAGIC_V6, MAX_CTX,
-    MAX_D, MAX_FILE, MAX_LAYERS, MAX_V, PRED_KEY_MAX, PRED_KEY_STEP, SEP_CHAR, VERSION, VERSION_V2, VERSION_V3,
-    VERSION_V4, VERSION_V5, VERSION_V6,
+    valid_params, KnPairing, LogitsBackend, RerankLevel, TinyLmError, HEADER, HEADER_V2, HEADER_V3, HEADER_V4,
+    HEADER_V5, HEADER_V6, MAGIC, MAGIC_V2, MAGIC_V3, MAGIC_V4, MAGIC_V5, MAGIC_V6, MAX_CTX, MAX_D, MAX_FILE,
+    MAX_LAYERS, MAX_V, PRED_KEY_MAX, PRED_KEY_STEP, SEP_CHAR, VERSION, VERSION_V2, VERSION_V3, VERSION_V4, VERSION_V5,
+    VERSION_V6,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -44,8 +44,6 @@ pub struct TinyLm {
     pub(in crate::tinylm) lnf_w: Vec<f32>,
     pub(in crate::tinylm) lnf_b: Vec<f32>,
     pub(in crate::tinylm) layers: Vec<Layer>,
-    /// ITEM-E §3.7 F8 / F8a: immutable logits backend chosen once at model construction.
-    logits_backend: LogitsBackend,
     /// Reusable per-model inference working memory (`docs/spec/semantic-rerank.md` §2.4,
     /// `docs/spec/privacy.md` §5.2). Lazily created on the first scored forward pass;
     /// dropped with the model or reclaimed by `TinyLm::trim_memory`.
@@ -193,16 +191,7 @@ struct ParsedSjtl {
 }
 
 impl TinyLm {
-    /// Opens a regular file of at most `MAX_FILE` bytes (`mmap::open_regular_file`, preserving flags
-    /// without `O_NOFOLLOW`, `SEC-3B-09`), creates a transient `TempMapped` in an inner lexical scope
-    /// so it drops strictly before `file` on every normal and error path (`SEC-3A-02`, `SEC-3B-09`),
-    /// validates headers/scales and optionally computes SHA-256, unmaps the VMA completely, and
-    /// retains `SjtlBytes::File(BlockFile)` for positioned-I/O streaming (0 persistent VMA).
-    pub(in crate::tinylm) fn load_file_with_backend(
-        path: &Path,
-        hash_file: bool,
-        logits_backend: LogitsBackend,
-    ) -> Result<TinyLm, TinyLmError> {
+    pub(in crate::tinylm) fn load_staged(path: &Path, hash_file: bool) -> Result<TinyLm, TinyLmError> {
         let map_err = |e: MapError| match e {
             MapError::Io => TinyLmError::Io,
             MapError::Empty | MapError::TooLarge => TinyLmError::Format,
@@ -217,21 +206,10 @@ impl TinyLm {
             TinyLm::parse_bytes_only(&mapped, hash_file)?
         };
         let raw = SjtlBytes::File(crate::block_cache::BlockFile::from_open_file(std::sync::Arc::new(file), len));
-        Ok(TinyLm::finish_model(parsed, logits_backend, raw))
+        Ok(TinyLm::finish_model(parsed, raw))
     }
 
-    fn load_staged(path: &Path, hash_file: bool) -> Result<TinyLm, TinyLmError> {
-        TinyLm::load_file_with_backend(path, hash_file, default_logits_backend())
-    }
-
-    /// Speed first (docs/spec/c-abi.md §5.6): maps the regular file of at most `MAX_FILE` bytes read-only (`StagedMapped::open_bounded`: one
-    /// open, the checks on that handle), runs every check of the format on that mapping, then seals and keeps it: the bytes the model reads for
-    /// its life are the bytes the checks read. On Apple each int8 matrix gets its purgeable slab (`attach_slabs`).
-    pub(in crate::tinylm) fn load_mapped_with_backend(
-        path: &Path,
-        hash_file: bool,
-        logits_backend: LogitsBackend,
-    ) -> Result<TinyLm, TinyLmError> {
+    pub(in crate::tinylm) fn load_mapped(path: &Path, hash_file: bool) -> Result<TinyLm, TinyLmError> {
         let map_err = |e: MapError| match e {
             MapError::Io => TinyLmError::Io,
             MapError::Empty | MapError::TooLarge => TinyLmError::Format,
@@ -241,7 +219,7 @@ impl TinyLm {
         // mapped bytes is a checked `get` (`SjtlBytes::read_exact_at`) or a slice of a range `parse_bytes_only` checked against the length.
         let staged = unsafe { crate::mmap::StagedMapped::open_bounded(path, Some(MAX_FILE)) }.map_err(map_err)?;
         let parsed = TinyLm::parse_bytes_only(&staged, hash_file)?;
-        Ok(TinyLm::finish_model(parsed, logits_backend, SjtlBytes::Map(staged.seal())))
+        Ok(TinyLm::finish_model(parsed, SjtlBytes::Map(staged.seal())))
     }
 
     /// `load_paired` reading the file as `mode` says (docs/spec/c-abi.md §5.6): memory first streams it (`load_paired`), speed first keeps it
@@ -249,7 +227,7 @@ impl TinyLm {
     pub fn load_paired_mode(path: &Path, lm: &Lm, mode: AssetMode) -> Result<TinyLm, TinyLmError> {
         let model = match mode {
             AssetMode::MemoryFirst => TinyLm::load_staged(path, true)?,
-            AssetMode::SpeedFirst => TinyLm::load_mapped_with_backend(path, true, default_logits_backend())?,
+            AssetMode::SpeedFirst => TinyLm::load_mapped(path, true)?,
         };
         TinyLm::pair(model, lm)
     }
@@ -285,12 +263,8 @@ impl TinyLm {
     /// Every check of the format; a bad file is an error, never a partial model. The model keeps a copy of `bytes` (its int8 matrices are read
     /// from there); `load` keeps a 0-VMA `BlockFile` instead.
     pub fn parse(bytes: &[u8]) -> Result<TinyLm, TinyLmError> {
-        TinyLm::parse_mem_with_backend(bytes, default_logits_backend())
-    }
-
-    fn parse_mem_with_backend(bytes: &[u8], logits_backend: LogitsBackend) -> Result<TinyLm, TinyLmError> {
         let parsed = TinyLm::parse_bytes_only(bytes, false)?;
-        Ok(TinyLm::finish_model(parsed, logits_backend, SjtlBytes::Mem(bytes.to_vec())))
+        Ok(TinyLm::finish_model(parsed, SjtlBytes::Mem(bytes.to_vec())))
     }
 
     fn parse_bytes_only(bytes: &[u8], hash_file: bool) -> Result<ParsedSjtl, TinyLmError> {
@@ -422,7 +396,7 @@ impl TinyLm {
         })
     }
 
-    fn finish_model(p: ParsedSjtl, logits_backend: LogitsBackend, raw: SjtlBytes) -> TinyLm {
+    fn finish_model(p: ParsedSjtl, raw: SjtlBytes) -> TinyLm {
         TinyLm {
             n_head: p.n_head,
             d: p.d,
@@ -442,7 +416,6 @@ impl TinyLm {
             lnf_w: p.lnf_w,
             lnf_b: p.lnf_b,
             layers: p.layers,
-            logits_backend,
             scratch: ScratchSlot::new(),
             pred_scratch: ScratchSlot::new(),
             weight_scratch: WeightScratchSlot::new(),
@@ -465,7 +438,7 @@ impl TinyLm {
 
     /// Which logits matrix-multiply backend this model uses (ITEM-E §3.7 F8; immutable after load).
     pub fn logits_backend(&self) -> LogitsBackend {
-        self.logits_backend
+        LogitsBackend::Plain
     }
 
     /// The context window in characters (a candidate longer than `ctx - 1` is `TooLong`).

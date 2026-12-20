@@ -5,7 +5,7 @@
 # Stage split:
 #   - pre-commit: offline local quality gate (hygiene, secrets, checksums, fmt, lines, x64 clippy, tests)
 #   - pre-push:   push-time checks (full git history scan, online RustSec advisories, 32-bit i686 clippy,
-#                 engine unit and model tests, which need data/lm from scripts/fetch-models.ps1)
+#                 host tests, engine unit and model tests, which need data/lm from scripts/fetch-models.ps1)
 
 minimum_prek_version: "0.6.0"
 default_install_hook_types: [pre-commit, pre-push]
@@ -120,7 +120,7 @@ repos:
       - id: cargo-test
         name: "[rust] test (workspace)"
         language: system
-        entry: cargo test --locked -p bopomola-shuangpin -p bopomola-protocol -p bopomola-config -p bopomola-winutil -p bopomola-winres -p bopomola-host -p bopomola-settings -p bopomola-tip -- --test-threads=1
+        entry: cargo test --locked -p bopomola-shuangpin -p bopomola-protocol -p bopomola-config -p bopomola-winutil -p bopomola-winres -p bopomola-settings -p bopomola-tip -- --test-threads=1
         files: *rust_inputs
         pass_filenames: false
         groups: [rust]
@@ -166,7 +166,17 @@ repos:
         groups: [rust]
         priority: 30
 
-      # The skipped tests each run for minutes in a debug build.
+      - id: cargo-test-host
+        name: "[rust] test (host with models)"
+        language: system
+        entry: cargo test --locked -p bopomola-host -- --test-threads=1
+        files: *rust_inputs
+        pass_filenames: false
+        stages: [pre-push]
+        groups: [rust]
+        priority: 39
+
+      # CI also exercises the slow engine cases.
       - id: cargo-test-engine-full
         name: "[rust] test (engine unit & models)"
         language: system

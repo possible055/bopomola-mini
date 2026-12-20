@@ -41,6 +41,7 @@ impl<Q, D> Drop for Dropped<Q, D> {
 
 pub struct Slots<Q, D> {
     owner: Option<Owner>,
+    generation: Option<u64>,
     /// The number of the newest job of `owner`; a job in the worker thread's hands is wanted only while its number is this one.
     token: u64,
     queued: Option<Q>,
@@ -51,14 +52,19 @@ pub struct Slots<Q, D> {
 
 impl<Q, D> Slots<Q, D> {
     pub const fn new() -> Self {
-        Slots { owner: None, token: 0, queued: None, running: None, done: None }
+        Slots { owner: None, generation: None, token: 0, queued: None, running: None, done: None }
+    }
+
+    pub fn token(&self) -> u64 {
+        self.token
     }
 
     /// A job just taken from the engine for `owner`: replaces whatever was there (the engine makes a job only when it decoded again,
     /// making every earlier job stale). Any job currently running becomes unwanted.
-    pub fn put(&mut self, owner: Owner, job: Q) -> Dropped<Q, D> {
+    pub fn put(&mut self, owner: Owner, generation: u64, job: Q) -> Dropped<Q, D> {
         let old = self.discard();
         self.owner = Some(owner);
+        self.generation = Some(generation);
         self.queued = Some(job);
         old
     }
@@ -66,8 +72,17 @@ impl<Q, D> Slots<Q, D> {
     /// Nothing of the current owner is wanted any more (another owner, a release, a closed connection, a composition that ended).
     pub fn discard(&mut self) -> Dropped<Q, D> {
         self.owner = None;
+        self.generation = None;
         self.token += 1;
         Dropped { queued: self.queued.take(), done: self.done.take() }
+    }
+
+    pub fn discard_if_stale(&mut self, owner: Owner, live_gen: u64) -> Dropped<Q, D> {
+        if self.pending(owner) && self.generation != Some(live_gen) {
+            self.discard()
+        } else {
+            Dropped { queued: None, done: None }
+        }
     }
 
     #[cfg(test)]
@@ -208,7 +223,7 @@ mod tests {
     fn a_job_goes_from_queued_to_running_to_done_and_is_freed_when_taken() {
         let mut b = Bench::new();
         let mut s: Slots<Job, Done> = Slots::new();
-        drop(s.put(A, b.job()));
+        drop(s.put(A, 1, b.job()));
         assert!(s.pending(A) && s.in_flight(A) && !s.has_done(A) && !s.pending(B) && !s.pending(A2));
         let (t, j) = s.start().unwrap();
         assert!(s.start().is_none(), "one job runs at a time: nothing else is waiting");
@@ -226,11 +241,11 @@ mod tests {
     fn a_new_job_replaces_the_queued_one_and_outdates_the_running_one() {
         let mut b = Bench::new();
         let mut s: Slots<Job, Done> = Slots::new();
-        drop(s.put(A, b.job())); // 1
-        drop(s.put(A, b.job())); // 2 replaces 1 before it started
+        drop(s.put(A, 1, b.job())); // 1
+        drop(s.put(A, 2, b.job())); // 2 replaces 1 before it started
         assert!(b.freed() == [1]);
         let (t2, j2) = s.start().unwrap();
-        drop(s.put(A, b.job())); // 3 while 2 runs
+        drop(s.put(A, 3, b.job())); // 3 while 2 runs
         assert!(b.freed() == [1], "the running job is not freed by the connection thread");
         assert!(s.in_flight(A) && s.has_queued());
         let back = s.finish(t2, Some(j2.into_done()));
@@ -240,7 +255,7 @@ mod tests {
         assert!(b.freed() == [1, 2]);
         assert!(run_one(&mut s) && s.has_done(A));
         // A finished result that a new put replaces is freed by the put.
-        drop(s.put(A, b.job())); // 4
+        drop(s.put(A, 4, b.job())); // 4
         assert!(b.freed() == [1, 2, 3] && !s.has_done(A));
         drop(s.discard());
         assert!(b.all_freed_once());
@@ -250,7 +265,7 @@ mod tests {
     fn a_failed_run_clears_running_without_producing_done() {
         let mut b = Bench::new();
         let mut s: Slots<Job, Done> = Slots::new();
-        drop(s.put(A, b.job())); // 1
+        drop(s.put(A, 1, b.job())); // 1
         let (t1, j1) = s.start().unwrap();
         drop(j1); // job panicked during execution
         let d = s.finish(t1, None);
@@ -266,13 +281,13 @@ mod tests {
         for way in 0..3 {
             let mut b = Bench::new();
             let mut s: Slots<Job, Done> = Slots::new();
-            drop(s.put(A, b.job()));
+            drop(s.put(A, 1, b.job()));
             assert!(run_one(&mut s) && s.has_done(A) && b.freed().is_empty());
             match way {
-                0 => drop(s.put(A, b.job())),
+                0 => drop(s.put(A, 2, b.job())),
                 1 => {
                     drop(s.discard());
-                    drop(s.put(B, b.job()));
+                    drop(s.put(B, 2, b.job()));
                 }
                 _ => drop(s.discard()),
             }
@@ -288,12 +303,12 @@ mod tests {
     fn another_owner_drops_the_old_owners_jobs_and_a_job_running_for_them_is_not_kept() {
         let mut b = Bench::new();
         let mut s: Slots<Job, Done> = Slots::new();
-        drop(s.put(A, b.job()));
+        drop(s.put(A, 1, b.job()));
         let (t, j) = s.start().unwrap();
-        drop(s.put(A, b.job())); // 2 waits behind the running 1
+        drop(s.put(A, 2, b.job())); // 2 waits behind the running 1
         drop(s.discard()); // B typed
         assert!(b.freed() == [2] && !s.pending(A) && s.owner().is_none());
-        drop(s.put(B, b.job())); // 3
+        drop(s.put(B, 3, b.job())); // 3
         drop(s.finish(t, Some(j.into_done())));
         assert!(
             b.freed() == [2, 1] && !s.has_done(B) && !s.has_done(A),
@@ -308,16 +323,45 @@ mod tests {
     fn a_discard_while_a_job_runs_then_the_same_owner_again() {
         let mut b = Bench::new();
         let mut s: Slots<Job, Done> = Slots::new();
-        drop(s.put(A, b.job()));
+        drop(s.put(A, 1, b.job()));
         let (t, j) = s.start().unwrap();
         drop(s.discard());
         assert!(!s.pending(A) && b.freed().is_empty());
-        drop(s.put(A, b.job()));
+        drop(s.put(A, 2, b.job()));
         // The old run returns after A owns the slots again: its token is old, so it is not mistaken for A's new job.
         drop(s.finish(t, Some(j.into_done())));
         assert!(b.freed() == [1] && !s.has_done(A) && s.in_flight(A));
         assert!(run_one(&mut s) && s.has_done(A));
         drop(s.discard());
+        assert!(b.all_freed_once());
+    }
+
+    #[test]
+    fn discard_if_stale_keeps_matching_generation_and_discards_mismatched() {
+        let mut b = Bench::new();
+        let mut s: Slots<Job, Done> = Slots::new();
+        drop(s.put(A, 10, b.job()));
+        let tok0 = s.token();
+
+        let kept = s.discard_if_stale(A, 10);
+        assert!(kept.is_empty());
+        drop(kept);
+        assert_eq!(s.token(), tok0);
+        assert!(s.pending(A));
+
+        // Different owner does not touch A's slot.
+        let other = s.discard_if_stale(B, 99);
+        assert!(other.is_empty());
+        drop(other);
+        assert_eq!(s.token(), tok0);
+        assert!(s.pending(A));
+
+        // Mismatched generation for A discards the queued job and advances token.
+        let stale = s.discard_if_stale(A, 11);
+        assert!(!stale.is_empty());
+        drop(stale);
+        assert_eq!(s.token(), tok0 + 1);
+        assert!(!s.pending(A));
         assert!(b.all_freed_once());
     }
 
@@ -335,18 +379,19 @@ mod tests {
             let mut b = Bench::new();
             let mut s: Slots<Job, Done> = Slots::new();
             let mut hand: Option<(u64, Job)> = None;
-            for _ in 0..40 {
+            for step in 0..40u64 {
                 let who = [A, B, A2][next(3) as usize];
-                match next(7) {
-                    0 | 1 => drop(s.put(who, b.job())),
+                match next(8) {
+                    0 | 1 => drop(s.put(who, step, b.job())),
                     2 => drop(s.discard()),
-                    3 if hand.is_none() => hand = s.start(),
-                    4 => {
+                    3 => drop(s.discard_if_stale(who, step + 1)),
+                    4 if hand.is_none() => hand = s.start(),
+                    5 => {
                         if let Some((t, j)) = hand.take() {
                             drop(s.finish(t, Some(j.into_done())));
                         }
                     }
-                    5 => {
+                    6 => {
                         if let Some((t, j)) = hand.take() {
                             drop(j);
                             drop(s.finish(t, None));

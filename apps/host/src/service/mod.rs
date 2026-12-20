@@ -1,9 +1,3 @@
-//! Self-contained host service (`InputService`) encapsulating engine ownership, background rerank/prediction,
-//! configuration snapshots, and panic/error guarding.
-//!
-//! No global mutable statics: tests construct an `InputService` with a `MemoryStore` and real `Assets`,
-//! then drive `handle(conn, msg, &auth)` directly without named pipes or Win32 tokens.
-
 mod output;
 mod reload;
 pub mod rerank;
@@ -13,19 +7,19 @@ mod worker;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use worker::run_job;
 pub use worker::BackgroundWorker;
+pub(crate) use worker::{run_job, run_job_cancellable};
 
 use self::output::{compute_learning_flags, empty_out, resolve_app_chat_state, run_engine_guarded, to_core_key};
 use self::reload::{load_simplified, resolve_shuangpin};
 use self::rerank::Owner;
-use self::trace::{is_password_manager_auth, KeyTimings};
+use self::trace::KeyTimings;
 use crate::config;
 use crate::config::profile::{self, AppIdentity};
 use crate::debug_trace::sysinfo::sample_process_resources;
 use crate::debug_trace::{sample_cpu, DebugTracer, SessionMeta};
 use crate::simplified::SimplifiedConverter;
-use bopomola_config::{ProfileMode, SettingKey, Settings, SettingsStore};
+use bopomola_config::{ProfileMode, SettingKey, Settings, SettingsStore, StoreError};
 use bopomola_engine::api::{Assets, BuildConfig, JobResult, KeyContext, LiveConfig};
 use bopomola_engine::engine::{Engine, EngineError, KeyKind, Layout, ResetMode};
 use bopomola_engine::lm::Profile;
@@ -66,8 +60,6 @@ pub struct ConnAuth {
     pub identity: Option<AppIdentity>,
     /// Transient OS-verified executable basename (populated only when `may_toggle_app_chat` passed).
     pub exe_basename: Option<String>,
-    /// Debug-trace-only application label (redacted for password managers).
-    pub debug_app: Option<String>,
 }
 
 impl Default for ConnAuth {
@@ -82,7 +74,6 @@ impl Default for ConnAuth {
             is_app_container: false,
             identity: None,
             exe_basename: None,
-            debug_app: None,
         }
     }
 }
@@ -129,7 +120,6 @@ struct EngineSlot {
     learning_dir: Option<PathBuf>,
     learning_unavailable: bool,
     ctx_allow_learning: bool,
-    ctx_redacted: bool,
     simplified: Option<Arc<SimplifiedConverter>>,
     simplified_on: bool,
 }
@@ -198,7 +188,7 @@ impl InputService {
         shuangpin_loader: Option<ShuangpinLoader>,
         tracer: Arc<DebugTracer>,
     ) -> Result<Self, EngineError> {
-        let settings = store.load();
+        let mut settings = store.load();
         tracer.sync_enabled(
             settings.debug_trace,
             SessionMeta { asset_mode: assets.mode(), settings: &settings, reason: "startup" },
@@ -217,6 +207,8 @@ impl InputService {
         client_config.loaded_packs_mask = build.packs;
         client_config.learning_status_flags = learning_flags;
         let simplified = settings.simplified_output.then(|| load_simplified(assets.install_dir())).flatten();
+        settings.simplified_output = simplified.is_some();
+        client_config.simplified_output = settings.simplified_output;
         let hashed = profile::build_hashed_profiles(&settings.app_profiles);
 
         Ok(Self {
@@ -238,11 +230,14 @@ impl InputService {
                 learning_dir,
                 learning_unavailable,
                 ctx_allow_learning: false,
-                ctx_redacted: false,
                 simplified,
                 simplified_on: settings.simplified_output,
             }),
-            rerank_worker: BackgroundWorker::spawn("bopomola-mini-rerank", Arc::clone(&tracer), run_job),
+            rerank_worker: BackgroundWorker::spawn_cancellable(
+                "bopomola-mini-rerank",
+                Arc::clone(&tracer),
+                run_job_cancellable,
+            ),
             pred_worker: BackgroundWorker::spawn("bopomola-mini-pred", Arc::clone(&tracer), run_job),
             config: RwLock::new(ConfigSnapshot {
                 settings,
@@ -350,6 +345,10 @@ impl InputService {
                 Some(ServerMsg::Out(out))
             }
             ClientMsg::Poll { ctx, snap } => Some(ServerMsg::Polled(self.handle_poll(Owner { conn, ctx }, snap))),
+            ClientMsg::Reset { ctx: 0 } => {
+                self.drop_connection(conn);
+                None
+            }
             ClientMsg::Release { ctx } | ClientMsg::Reset { ctx } => {
                 self.release_or_reset_owner(Owner { conn, ctx });
                 None
@@ -425,86 +424,72 @@ impl InputService {
     }
 
     fn handle_menu_action(&self, action: MenuAction, auth: &ConnAuth) {
-        match action {
+        let result = match action {
             MenuAction::OpenSettings => {
                 if let Some(cb) = &self.launcher {
                     cb(None);
                 }
+                return;
             }
             MenuAction::OpenClearLearning => {
                 if let Some(cb) = &self.launcher {
                     cb(Some("--clear-learning"));
                 }
+                return;
             }
-            MenuAction::SetLayoutStandard => {
-                let _ = self.store.write(SettingKey::Layout, 0);
-                self.on_settings_changed();
-            }
-            MenuAction::SetLayoutEten => {
-                let _ = self.store.write(SettingKey::Layout, 1);
-                self.on_settings_changed();
-            }
-            MenuAction::SetLayoutFlypy => {
-                let _ = self.store.write(SettingKey::Layout, 2);
-                self.on_settings_changed();
-            }
-            MenuAction::SetLayoutPinyin => {
-                let _ = self.store.write(SettingKey::Layout, 3);
-                self.on_settings_changed();
-            }
+            MenuAction::SetLayoutStandard => self.store.write(SettingKey::Layout, 0),
+            MenuAction::SetLayoutEten => self.store.write(SettingKey::Layout, 1),
+            MenuAction::SetLayoutFlypy => self.store.write(SettingKey::Layout, 2),
+            MenuAction::SetLayoutPinyin => self.store.write(SettingKey::Layout, 3),
             MenuAction::ToggleDemoteSensitive => {
                 let cur = self.store.load().demote_sensitive;
-                let _ = self.store.write(SettingKey::DemoteSensitive, u32::from(!cur));
-                self.on_settings_changed();
+                self.store.write(SettingKey::DemoteSensitive, u32::from(!cur))
             }
             MenuAction::TogglePrediction => {
                 let cur = self.store.load().prediction;
-                let _ = self.store.write(SettingKey::Prediction, u32::from(!cur));
-                self.on_settings_changed();
+                self.store.write(SettingKey::Prediction, u32::from(!cur))
             }
             MenuAction::ToggleAbbreviation => {
                 let cur = self.store.load().abbreviation;
-                let _ = self.store.write(SettingKey::Abbreviation, u32::from(!cur));
-                self.on_settings_changed();
+                self.store.write(SettingKey::Abbreviation, u32::from(!cur))
             }
             MenuAction::ToggleEnglish => {
                 let cur = self.store.load().english;
-                let _ = self.store.write(SettingKey::English, u32::from(!cur));
-                self.on_settings_changed();
+                self.store.write(SettingKey::English, u32::from(!cur))
             }
             MenuAction::ToggleRerank => {
                 let cur = self.store.load().rerank;
-                let _ = self.store.write(SettingKey::Rerank, u32::from(!cur));
-                self.on_settings_changed();
+                self.store.write(SettingKey::Rerank, u32::from(!cur))
             }
             MenuAction::ToggleSimplifiedOutput => {
                 let cur = self.store.load().simplified_output;
-                let _ = self.store.write(SettingKey::SimplifiedOutput, u32::from(!cur));
-                self.on_settings_changed();
+                self.store.write(SettingKey::SimplifiedOutput, u32::from(!cur))
             }
             MenuAction::ToggleThisAppChat => {
-                if !auth.may_toggle_app_chat {
+                let Some(exe) = auth.exe_basename.as_deref() else { return };
+                if !auth.may_toggle_app_chat || crate::startup::is_app_chat_blocked(exe) {
                     return;
                 }
-                if let Some(exe) = auth.exe_basename.as_deref() {
-                    if crate::startup::is_app_chat_blocked(exe) {
-                        return;
-                    }
-                    let s = self.store.load();
-                    let next = match s.app_profiles.get(exe).copied() {
-                        Some(0) => Some(ProfileMode::Formal),
-                        Some(1) => Some(ProfileMode::Chat),
-                        _ => {
-                            if profile::is_builtin_chat_app(exe) {
-                                Some(ProfileMode::Formal)
-                            } else {
-                                Some(ProfileMode::Chat)
-                            }
-                        }
-                    };
-                    let _ = self.store.set_app_profile(exe, next);
-                    self.on_settings_changed();
-                }
+                let s = self.store.load();
+                let next = match s.app_profiles.get(exe).copied() {
+                    Some(0) => ProfileMode::Formal,
+                    Some(1) => ProfileMode::Chat,
+                    _ if profile::is_builtin_chat_app(exe) => ProfileMode::Formal,
+                    _ => ProfileMode::Chat,
+                };
+                self.store.set_app_profile(exe, Some(next))
+            }
+        };
+        match result {
+            Ok(()) => self.on_settings_changed(),
+            Err(e) => {
+                let kind = match e {
+                    StoreError::InvalidValue => "InvalidValue",
+                    StoreError::LimitReached => "LimitReached",
+                    StoreError::AccessDenied => "AccessDenied",
+                    StoreError::Os(_) => "RegistryError",
+                };
+                crate::startup::report_failure(6, "MenuAction", kind);
             }
         }
     }
@@ -582,7 +567,6 @@ impl InputService {
         } else {
             None
         };
-        let redacted = !allow_learning || is_password_manager_auth(auth);
         let (
             displaced,
             promoted,
@@ -599,22 +583,22 @@ impl InputService {
             let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
             lock_wait_us = t_lock.map_or(0, |t| t.elapsed().as_micros() as u64);
             let took_over = self.ensure_owner(&mut slot, me);
-            slot.active_profile = target_profile;
-            if slot.engine.profile() != target_profile {
-                let _ = slot.engine.set_profile(target_profile);
-                if !took_over {
-                    self.rerank_worker.discard();
-                    self.pred_worker.discard();
-                }
-            }
-            let allow_read = auth.may_learn_read;
             let allow_write = auth.may_learn_write && allow_learning;
             slot.ctx_allow_learning = allow_write;
-            slot.ctx_redacted = redacted;
-            slot.engine.set_learning_read(allow_read);
             let cx = KeyContext { left_context: left_update.as_deref(), allow_learning: allow_write };
             let t_eng = trace_on.then(Instant::now);
-            let res = run_engine_guarded(&mut slot.engine, |e| e.handle_key(core_key, &cx));
+            let res = run_engine_guarded(&mut slot.engine, |e| {
+                if e.profile() != target_profile {
+                    e.set_profile(target_profile)?;
+                    if !took_over {
+                        self.rerank_worker.discard();
+                        self.pred_worker.discard();
+                    }
+                }
+                e.set_learning_read(auth.may_learn_read);
+                e.handle_key(core_key, &cx)
+            });
+            slot.active_profile = slot.engine.profile();
             engine_key_us = t_eng.map_or(0, |t| t.elapsed().as_micros() as u64);
             let t_fin = trace_on.then(Instant::now);
             let (res, rq, pq) = match res {
@@ -635,11 +619,8 @@ impl InputService {
         if trace_on {
             self.emit_key_trace(
                 me,
-                auth,
                 target_profile,
-                core_key,
-                left_update.as_deref(),
-                redacted,
+                left_update.as_deref().map_or(0, |s| s.chars().count()),
                 &out,
                 &KeyTimings {
                     start_ts_us,
@@ -680,13 +661,11 @@ impl InputService {
         let cpu0 = trace_on.then(sample_cpu);
         let cfg_gen = self.config.read().unwrap_or_else(PoisonError::into_inner).config_gen;
         let (displaced, promoted, composing);
-        let mut redacted = !allow_learning || is_password_manager_auth(auth);
         let mut out = {
             let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
             if slot.owner != Some(me) {
                 return empty_out(cfg_gen, true, true);
             }
-            redacted |= slot.ctx_redacted;
             let allow_write = auth.may_learn_write && allow_learning && slot.ctx_allow_learning;
             let res = run_engine_guarded(&mut slot.engine, |e| e.pick_with_context(index as usize, allow_write));
             let res = match res {
@@ -702,8 +681,7 @@ impl InputService {
             res
         };
         if trace_on {
-            let detail = format!("index={index}");
-            self.emit_action_trace("pick", me, auth, redacted, &detail, start_ts_us, t0, cpu0, composing, &out);
+            self.emit_action_trace("pick", me, start_ts_us, t0, cpu0, composing, &out);
         }
         drop(displaced);
         if let Some(meta) = promoted {
@@ -720,13 +698,11 @@ impl InputService {
         let cpu0 = trace_on.then(sample_cpu);
         let cfg_gen = self.config.read().unwrap_or_else(PoisonError::into_inner).config_gen;
         let (displaced, promoted, composing);
-        let mut redacted = is_password_manager_auth(auth);
         let mut out = {
             let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
             if slot.owner != Some(me) {
                 return empty_out(cfg_gen, true, true);
             }
-            redacted |= slot.ctx_redacted;
             slot.engine.set_learning_read(auth.may_learn_read);
             let res = run_engine_guarded(&mut slot.engine, |e| e.page(i32::from(delta)));
             let res = match res {
@@ -742,8 +718,7 @@ impl InputService {
             res
         };
         if trace_on {
-            let detail = format!("delta={delta}");
-            self.emit_action_trace("page", me, auth, redacted, &detail, start_ts_us, t0, cpu0, composing, &out);
+            self.emit_action_trace("page", me, start_ts_us, t0, cpu0, composing, &out);
         }
         drop(displaced);
         if let Some(meta) = promoted {
@@ -760,13 +735,11 @@ impl InputService {
         let cpu0 = trace_on.then(sample_cpu);
         let cfg_gen = self.config.read().unwrap_or_else(PoisonError::into_inner).config_gen;
         let (displaced, promoted, composing);
-        let mut redacted = !allow_learning || is_password_manager_auth(auth);
         let mut out = {
             let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
             if slot.owner != Some(me) {
                 return empty_out(cfg_gen, true, true);
             }
-            redacted |= slot.ctx_redacted;
             let allow_write = auth.may_learn_write && allow_learning;
             let res = run_engine_guarded(&mut slot.engine, |e| e.set_ascii_with_context(on, allow_write));
             let res = match res {
@@ -781,8 +754,7 @@ impl InputService {
             res
         };
         if trace_on {
-            let detail = if on { "on=true" } else { "on=false" };
-            self.emit_action_trace("set_ascii", me, auth, redacted, detail, start_ts_us, t0, cpu0, composing, &out);
+            self.emit_action_trace("set_ascii", me, start_ts_us, t0, cpu0, composing, &out);
         }
         drop(displaced);
         if let Some(meta) = promoted {
@@ -797,16 +769,17 @@ impl InputService {
         let t0 = trace_on.then(Instant::now);
         let cfg_gen = self.config.read().unwrap_or_else(PoisonError::into_inner).config_gen;
         let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
-        let redacted = slot.ctx_redacted;
         if slot.owner != Some(me) {
             return Polled { config_gen: cfg_gen, pending: false, pred_pending: false, what: PollResult::Idle };
         }
         if let Some(snap) = &slot.snap {
             if snap.id != acked {
                 let pending = self.rerank_worker.pending(me);
-                let pred_pending = slot.engine.pred_pending() || self.pred_worker.pending(me);
-                let out = snap.out.clone();
-                let pre_s = if trace_on && !redacted { String::from_utf16_lossy(&out.preedit) } else { String::new() };
+                let pred_pending = self.pred_worker.pending(me);
+                let mut out = snap.out.clone();
+                out.pending = pending;
+                out.pred_pending = pred_pending;
+                let pre_len = out.preedit.len();
                 let cand_n = out.candidates.len();
                 let polled = Polled {
                     config_gen: cfg_gen,
@@ -825,8 +798,7 @@ impl InputService {
                         "none",
                         pending,
                         pred_pending,
-                        redacted,
-                        &pre_s,
+                        pre_len,
                         cand_n,
                     );
                 }
@@ -845,14 +817,18 @@ impl InputService {
             let t_ap = trace_on.then(Instant::now);
             let applied = run_engine_guarded(&mut slot.engine, |e| e.apply_job(result));
             apply_us = t_ap.map_or(0, |t| t.elapsed().as_micros() as u64);
+            if applied.is_err() {
+                self.reset_slot_and_owner(&mut slot);
+            }
             if let Ok(Some(o)) = applied {
-                let wire = self.convert_output(&mut slot, cfg_gen, false, &o, false, false);
+                self.sync_prediction(&mut slot, me);
+                let pending = self.rerank_worker.pending(me);
+                let pred_pending = self.pred_worker.pending(me);
+                let wire = self.convert_output(&mut slot, cfg_gen, false, &o, pending, pred_pending);
                 if proto::snapshot_ok(&wire) {
                     slot.snaps = slot.snaps.wrapping_add(1).max(1);
                     let id = slot.snaps;
                     slot.snap = Some(Snapshot { id, out: wire.clone() });
-                    let pending = self.rerank_worker.pending(me);
-                    let pred_pending = slot.engine.pred_pending() || self.pred_worker.pending(me);
                     if trace_on {
                         self.emit_poll_trace(
                             me,
@@ -864,8 +840,7 @@ impl InputService {
                             applied_kind,
                             pending,
                             pred_pending,
-                            redacted,
-                            &o.preedit,
+                            wire.preedit.len(),
                             wire.candidates.len(),
                         );
                     }
@@ -881,7 +856,7 @@ impl InputService {
         let running = self.rerank_worker.in_flight(me) || self.pred_worker.in_flight(me);
         let what = if running { PollResult::Running } else { PollResult::Idle };
         let pending = self.rerank_worker.pending(me);
-        let pred_pending = slot.engine.pred_pending() || self.pred_worker.pending(me);
+        let pred_pending = self.pred_worker.pending(me);
         if trace_on {
             let res_str = if running { "running" } else { "idle" };
             self.emit_poll_trace(
@@ -894,8 +869,7 @@ impl InputService {
                 applied_kind,
                 pending,
                 pred_pending,
-                redacted,
-                "",
+                0,
                 0,
             );
         }
@@ -911,7 +885,10 @@ impl InputService {
         if let Some(result) = self.rerank_worker.take_done(me) {
             let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
             if slot.owner == Some(me) {
-                applied = matches!(run_engine_guarded(&mut slot.engine, |e| e.apply_job(result)), Ok(Some(_)));
+                match run_engine_guarded(&mut slot.engine, |e| e.apply_job(result)) {
+                    Ok(out) => applied = out.is_some(),
+                    Err(()) => self.reset_slot_and_owner(&mut slot),
+                }
             }
         }
         (timed_out, applied)
@@ -943,7 +920,6 @@ impl InputService {
         slot.space_commits_ready = false;
         slot.snap = None;
         slot.ctx_allow_learning = false;
-        slot.ctx_redacted = false;
         self.rerank_worker.discard();
         self.pred_worker.discard();
     }

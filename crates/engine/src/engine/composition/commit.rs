@@ -24,6 +24,9 @@ impl Engine {
         self.revert_point = None;
         self.last_short = None;
         self.last_auto = None;
+        self.last_punct_undo = None;
+        self.pu_now = None;
+        self.punct_insertion = None;
         self.drun = None;
         self.last_digits = None;
         self.late = None;
@@ -106,6 +109,9 @@ impl Engine {
             self.ls_now = self.ls_now.take().and_then(|(p, w)| (p >= k).then(|| (p - k, w)));
             self.last_auto = self.last_auto.take().and_then(|(p, e, s)| (p >= k).then(|| (p - k, e, s)));
             self.la_now = self.la_now.take().and_then(|(p, e, s)| (p >= k).then(|| (p - k, e, s)));
+            self.last_punct_undo = self.last_punct_undo.take().and_then(|u| u.shift_left(k));
+            self.pu_now = self.pu_now.take().and_then(|u| u.shift_left(k));
+            self.punct_insertion = self.punct_insertion.take().and_then(|u| u.shift_left(k));
             if self.cursor == 0 {
                 self.last_digits = None;
                 self.ld_now = None;

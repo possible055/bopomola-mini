@@ -403,7 +403,6 @@ pub struct PredTrace {
     pub model_scored: bool,
     pub model_skip_reason: &'static str,
     pub tinylm: Option<TinyLmTraceStats>,
-    pub top_words: Vec<String>,
 }
 
 /// The output of `PredJob::run`, for `Engine::apply_pred_job`. Holds input text, so no `Debug`.
@@ -514,20 +513,6 @@ impl PredJob {
         let model_score_us = t_model.map_or(0, |t0| t0.elapsed().as_micros() as u64);
         let trace = t_all.map(|t0| {
             let total_hits: usize = hits.iter().map(Vec::len).sum();
-            let mut top_words = Vec::new();
-            for h in &hits {
-                for item in h.iter().take(PREDICT_MAX) {
-                    if !item.word.is_empty() && !top_words.contains(&item.word) {
-                        top_words.push(item.word.clone());
-                        if top_words.len() >= PREDICT_MAX {
-                            break;
-                        }
-                    }
-                }
-                if top_words.len() >= PREDICT_MAX {
-                    break;
-                }
-            }
             Box::new(PredTrace {
                 generation: self.generation,
                 run_us: t0.elapsed().as_micros() as u64,
@@ -542,7 +527,6 @@ impl PredJob {
                 model_scored: model.is_some(),
                 model_skip_reason: if model.is_some() { "scored" } else { skip_reason },
                 tinylm: tl_stats,
-                top_words,
             })
         });
         PredResult { generation: self.generation, plan: self.plan.clone(), hits, model, trace }

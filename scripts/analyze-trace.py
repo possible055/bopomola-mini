@@ -40,6 +40,14 @@ def find_input_files(raw_args: list[str]) -> list[Path]:
     return out
 
 
+def metrics_only(event: dict[str, Any]) -> dict[str, Any]:
+    # Earlier trace formats also stored plaintext inside rerank stretches.
+    for name in ("app", "key_kind", "key_ch", "modifiers", "left_ctx", "preedit", "commit",
+                 "cands_top", "top_words", "detail", "trace_file", "key", "shown_text", "picked_text", "cands"):
+        event.pop(name, None)
+    return event
+
+
 def load_events(files: list[Path]) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
     bad = 0
@@ -50,7 +58,7 @@ def load_events(files: list[Path]) -> list[dict[str, Any]]:
                 if not s:
                     continue
                 try:
-                    events.append(json.loads(s))
+                    events.append(json.loads(s, object_hook=metrics_only))
                 except json.JSONDecodeError:
                     bad += 1
     if bad:
@@ -127,12 +135,7 @@ def print_report(files: list[Path], events: list[dict[str, Any]], top_n: int) ->
         print(f"  finalize:   {fmt_stats_us([e['finalize_us'] for e in keys])}")
         print(f"  cpu_us:     {fmt_stats_us([e['cpu_us'] for e in keys])}")
         io_sum = sum(e.get("io_read_bytes_delta", 0) for e in keys)
-        redacted_n = sum(1 for e in keys if e.get("redacted"))
-        apps = collections.Counter(e.get("app") or "<unknown>" for e in keys)
-        kinds = collections.Counter(e.get("key_kind", "?") for e in keys)
-        print(f"  io_read: {fmt_mib(io_sum)}  redacted_keys: {redacted_n}/{len(keys)}")
-        print(f"  apps: {dict(apps.most_common(8))}")
-        print(f"  kinds: {dict(kinds.most_common(10))}")
+        print(f"  io_read: {fmt_mib(io_sum)}")
 
         waits = [e for e in keys if e.get("should_wait_rerank")]
         print("\n--- 2. Commit Wait for Rerank (100 ms budget) ---")
@@ -165,6 +168,12 @@ def print_report(files: list[Path], events: list[dict[str, Any]], top_n: int) ->
         )
         if r_jobs:
             print(f"  dur_us:        {fmt_stats_us([e['dur_us'] for e in r_jobs])}")
+            cancelled_durs = [e["dur_us"] for e in r_jobs if e.get("outcome") == "cancelled"]
+            if cancelled_durs:
+                print(f"  cancelled_dur: {fmt_stats_us(cancelled_durs)}")
+            latencies = [e["cancel_latency_us"] for e in r_jobs if "cancel_latency_us" in e]
+            if latencies:
+                print(f"  cancel_latency: {fmt_stats_us(latencies)}")
             print(f"  queue_wait_us: {fmt_stats_us([e['queue_wait_us'] for e in r_jobs])}")
             print(f"  cpu_us:        {fmt_stats_us([e['cpu_us'] for e in r_jobs])}")
             print(
@@ -268,13 +277,12 @@ def print_report(files: list[Path], events: list[dict[str, Any]], top_n: int) ->
                 extra = ""
                 if label == "key":
                     extra = (
-                        f"kind={e.get('key_kind')} wait={fmt_us(e.get('wait_rerank_us', 0))} "
-                        f"timeout={e.get('wait_rerank_timed_out')} preedit={e.get('preedit', '<redacted>')!r}"
+                        f"wait={fmt_us(e.get('wait_rerank_us', 0))} "
+                        f"timeout={e.get('wait_rerank_timed_out')}"
                     )
                 elif label == "rerank_job":
                     sts = e.get("stretches", [])
-                    picked = [st.get("picked_text", "<redacted>") for st in sts]
-                    extra = f"outcome={e.get('outcome')} stretches={len(sts)} picked={picked}"
+                    extra = f"outcome={e.get('outcome')} stretches={len(sts)}"
                 elif label == "pred_job":
                     extra = (
                         f"outcome={e.get('outcome')} scan={fmt_us(e.get('index_scan_us', 0))} "
@@ -358,10 +366,7 @@ def export_chrome_trace(events: list[dict[str, Any]], out_path: Path) -> None:
         dur = e.get("dur_us")
         if dur is not None:
             name = ev
-            if ev == "key":
-                ch = e.get("key_ch")
-                name = f"key:{e.get('key_kind')}" + (f"({ch})" if ch else "")
-            elif ev == "rerank_job":
+            if ev == "rerank_job":
                 name = f"rerank_job:{e.get('outcome')}"
             elif ev == "pred_job":
                 name = f"pred_job:{e.get('outcome')}"

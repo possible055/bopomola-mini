@@ -139,6 +139,47 @@ mod pool_recur_tests {
         );
     }
 
+    #[test]
+    fn run_cancellable_aborts_when_stale_and_matches_run_when_live() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        // Dedicated model instance so parallel tests sharing `toy()` do not affect `rerank_pending()`.
+        let model = Arc::new(TinyLm::parse(&random_file_with_vocab(Store::Int8, 1, 2, 16, 32, VOCAB, 1)).unwrap());
+        let texts = ["我們", "你好", "我好"];
+        let s = stretch(&texts, &[-1.0, -2.0, -3.0], &[0.0; 3], SinitLayer::Coarse, &[], &none(), None);
+        let j = RerankJob {
+            generation: 1,
+            pending: crate::tinylm::RerankPending::new(&model),
+            model: Arc::clone(&model),
+            params: (1.0, f64::INFINITY, 0.0),
+            colloquial: None,
+            level: RerankLevel::Standard,
+            eps_sinit: 1.0,
+            left: String::new(),
+            stretches: vec![s],
+            pool: None,
+        };
+        assert!(model.rerank_pending(), "pending before first run");
+
+        let live = Arc::new(AtomicU64::new(2));
+        match j.run_cancellable(Arc::clone(&live), 1) {
+            RerankOutcome::Cancelled(_) => {}
+            RerankOutcome::Completed(_) => panic!("expected cancellation when live != expected"),
+        }
+        assert!(!model.rerank_pending(), "RerankPending must be released after cancellation");
+
+        live.store(5, Ordering::Release);
+        let completed = match j.run_cancellable(Arc::clone(&live), 5) {
+            RerankOutcome::Completed(res) => res,
+            RerankOutcome::Cancelled(_) => panic!("expected completion when live == expected"),
+        };
+        let baseline = j.run();
+        assert_eq!(completed.picks(), baseline.picks());
+        assert_eq!(completed.keys(), baseline.keys());
+        assert_eq!(completed.sinit_diag(), baseline.sinit_diag());
+        assert!(!model.rerank_pending());
+    }
+
     /// The mask is the decoder's, permuted with the order: 我們好 (holds the manual word 我們), 我都好 (does not: masked), 我們他 (holds it, gains 2 from
     /// 們他 and leads). Without the manual word the toy model's favourite 我都好 is chosen; with it, it never is.
     #[test]

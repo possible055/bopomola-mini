@@ -24,8 +24,8 @@ impl ClearResult {
         match self {
             Self::ClearedOnline => "已清除選字記憶。",
             Self::ClearedOffline => "常駐程序未啟動，已於離線模式清除選字記憶。",
-            Self::HostRefused => "常駐程序拒絕清除選字記憶，請確認執行權限。",
-            Self::Failed => "清除選字記憶失敗，請確認檔案存取權限。",
+            Self::HostRefused => "常駐程序無法清除選字記憶，請確認記憶檔是否可用及檔案存取權限。",
+            Self::Failed => "清除選字記憶失敗，請確認常駐程序狀態及存取權限。",
         }
     }
 }

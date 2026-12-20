@@ -33,6 +33,15 @@ Press `Tab` then `Enter` to fix the English word in the composition. Pressing `S
 
 Direct English commits keep the exact casing typed by the user (e.g., `google` is not rewritten to `Google`). Alternate casings remain selectable from the candidate window.
 
+### Preserving unfinished keys on symbols
+
+With the Standard (Daqian) layout, mixed input enabled, and `Abbreviation` off, typing a symbol key (plain or `Shift` symbol, `Ctrl` punctuation, backtick leader, or numeric keypad) while an unfinished syllable or digit run is active keeps the typed keys in the composition instead of dropping them:
+
+- Unfinished keys consisting only of digits or `-`, `.`, `/`, `,`, `;` are always preserved (e.g., `->`, `50%`, `18:`, `,>`).
+- Unfinished keys containing letters are preserved when raw preedit (`EnglishRawPreedit`) is enabled (e.g., `su?`, `a>b`), and dropped when Zhuyin symbols are shown.
+- `Shift` + letter always preserves any unfinished keys and starts an English run (e.g., `iPhone`).
+- Pressing `Backspace` immediately after a symbol inserted by this rule deletes the symbol and restores the previous unfinished state (including an active digit run). Any intervening effective key expires the restore, and backtick leader does not restore on `Backspace`.
+
 ## Committing text
 
 When an unfinished syllable is present, pressing `Enter` commits the current on-screen text as-is instead of ignoring the key. While the candidate window, punctuation menu, or symbol menu is open, `Enter` still acts on the menu.
@@ -46,7 +55,7 @@ If a semantic rerank is pending for the current composition, the following keys 
 | Standard (Daqian), Eten | `Enter` with the candidate window closed. Unmodified `Space` also waits when set to “句末送出並加空白”, the window is closed, the caret is at the end of a nonempty composition, and no syllable is unfinished. |
 | Shuangpin, Pinyin | Unmodified `Space` when the first candidate on the first page is selected and the candidate list is not expanded. |
 
-**Known limitation:** The “Shift+Enter 僅送出不換行” setting (`ShiftEnterCommitOnly`) is saved, but the host does not use it. Toggling it currently has no effect.
+The host does not use `ShiftEnterCommitOnly`. Settings no longer exposes the switch; existing registry values are preserved.
 
 ## Candidate ranking
 

@@ -1,10 +1,5 @@
-//! Host-side profile resolution and per-boot keyed `app_id` hashing
-//! (WIN-W5 §1.1, §1.3, §1.4, F7, F8, F10).
-//!
-//! Plaintext `app_id` strings are hashed once at `Hello` and discarded immediately (F8);
-//! no struct here derives `Debug` (R2).
-
 use bopomola_config::{sanitize_app_profile_name, APP_PROFILES_MAX};
+use bopomola_protocol::ids::BUILTIN_CHAT_APPS;
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasher, Hasher};
@@ -13,24 +8,6 @@ use std::sync::OnceLock;
 /// Core profile enum values (`shanjie.h`: 0 chat, 1 formal).
 pub const PROFILE_CHAT: u32 = 0;
 pub const PROFILE_FORMAL: u32 = 1;
-
-/// Built-in Windows chat application executable basenames (lowercase ASCII, contract §1.4).
-pub const BUILTIN_CHAT_APPS: [&str; 14] = [
-    "discord.exe",
-    "line.exe",
-    "slack.exe",
-    "telegram.exe",
-    "whatsapp.exe",
-    "whatsapp.root.exe",
-    "wechat.exe",
-    "weixin.exe",
-    "messenger.exe",
-    "signal.exe",
-    "element.exe",
-    "teams.exe",
-    "ms-teams.exe",
-    "qq.exe",
-];
 
 /// Per-boot OS-CSPRNG keyed SipHash state (`BOOT_KEY` equivalent, never logged or persisted).
 fn boot_hasher() -> &'static RandomState {

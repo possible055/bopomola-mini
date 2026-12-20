@@ -1,5 +1,4 @@
 #requires -Version 7.0
-#requires -RunAsAdministrator
 <#
 .SYNOPSIS
     Installs BopoMola Mini from dist\ into C:\Program Files\BopoMola Mini and registers x64 + x86 TSF TIPs.
@@ -22,6 +21,45 @@ $root = Split-Path -Parent $PSScriptRoot
 $dist = Join-Path $root 'dist'
 $runKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
 $runName = 'BopoMolaMiniHost'
+
+$principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+$elevated = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+
+if ($CopyUpstreamLearning) {
+    if ($Uninstall -or $elevated) {
+        throw 'Run install.ps1 -CopyUpstreamLearning from a non-elevated PowerShell session without -Uninstall. Setup will request elevation.'
+    }
+    $setup = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
+    $setup.UseShellExecute = $true
+    $setup.Verb = 'runas'
+    $setup.WindowStyle = 'Hidden'
+    foreach ($arg in @('-NoProfile', '-NonInteractive', '-File', $PSCommandPath, '-InstallDir', $InstallDir)) {
+        $setup.ArgumentList.Add($arg)
+    }
+    $process = [Diagnostics.Process]::Start($setup)
+    $process.WaitForExit()
+    if ($process.ExitCode -ne 0) {
+        throw "Elevated installation failed ($($process.ExitCode)). Run install.ps1 as administrator without -CopyUpstreamLearning to see installation errors."
+    }
+
+    $base = [Environment]::GetFolderPath('LocalApplicationData')
+    $src = Join-Path $base 'Shanjie\learning\learning.tsv'
+    $dir = Join-Path $base 'BopoMolaMini\learning'
+    $dst = Join-Path $dir 'learning.tsv'
+    if ((Test-Path -LiteralPath $src -PathType Leaf) -and -not (Test-Path -LiteralPath $dst)) {
+        [IO.Directory]::CreateDirectory($dir) | Out-Null
+        [IO.File]::Copy($src, $dst, $false)
+        Write-Host 'Copied upstream learning memory.'
+    } else {
+        Write-Host 'Skipped import: source missing or destination already exists.'
+    }
+    Write-Host "Installed BopoMola Mini into $InstallDir. Sign out and back in to reload the TIP."
+    return
+}
+
+if (-not $elevated) {
+    throw 'Run install.ps1 as administrator, or use -CopyUpstreamLearning from a non-elevated session.'
+}
 
 if ($Uninstall) {
     Get-Process -Name 'bopomola-mini-host' -ErrorAction SilentlyContinue | Stop-Process -Force
@@ -126,18 +164,6 @@ if ($r32.ExitCode -ne 0) { throw "regsvr32 x86 failed ($($r32.ExitCode))" }
 # Register logon auto-start for the resident host.
 $hostCmd = "`"$(Join-Path $InstallDir 'bopomola-mini-host.exe')`" --resident --logon"
 Set-ItemProperty -Path $runKey -Name $runName -Value $hostCmd
-
-# Optional one-time copy of upstream learning memory (separate afterward).
-if ($CopyUpstreamLearning) {
-    $upLearn = Join-Path $env:LOCALAPPDATA 'Shanjie\learning\learning.tsv'
-    $dstDir  = Join-Path $env:LOCALAPPDATA 'BopoMolaMini\learning'
-    $dstFile = Join-Path $dstDir 'learning.tsv'
-    if ((Test-Path -LiteralPath $upLearn -PathType Leaf) -and -not (Test-Path -LiteralPath $dstFile -PathType Leaf)) {
-        New-Item -ItemType Directory -Path $dstDir -Force | Out-Null
-        Copy-Item -LiteralPath $upLearn -Destination $dstFile -Force
-        Write-Host "Copied upstream learning.tsv -> $dstFile"
-    }
-}
 
 Write-Host "Installed BopoMola Mini into $InstallDir"
 Write-Host "If upgrading while apps were open, sign out and back in to load the updated DLLs."

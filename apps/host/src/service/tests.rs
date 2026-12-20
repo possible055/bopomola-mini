@@ -1,6 +1,3 @@
-//! Integration tests driving `InputService` directly with `MemoryStore` and real `Assets`
-//! (no named pipes or Win32 tokens required).
-
 use super::rerank::Owner;
 use super::{run_job, BackgroundWorker, ConnAuth, InputService};
 use crate::config;
@@ -109,6 +106,10 @@ fn owner_isolation_and_drop_connection() {
         _ => panic!("expected Polled::Idle"),
     }
 
+    svc.handle(10, ClientMsg::Reset { ctx: 0 }, &auth);
+    assert!(!send_key(&svc, 20, 2, ch('3'), &auth).preedit.is_empty());
+    svc.handle(20, ClientMsg::Reset { ctx: 0 }, &auth);
+    assert!(send_key(&svc, 20, 2, key_enter(), &auth).commit.is_empty());
     svc.drop_connection(20);
 }
 
@@ -244,6 +245,76 @@ fn dang_2_semicolon_space_produces_chinese_in_default_settings() {
 }
 
 #[test]
+fn idle_keys_match_the_core() {
+    use bopomola_engine::api::KeyContext;
+    use bopomola_engine::engine::ResetMode;
+    use bopomola_mini_tip::keys::{map_key, may_eat, Mods};
+
+    let cx = KeyContext { left_context: None, allow_learning: false };
+    for layout in 0..=3 {
+        for key_scheme in 0..=1 {
+            let settings = Settings { layout, key_scheme, ..Settings::default() };
+            let (build, live, cfg) =
+                config::map_settings(&settings, ShuangpinScheme::builtin_microsoft(), Profile::Formal, 0, 0, 0);
+            let mut engine = Engine::from_assets(&shared_assets(), &build, &live).unwrap();
+            for mask in 0..8 {
+                let mods = Mods { shift: mask & 1 != 0, ctrl: mask & 2 != 0, caps: mask & 4 != 0, ..Mods::default() };
+                for vk in 0..=255 {
+                    let Some(key) = map_key(vk, mods, false) else { continue };
+                    let out = engine.handle_key(super::to_core_key(key).unwrap(), &cx).unwrap();
+                    assert_eq!(
+                        may_eat(&cfg, false, false, key),
+                        out.handled,
+                        "idle: layout={layout}, scheme={key_scheme}, mask={mask}, vk={vk}"
+                    );
+                    engine.reset(ResetMode::Discard);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn poll_dispatches_prediction_after_rerank_and_replays_until_ack() {
+    let settings = Settings::default();
+    let (build, live, _) =
+        config::map_settings(&settings, ShuangpinScheme::builtin_microsoft(), Profile::Formal, 0, 0, 0);
+    let mut reference = Engine::from_assets(&shared_assets(), &build, &live).unwrap();
+    let (svc, _) = make_service(settings);
+    let auth = ConnAuth::default();
+    let me = Owner { conn: 1, ctx: 1 };
+    for c in ['u', '4'] {
+        reference.key(CoreKey::ch(c, 0)).unwrap();
+        reference.take_pred_job();
+        send_key(&svc, 1, 1, ch(c), &auth);
+    }
+    let rerank = reference.take_rerank_job().unwrap().run();
+    let changed = reference.apply_rerank(rerank).unwrap().unwrap();
+    let pred = reference.take_pred_job().unwrap().run();
+    let expected = reference.apply_pred_job(pred).unwrap().unwrap();
+    assert!(!expected.candidates.is_empty());
+
+    let wait = Duration::from_secs(30);
+    assert!(!svc.rerank_worker.wait_until_ready(me, wait));
+    let first = svc.handle_poll(me, 0);
+    let PollResult::Snapshot { snap, out } = first.what else { panic!("missing rerank snapshot") };
+    assert!(first.pred_pending && out.pred_pending);
+    assert!(out.candidates.is_empty());
+    assert!(utf16_to_string(&out.preedit) == changed.preedit);
+    assert!(!svc.pred_worker.wait_until_ready(me, wait));
+    let replay = svc.handle_poll(me, 0);
+    assert!(matches!(replay.what, PollResult::Snapshot { snap: id, out } if id == snap && out.pred_pending));
+    let next = svc.handle_poll(me, snap);
+    let PollResult::Snapshot { snap: id, out } = next.what else { panic!("missing prediction snapshot") };
+    assert_ne!(id, snap);
+    assert!(!out.pred_pending && !next.pred_pending);
+    assert!(out.candidates.iter().map(|c| utf16_to_string(c)).eq(expected.candidates));
+    let commit = reference.key(super::to_core_key(key_enter()).unwrap()).unwrap().commit;
+    assert!(!commit.is_empty());
+    assert!(utf16_to_string(&send_key(&svc, 1, 1, key_enter(), &auth).commit) == commit);
+}
+
+#[test]
 fn wire_special_key_codes_match_engine_key_kind() {
     let (svc, _) = make_service(Settings::default());
     let auth = ConnAuth::default();
@@ -335,6 +406,14 @@ fn live_setting_change_keeps_composition_and_rerank_when_prediction_off() {
     );
     let after = send_key(&svc, 1, 1, ch('r'), &auth);
     assert!(utf16_to_string(&after.preedit).starts_with("你好"), "apply_changes must preserve active composition");
+    assert!(svc.test_rerank_pending(1, 1), "unfinished syllable must keep the current generation");
+
+    store.write(SettingKey::DemoteSensitive, 0).unwrap();
+    svc.on_settings_changed();
+    assert!(!svc.test_rerank_pending(1, 1), "demotion off invalidates the old job without a replacement");
+    store.write(SettingKey::DemoteSensitive, 1).unwrap();
+    svc.on_settings_changed();
+    assert!(svc.test_rerank_pending(1, 1), "the refreshed job must be queued before Enter waits");
 
     store.write(SettingKey::Rerank, 0).unwrap();
     svc.on_settings_changed();
@@ -479,9 +558,9 @@ fn a_failed_background_job_does_not_take_the_next_one_with_it() {
     });
 
     // The first job is running when the second one replaces it; then the first one fails.
-    worker.put(me, background_job(), false);
+    worker.put(me, background_job());
     on_start.recv_timeout(WAIT).expect("the first job starts");
-    worker.put(me, background_job(), false);
+    worker.put(me, background_job());
     go.send(()).unwrap();
     on_start.recv_timeout(WAIT).expect("the second job still starts");
     go.send(()).unwrap();
@@ -495,10 +574,25 @@ fn a_failed_background_job_ends_without_a_result() {
     let me = Owner { conn: 1, ctx: 1 };
     let tracer = Arc::new(DebugTracer::new(None, false));
     let worker = BackgroundWorker::spawn("test-worker", tracer, |_| panic!("every job fails"));
-    worker.put(me, background_job(), false);
+    worker.put(me, background_job());
     worker.wait_until_ready(me, Duration::from_secs(30));
     assert!(worker.take_done(me).is_none());
     assert!(!worker.pending(me), "nobody keeps waiting for a job that failed");
+}
+
+#[test]
+fn failed_prediction_does_not_keep_polling_an_owed_row() {
+    let (mut svc, _) = make_service(Settings { rerank: false, ..Settings::default() });
+    svc.pred_worker = BackgroundWorker::spawn("fail-pred", Arc::clone(svc.tracer()), |_| panic!("prediction failed"));
+    let auth = ConnAuth::default();
+    let me = Owner { conn: 1, ctx: 1 };
+    for c in ['u', '4'] {
+        send_key(&svc, 1, 1, ch(c), &auth);
+    }
+    assert!(!svc.pred_worker.wait_until_ready(me, Duration::from_secs(30)));
+    assert!(svc.slot.lock().unwrap().engine.pred_pending());
+    let poll = svc.handle_poll(me, 0);
+    assert!(!poll.pred_pending && matches!(poll.what, PollResult::Idle));
 }
 
 #[test]
@@ -621,14 +715,14 @@ fn ascii_mode_resets_when_composition_ends_or_owner_changes() {
 }
 
 #[test]
-fn debug_trace_records_timeline_jobs_and_redacts_private_fields() {
+fn debug_trace_records_timeline_jobs_without_input_or_application_names() {
     let dir = std::env::temp_dir().join(format!("bopomola-mini-trace-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let store = Arc::new(MemoryStore::new(Settings { debug_trace: true, ..Settings::default() }));
     let tracer = Arc::new(DebugTracer::new(Some(dir.clone()), false));
-    let svc = InputService::new_with_tracer(shared_assets(), store.clone(), None, None, None, tracer).unwrap();
+    let svc = InputService::new_with_tracer(shared_assets(), store.clone(), None, None, None, tracer.clone()).unwrap();
 
-    let auth = ConnAuth { debug_app: Some("notepad.exe".to_owned()), ..ConnAuth::default() };
+    let auth = ConnAuth { exe_basename: Some("notepad.exe".to_owned()), ..ConnAuth::default() };
     // Type "你好" (ㄋㄧˇ ㄏㄠˇ -> s u 3 c l 3), wait for background rerank & pred jobs to finish, then Enter.
     for k in [ch('s'), ch('u'), ch('3'), ch('c'), ch('l'), ch('3')] {
         let _ = svc.handle(1, ClientMsg::Key { ctx: 1, key: k, allow_learning: true, left_context: Vec::new() }, &auth);
@@ -651,8 +745,18 @@ fn debug_trace_records_timeline_jobs_and_redacts_private_fields() {
         ClientMsg::Key { ctx: 2, key: key_enter(), allow_learning: false, left_context: Vec::new() },
         &auth,
     );
-    // Let worker threads finish emitting their trace lines before closing the session.
-    std::thread::sleep(Duration::from_millis(50));
+    let (started, ready) = mpsc::channel();
+    let (resume, gate) = mpsc::channel();
+    let worker = BackgroundWorker::spawn_cancellable("trace-cancel", tracer, move |job, live, expected| {
+        started.send(()).unwrap();
+        gate.recv_timeout(Duration::from_secs(10)).unwrap();
+        super::run_job_cancellable(job, live, expected)
+    });
+    worker.put(me, background_job());
+    ready.recv_timeout(Duration::from_secs(10)).unwrap();
+    worker.discard();
+    resume.send(()).unwrap();
+    drop(worker);
 
     // Live toggle OFF flushes and closes the trace file cleanly.
     store.write(SettingKey::DebugTrace, 0).unwrap();
@@ -668,15 +772,68 @@ fn debug_trace_records_timeline_jobs_and_redacts_private_fields() {
     let lines: Vec<&str> = content.lines().collect();
     assert!(lines.iter().any(|l| l.contains("\"ev\":\"session_start\"")), "missing session_start");
     assert!(lines.iter().any(|l| l.contains("\"ev\":\"session_end\"")), "missing session_end");
-    assert!(lines.iter().any(|l| l.contains("\"ev\":\"key\"") && l.contains("\"preedit\":")), "missing normal key");
-    assert!(lines.iter().any(|l| l.contains("\"ev\":\"rerank_job\"")), "missing rerank_job");
+    assert!(lines.iter().any(|l| l.contains("\"ev\":\"key\"") && l.contains("\"preedit_utf16\":1")));
+    assert!(!content.contains("notepad.exe"));
+    for field in ["app", "key_ch", "key_kind", "modifiers", "left_ctx", "preedit", "commit", "cands_top", "top_words"] {
+        assert!(!content.contains(&format!("\"{field}\":")), "unexpected trace field {field}");
+    }
+    assert!(lines.iter().any(|l| l.contains("\"ev\":\"rerank_job\"") && l.contains("\"outcome\":\"done_kept\"")));
+    assert!(lines.iter().any(|l| l.contains("\"outcome\":\"cancelled\"") && l.contains("\"cancel_latency_us\":")));
+    assert!(lines.iter().filter(|l| l.contains("\"ev\":\"rerank_job\"")).all(|line| {
+        !["\"key\":", "\"shown_text\":", "\"picked_text\":", "\"cands\":"].iter().any(|k| line.contains(k))
+    }));
     assert!(lines.iter().any(|l| l.contains("\"ev\":\"pred_job\"")), "missing pred_job");
     let private_key = lines
         .iter()
         .find(|l| l.contains("\"ev\":\"key\"") && l.contains("\"ctx\":2") && l.contains("\"redacted\":true"))
         .expect("missing redacted private key event");
     assert!(!private_key.contains("\"preedit\":"), "redacted key must not include plaintext preedit");
-    assert!(private_key.contains("\"key_ch\":null"), "redacted key must null out key_ch");
+    assert!(!private_key.contains("\"key_ch\":"), "redacted key must omit key_ch");
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cancellable_worker_flips_live_token_on_put_and_drop() {
+    use super::worker::WorkerOutcome;
+    use std::sync::atomic::AtomicUsize;
+
+    const WAIT: Duration = Duration::from_secs(5);
+    let me = Owner { conn: 1, ctx: 1 };
+    let tracer = Arc::new(DebugTracer::new(None, false));
+    let (started_tx, started_rx) = mpsc::channel();
+    let cancelled_count = Arc::new(AtomicUsize::new(0));
+    let cancelled_bg = Arc::clone(&cancelled_count);
+    let seen = Arc::new(AtomicUsize::new(0));
+    let seen_bg = Arc::clone(&seen);
+
+    let worker = BackgroundWorker::spawn_cancellable("test-cancel-worker", tracer, move |job, live, expected| {
+        let idx = seen_bg.fetch_add(1, Ordering::SeqCst);
+        started_tx.send(idx).unwrap();
+        if idx == 0 || idx == 2 {
+            let deadline = std::time::Instant::now() + WAIT;
+            while live.load(Ordering::Acquire) == expected {
+                assert!(std::time::Instant::now() < deadline, "live_token never flipped for job {idx}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            cancelled_bg.fetch_add(1, Ordering::SeqCst);
+            return WorkerOutcome::Cancelled(None);
+        }
+        WorkerOutcome::Completed(run_job(job))
+    });
+
+    // Job 0 starts running; putting job 1 flips live_token so job 0 cancels and job 1 completes.
+    worker.put(me, background_job());
+    assert_eq!(started_rx.recv_timeout(WAIT).unwrap(), 0);
+    worker.put(me, background_job());
+    assert_eq!(started_rx.recv_timeout(WAIT).unwrap(), 1);
+    assert!(!worker.wait_until_ready(me, WAIT));
+    assert!(worker.take_done(me).is_some(), "job 1 result must be delivered");
+    assert_eq!(cancelled_count.load(Ordering::SeqCst), 1);
+
+    // Job 2 starts running; dropping the worker flips live_token and joins promptly.
+    worker.put(me, background_job());
+    assert_eq!(started_rx.recv_timeout(WAIT).unwrap(), 2);
+    drop(worker);
+    assert_eq!(cancelled_count.load(Ordering::SeqCst), 2);
 }

@@ -1,5 +1,6 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub(crate) mod cancel;
 mod compute;
 mod inference;
 mod load;
@@ -87,6 +88,7 @@ pub enum TinyLmError {
     OtherNgram,
     /// `load_paired`: the Kneser-Ney side file of the n-gram model is not the one the file was tuned with (docs/spec/models.md §3.5, §8.1).
     KneserNey(KnPairing),
+    Cancelled,
 }
 
 /// Which way the Kneser-Ney side file and the `.sjtl` disagree (docs/spec/models.md §3.5, §8.1: each needs another remedy).
@@ -116,6 +118,7 @@ impl fmt::Display for TinyLmError {
             TinyLmError::KneserNey(KnPairing::TunedWith) => {
                 "this .sjtl was tuned with a Kneser-Ney side file (kn.sjkn), but none is loaded"
             }
+            TinyLmError::Cancelled => "tiny language model inference was cancelled",
         })
     }
 }
@@ -170,8 +173,4 @@ impl LogitsBackend {
             LogitsBackend::Plain => "plain",
         }
     }
-}
-
-pub(in crate::tinylm) fn default_logits_backend() -> LogitsBackend {
-    LogitsBackend::Plain
 }

@@ -4,7 +4,7 @@ use bopomola_engine::api::{CandidateConfig, EnglishConfig, KeyConfig, LiveConfig
 use bopomola_engine::engine::{Engine, Key, KeyKind, Layout, Output, ResetMode, MOD_CONTROL, MOD_SHIFT, PACK_ALL};
 use bopomola_engine::flypy::ShuangpinScheme;
 use bopomola_engine::learn::{Learner, Record, NEWWORD};
-use bopomola_engine::learn_store::{LearnStore, Opened, StoreError, FILE, HEADER, TMP};
+use bopomola_engine::learn_store::{LearnStore, Opened, StoreError, FILE, HEADER, MAX_BYTES, TMP};
 use bopomola_engine::lm::Profile;
 use bopomola_engine::Lexicon;
 use std::fs;
@@ -272,6 +272,10 @@ fn learn_and_learn_store_windows_roundtrip_filter_and_recovery() {
     assert_eq!(opened, Opened::Loaded { skipped: 0 });
     assert!(loaded == good);
 
+    let oversized = rec("", "a", &"a".repeat(MAX_BYTES as usize), 1.0, 20_000);
+    assert_eq!(store.save(&[oversized]), Err(StoreError::Io));
+    assert!(!dir.join(TMP).exists());
+
     // Append persists incrementally; corrupt lines are skipped on reload; clear removes file.
     let extra = rec("^>$", "ㄐㄧㄣ-ㄊㄧㄢ", "今天", 0.75, 20_002);
     store.append(std::slice::from_ref(&extra)).unwrap();
@@ -286,6 +290,11 @@ fn learn_and_learn_store_windows_roundtrip_filter_and_recovery() {
     assert_eq!(opened, Opened::Loaded { skipped: 1 });
     assert_eq!(loaded.len(), 3);
 
+    let alias = parent.join("alias");
+    fs::hard_link(dir.join(FILE), &alias).unwrap();
+    assert_eq!(store.clear(), Err(StoreError::Io));
+    assert!(dir.join(FILE).is_file() && alias.is_file());
+    fs::remove_file(alias).unwrap();
     store.clear().unwrap();
     drop(store);
     let (_, after_clear, opened) = LearnStore::open(&dir).unwrap();

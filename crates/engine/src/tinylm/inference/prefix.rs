@@ -1,3 +1,4 @@
+use crate::tinylm::cancel;
 use crate::tinylm::compute::kernel::{bias_rows_into, exp_into, gelu_into, layer_norm, layer_norm_into};
 use crate::tinylm::inference::{ensure_len, mul_checked, pc, Scratch};
 use crate::tinylm::load::TinyLm;
@@ -114,11 +115,11 @@ impl TinyLm {
             // Up to `ONE_PASS_MAX` sequences (the prediction row's `PREDICT_MAX`) in one batch: 9 in chunks of `BATCH` would read every weight a second
             // time for the 9th alone. The scratch grows to fit (`ensure_len`).
             if seqs.len() <= ONE_PASS_MAX {
-                return Ok(self.ll_batch(be, seqs, scratch));
+                return self.ll_batch(be, seqs, scratch);
             }
             let mut out = Vec::with_capacity(seqs.len());
             for chunk in seqs.chunks(BATCH) {
-                out.extend(self.ll_batch(be, chunk, scratch));
+                out.extend(self.ll_batch(be, chunk, scratch)?);
             }
             return Ok(out);
         }
@@ -180,7 +181,7 @@ impl TinyLm {
         let mut emb_tmp = vec![0f32; d];
         let mut s = vec![0f32; max_seq_len];
         let last_pre_lnf = if pred_cache {
-            self.pass1_cached(be, &groups, &hit, &kv_off, scratch, max_seq_len)
+            self.pass1_cached(be, &groups, &hit, &kv_off, scratch, max_seq_len)?
         } else {
             let x_pre = ensure_len(&mut scratch.x, rd_pre);
             let ln_pre = ensure_len(&mut scratch.ln, rd_pre);
@@ -206,6 +207,7 @@ impl TinyLm {
             let (fc1, tanh_buf) = rest.split_at_mut(mul_checked(4, rd_pre));
 
             for (li, l) in self.layers.iter().enumerate() {
+                cancel::check()?;
                 {
                     let (qkv_pre, att_pre) = seg0.split_at_mut(mul_checked(3, rd_pre));
                     bias_rows_into(&l.qkv_b, r_pre, qkv_pre);
@@ -215,7 +217,8 @@ impl TinyLm {
                         let dt = trace::elapsed_us(t_ln);
                         trace::record(|st| st.layernorm_us += dt);
                     }
-                    self.mul(be, ln_pre, &l.qkv_w, qkv_pre, (r_pre, d, 3 * d), false);
+                    self.mul(be, ln_pre, &l.qkv_w, qkv_pre, (r_pre, d, 3 * d))?;
+                    cancel::check()?;
 
                     let kv_base = mul_checked(li, kv_layer_stride);
                     let (k_layer, v_layer) = kv_buf[kv_base..kv_base + kv_layer_stride].split_at_mut(rd_pre);
@@ -251,10 +254,12 @@ impl TinyLm {
                         let dt = trace::elapsed_us(t_att);
                         trace::record(|st| st.attn_us += dt);
                     }
+                    cancel::check()?;
                     bias_rows_into(&l.proj_b, r_pre, proj_pre);
-                    self.mul(be, att_pre, &l.proj_w, proj_pre, (r_pre, d, d), false);
+                    self.mul(be, att_pre, &l.proj_w, proj_pre, (r_pre, d, d))?;
                     x_pre.iter_mut().zip(proj_pre.iter()).for_each(|(a, b)| *a += b);
                 }
+                cancel::check()?;
                 bias_rows_into(&l.fc1_b, r_pre, fc1);
                 let t_ln2 = trace::start();
                 layer_norm_into(x_pre, &l.ln2_w, &l.ln2_b, ln_pre);
@@ -262,15 +267,17 @@ impl TinyLm {
                     let dt = trace::elapsed_us(t_ln2);
                     trace::record(|st| st.layernorm_us += dt);
                 }
-                self.mul(be, ln_pre, &l.fc1_w, fc1, (r_pre, d, 4 * d), false);
+                self.mul(be, ln_pre, &l.fc1_w, fc1, (r_pre, d, 4 * d))?;
+                cancel::check()?;
                 let t_gelu = trace::start();
-                gelu_into(be, fc1, seg0, tanh_buf);
+                Self::gelu(be, fc1, seg0, tanh_buf)?;
                 if t_gelu.is_some() {
                     let dt = trace::elapsed_us(t_gelu);
                     trace::record(|st| st.gelu_us += dt);
                 }
+                cancel::check()?;
                 bias_rows_into(&l.fc2_b, r_pre, proj_pre);
-                self.mul(be, fc1, &l.fc2_w, proj_pre, (r_pre, 4 * d, d), false);
+                self.mul(be, fc1, &l.fc2_w, proj_pre, (r_pre, 4 * d, d))?;
                 x_pre.iter_mut().zip(proj_pre.iter()).for_each(|(a, b)| *a += b);
             }
 
@@ -301,6 +308,7 @@ impl TinyLm {
         }
 
         between_passes();
+        cancel::check()?;
 
         // Pass 2 (§3.2): Suffix forward pass using prefix K, V in `scratch.kv`.
         let t_p2 = trace::start();
@@ -340,6 +348,7 @@ impl TinyLm {
             let (fc1, tanh_buf) = rest.split_at_mut(mul_checked(4, rd_suf));
 
             for (li, l) in self.layers.iter().enumerate() {
+                cancel::check()?;
                 {
                     let (qkv_suf, att_suf) = seg0.split_at_mut(mul_checked(3, rd_suf));
                     bias_rows_into(&l.qkv_b, r_suf, qkv_suf);
@@ -349,7 +358,8 @@ impl TinyLm {
                         let dt = trace::elapsed_us(t_ln);
                         trace::record(|st| st.layernorm_us += dt);
                     }
-                    self.mul(be, ln_suf, &l.qkv_w, qkv_suf, (r_suf, d, 3 * d), false);
+                    self.mul(be, ln_suf, &l.qkv_w, qkv_suf, (r_suf, d, 3 * d))?;
+                    cancel::check()?;
 
                     let kv_base = mul_checked(li, kv_layer_stride);
                     let (k_pre, v_pre) = kv_buf[kv_base..kv_base + kv_layer_stride].split_at(rd_kv);
@@ -404,10 +414,12 @@ impl TinyLm {
                         let dt = trace::elapsed_us(t_att);
                         trace::record(|st| st.attn_us += dt);
                     }
+                    cancel::check()?;
                     bias_rows_into(&l.proj_b, r_suf, proj_suf);
-                    self.mul(be, att_suf, &l.proj_w, proj_suf, (r_suf, d, d), false);
+                    self.mul(be, att_suf, &l.proj_w, proj_suf, (r_suf, d, d))?;
                     x_suf.iter_mut().zip(proj_suf.iter()).for_each(|(a, b)| *a += b);
                 }
+                cancel::check()?;
                 bias_rows_into(&l.fc1_b, r_suf, fc1);
                 let t_ln2 = trace::start();
                 layer_norm_into(x_suf, &l.ln2_w, &l.ln2_b, ln_suf);
@@ -415,15 +427,17 @@ impl TinyLm {
                     let dt = trace::elapsed_us(t_ln2);
                     trace::record(|st| st.layernorm_us += dt);
                 }
-                self.mul(be, ln_suf, &l.fc1_w, fc1, (r_suf, d, 4 * d), false);
+                self.mul(be, ln_suf, &l.fc1_w, fc1, (r_suf, d, 4 * d))?;
+                cancel::check()?;
                 let t_gelu = trace::start();
-                gelu_into(be, fc1, seg0, tanh_buf);
+                Self::gelu(be, fc1, seg0, tanh_buf)?;
                 if t_gelu.is_some() {
                     let dt = trace::elapsed_us(t_gelu);
                     trace::record(|st| st.gelu_us += dt);
                 }
+                cancel::check()?;
                 bias_rows_into(&l.fc2_b, r_suf, proj_suf);
-                self.mul(be, fc1, &l.fc2_w, proj_suf, (r_suf, 4 * d, d), false);
+                self.mul(be, fc1, &l.fc2_w, proj_suf, (r_suf, 4 * d, d))?;
                 x_suf.iter_mut().zip(proj_suf.iter()).for_each(|(a, b)| *a += b);
             }
             let t_lnf = trace::start();
@@ -465,18 +479,19 @@ impl TinyLm {
         assert_eq!(off, rows_need, "tinylm rows cursor mismatch");
         assert_eq!(groups.len() + rem_targets.len(), total_rows, "tinylm total_rows mismatch");
 
+        cancel::check()?;
         let t_p3 = trace::start();
         let v = self.v;
         let logits_need = mul_checked(total_rows, v);
         let logits = ensure_len(&mut scratch.big, logits_need);
         logits.fill(0.0);
-        self.mul_logits(be, logits_in, logits, (total_rows, d, v));
-
+        self.mul_logits(be, logits_in, logits, (total_rows, d, v))?;
         let t_sm = trace::start();
         let (mut ll, mut e) = (vec![0f64; seqs.len()], vec![0f32; v]);
         let (shared_logits, rem_logits) = logits.split_at_mut(mul_checked(groups.len(), v));
         // §3.3: compute max, exp, and f64 log_sum once per group for `p = st - 1` (first candidate char).
         for (z, g) in shared_logits.chunks_exact_mut(v).zip(&groups) {
+            cancel::check()?;
             let m = z.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
             // Capture every member's `z[first_tok] - m` before mutating `z` in place (matches `ll_batch` bit-for-bit).
             let zts: Vec<(usize, f32)> = g
@@ -497,6 +512,7 @@ impl TinyLm {
         }
         // Remaining suffix positions (`p = st ..= seq.len() - 2`), added in ascending order per candidate.
         for (z, &(cand_idx, target)) in rem_logits.chunks_exact_mut(v).zip(&rem_targets) {
+            cancel::check()?;
             let m = z.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
             let zt = z[target] - m;
             z.iter_mut().for_each(|x| *x -= m);
@@ -529,7 +545,7 @@ impl TinyLm {
         kv_off: &[usize],
         scratch: &mut Scratch,
         max_seq_len: usize,
-    ) -> Vec<f32> {
+    ) -> Result<Vec<f32>, TinyLmError> {
         let (d, h, nl, ctx) = (self.d, self.n_head, self.layers.len(), self.ctx);
         let dh = d / h;
         let scale = (dh as f32).sqrt();
@@ -574,7 +590,7 @@ impl TinyLm {
                         let dt = trace::elapsed_us(t_ln);
                         trace::record(|st| st.layernorm_us += dt);
                     }
-                    self.mul(be, ln, &l.qkv_w, qkv, (r_new, d, 3 * d), false);
+                    self.mul(be, ln, &l.qkv_w, qkv, (r_new, d, 3 * d))?;
                     let kv_base = mul_checked(li, kv_layer_stride);
                     let (k_new, v_new) = kv_buf[kv_base..kv_base + kv_layer_stride].split_at_mut(rd_new);
                     for (ri, row) in qkv.chunks_exact(3 * d).enumerate() {
@@ -618,7 +634,7 @@ impl TinyLm {
                         trace::record(|st| st.attn_us += dt);
                     }
                     bias_rows_into(&l.proj_b, r_new, proj);
-                    self.mul(be, att, &l.proj_w, proj, (r_new, d, d), false);
+                    self.mul(be, att, &l.proj_w, proj, (r_new, d, d))?;
                     x.iter_mut().zip(proj.iter()).for_each(|(a, b)| *a += b);
                 }
                 bias_rows_into(&l.fc1_b, r_new, fc1);
@@ -628,7 +644,7 @@ impl TinyLm {
                     let dt = trace::elapsed_us(t_ln2);
                     trace::record(|st| st.layernorm_us += dt);
                 }
-                self.mul(be, ln, &l.fc1_w, fc1, (r_new, d, 4 * d), false);
+                self.mul(be, ln, &l.fc1_w, fc1, (r_new, d, 4 * d))?;
                 let t_gelu = trace::start();
                 gelu_into(be, fc1, seg0, tanh_buf);
                 if t_gelu.is_some() {
@@ -636,7 +652,7 @@ impl TinyLm {
                     trace::record(|st| st.gelu_us += dt);
                 }
                 bias_rows_into(&l.fc2_b, r_new, proj);
-                self.mul(be, fc1, &l.fc2_w, proj, (r_new, 4 * d, d), false);
+                self.mul(be, fc1, &l.fc2_w, proj, (r_new, 4 * d, d))?;
                 x.iter_mut().zip(proj.iter()).for_each(|(a, b)| *a += b);
             }
         }
@@ -665,7 +681,7 @@ impl TinyLm {
                 kept_x[ti * d..(ti + 1) * d].copy_from_slice(&x_new[r * d..(r + 1) * d]);
             }
         }
-        layer_norm(&last_pre_x, &self.lnf_w, &self.lnf_b)
+        Ok(layer_norm(&last_pre_x, &self.lnf_w, &self.lnf_b))
     }
 }
 

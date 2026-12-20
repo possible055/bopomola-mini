@@ -556,6 +556,7 @@ dependencies = [
  "bopomola-config",
  "bopomola-engine",
  "bopomola-protocol",
+ "bopomola-tip",
  "bopomola-winres",
  "bopomola-winutil",
  "windows",

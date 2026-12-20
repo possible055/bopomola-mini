@@ -1,3 +1,4 @@
+use crate::tinylm::cancel;
 use crate::tinylm::compute::kernel::exp_into;
 use crate::tinylm::inference::{ensure_len, mul_checked, Scratch, ScratchLoan};
 use crate::tinylm::load::TinyLm;
@@ -45,7 +46,7 @@ impl TinyLm {
                 continue;
             }
             let scratch = loan.get_or_insert_with(|| self.borrow_scratch()).as_mut();
-            out.extend(self.ll_batch(be, &seqs, scratch));
+            out.extend(self.ll_batch(be, &seqs, scratch)?);
         }
         Ok(out)
     }
@@ -56,11 +57,11 @@ impl TinyLm {
         be: Backend,
         seqs: &[(Vec<u32>, usize)],
         scratch: &mut Scratch,
-    ) -> Vec<f64> {
+    ) -> Result<Vec<f64>, TinyLmError> {
         // SEC-11: no scored position (every c empty): every LL is 0, as the products over zero rows would give, without running the model
         // (no matrix restored or pinned, no m = 0 product).
         if seqs.iter().all(|(q, st)| q.len() <= *st) {
-            return vec![0.0; seqs.len()];
+            return Ok(vec![0.0; seqs.len()]);
         }
         let (d, t) = (self.d, seqs.iter().map(|(q, _)| q.len()).max().unwrap());
         let mut ids = vec![PAD; mul_checked(seqs.len(), t)];
@@ -69,7 +70,7 @@ impl TinyLm {
         }
         let lens: Vec<usize> = seqs.iter().map(|(q, _)| q.len()).collect();
         let t_p1 = trace::start();
-        self.hidden(be, &ids, &lens, t, scratch);
+        self.hidden(be, &ids, &lens, t, scratch)?;
         if t_p1.is_some() {
             let dt = trace::elapsed_us(t_p1);
             trace::record(|st| {
@@ -99,14 +100,16 @@ impl TinyLm {
         assert_eq!(off, rows_need, "tinylm rows cursor mismatch");
         assert_eq!(targets.len(), total_rows, "tinylm targets count mismatch");
         let v = self.v;
+        cancel::check()?;
         let logits_need = mul_checked(total_rows, v);
         let logits = ensure_len(&mut scratch.big, logits_need);
         logits.fill(0.0);
         let t_p3 = trace::start();
-        self.mul_logits(be, rows, logits, (total_rows, d, v));
+        self.mul_logits(be, rows, logits, (total_rows, d, v))?;
         let t_sm = trace::start();
         let (mut ll, mut e) = (vec![0f64; seqs.len()], vec![0f32; v]);
         for (z, &(b, target)) in logits.chunks_exact_mut(v).zip(&targets) {
+            cancel::check()?;
             let m = z.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
             let zt = z[target] - m;
             z.iter_mut().for_each(|x| *x -= m);
@@ -123,6 +126,6 @@ impl TinyLm {
                 st.pass3_logits_us += dt_p3;
             });
         }
-        ll
+        Ok(ll)
     }
 }

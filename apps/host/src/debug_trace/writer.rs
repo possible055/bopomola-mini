@@ -20,7 +20,6 @@ pub enum TraceCmd {
 pub struct WriterHandle {
     pub tx: SyncSender<TraceCmd>,
     pub join: JoinHandle<()>,
-    pub path: PathBuf,
 }
 
 pub fn spawn_writer(dir: PathBuf) -> Option<WriterHandle> {
@@ -33,12 +32,11 @@ pub fn spawn_writer(dir: PathBuf) -> Option<WriterHandle> {
     prune_old_files(&dir, MAX_KEEP_FILES);
 
     let (tx, rx) = mpsc::sync_channel::<TraceCmd>(CHANNEL_CAP);
-    let path_ret = first_path.clone();
     let join = std::thread::Builder::new()
         .name("bopomola-mini-trace".to_owned())
         .spawn(move || writer_loop(dir, base_name, first_file, rx))
         .ok()?;
-    Some(WriterHandle { tx, join, path: path_ret })
+    Some(WriterHandle { tx, join })
 }
 
 fn open_append(path: &Path) -> Option<BufWriter<File>> {

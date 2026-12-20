@@ -300,7 +300,7 @@ impl TinyLm {
     /// and one combined `mul_logits` pass that computes shared first-token logits (`p = st - 1`)
     /// once per group. `between_passes` is a no-op in production and lets tests force purgeable
     /// slabs empty between prefix and suffix.
-    fn rerank_ll_with_hook(
+    pub(in crate::tinylm) fn rerank_ll_with_hook(
         &self,
         be: Backend,
         cands: &[&str],

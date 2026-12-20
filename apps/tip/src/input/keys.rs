@@ -1,5 +1,3 @@
-//! Virtual key to `ShanjieKey` and the `OnTestKeyDown` predicate (docs/spec/windows-tip.md §3.6).
-//! Pure functions: no TSF, so the unit tests need no host (and the module is built on every platform). `Key` holds a typed character, so no `Debug` (R2).
 pub const KIND_CHAR: u32 = 1;
 pub const KIND_KEYPAD: u32 = 16;
 
@@ -163,9 +161,7 @@ const HALF_PUNCT_SHIFT: [(char, u8); 21] = [
 /// ALWAYS refused here (even with a composition or candidate window open), because `core/src/engine.rs` Rule 1 never handles `MOD_CAPSLOCK` or Ctrl+keypad in
 /// any state and leaves the composition untouched; refusing them in `OnTestKeyDown` keeps IMM32/CUAS hosts from swallowing `CapsLock+...` or `Ctrl+Numpad...`
 /// (such as browser zoom `Ctrl+` / `Ctrl-` / `Ctrl+0`) as `VK_PROCESSKEY`. Otherwise, with a composition or a candidate window open every mapped key may be
-/// eaten, whatever the config; that covers what the core takes with a window open (rules 3v-8, and rules 3m-8m of scheme 1: the digits 1-9, Up, Down, Left,
-/// Right, Space, Enter, Esc, Backspace, Page Up, Page Down, and in scheme 1 every other key too), checked against the real core by the host crate's
-/// `window_keys_match_the_core`.
+/// eaten. The host tests the idle predicate against the engine in idle_keys_match_the_core.
 /// Without one, exactly the keys the core handles with an empty composition under `cfg` (`key_scheme`, `layout`, `punct_layout`,
 /// `half_punct_mask`, `english`, `abbreviation`, from this connection's `Welcome` / `T_CONFIG`; this module never reads the registry):
 /// - plain (`modifiers == 0`) character keys:

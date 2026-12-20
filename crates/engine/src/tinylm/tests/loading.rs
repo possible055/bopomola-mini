@@ -1,8 +1,6 @@
 use std::path::Path;
 
-use super::fixtures::{
-    bits, header_v1, host_logits_backends, random_file, random_file_dims, shipped_sjtl, zero_file, Store,
-};
+use super::fixtures::{bits, header_v1, random_file, random_file_dims, shipped_sjtl, zero_file, Store};
 use crate::lm::{Lm, Profile};
 use crate::tinylm::load::sjtl_len;
 use crate::tinylm::rerank::colloquial;
@@ -145,28 +143,18 @@ fn speed_first_scores_match_memory_first_bit_for_bit() {
         "\u{91d1}\u{5929}\u{5929}\u{6c23}",
     ];
     let key = "\u{6211}\u{89ba}\u{5f97}";
-    for lb in host_logits_backends() {
-        let streamed = TinyLm::load_file_with_backend(&path, false, lb).unwrap();
-        let mapped = TinyLm::load_mapped_with_backend(&path, false, lb).unwrap();
-        assert!(mapped.is_mapped() && !mapped.is_file_backed(), "{lb:?}: speed first keeps the file mapped");
-        assert!(streamed.is_file_backed() && !streamed.is_mapped(), "{lb:?}: memory first streams it");
-        for round in 0..2 {
-            for be in [Backend::DEFAULT, Backend::Plain] {
-                let want = bits(&streamed.rerank_ll_with(be, &cands, key).unwrap());
-                assert_eq!(
-                    bits(&mapped.rerank_ll_with(be, &cands, key).unwrap()),
-                    want,
-                    "{lb:?} {be:?} round {round}: rerank"
-                );
-            }
-            let want = streamed.ll_pred(&cands, key).map(|r| bits(&r.unwrap()));
-            assert_eq!(
-                mapped.ll_pred(&cands, key).map(|r| bits(&r.unwrap())),
-                want,
-                "{lb:?} round {round}: prediction row"
-            );
-            mapped.trim_memory();
-            streamed.trim_memory();
+    let streamed = TinyLm::load_staged(&path, false).unwrap();
+    let mapped = TinyLm::load_mapped(&path, false).unwrap();
+    assert!(mapped.is_mapped() && !mapped.is_file_backed(), "speed first keeps the file mapped");
+    assert!(streamed.is_file_backed() && !streamed.is_mapped(), "memory first streams it");
+    for round in 0..2 {
+        for be in [Backend::DEFAULT, Backend::Plain] {
+            let want = bits(&streamed.rerank_ll_with(be, &cands, key).unwrap());
+            assert_eq!(bits(&mapped.rerank_ll_with(be, &cands, key).unwrap()), want, "{be:?} round {round}: rerank");
         }
+        let want = streamed.ll_pred(&cands, key).map(|r| bits(&r.unwrap()));
+        assert_eq!(mapped.ll_pred(&cands, key).map(|r| bits(&r.unwrap())), want, "round {round}: prediction row");
+        mapped.trim_memory();
+        streamed.trim_memory();
     }
 }

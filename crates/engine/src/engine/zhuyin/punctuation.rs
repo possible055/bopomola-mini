@@ -1,4 +1,6 @@
+use super::digits::{DRun, Late};
 use crate::engine::candidates::Cands;
+use crate::engine::composition::Shadow;
 use crate::engine::{
     Engine, EngineError, Key, KeyKind, Layout, Output, MOD_CAPSLOCK, MOD_COMMAND, MOD_CONTROL, MOD_OPTION, MOD_SHIFT,
 };
@@ -375,6 +377,30 @@ impl PunctPopup {
     }
 }
 
+pub(in crate::engine) struct PunctUndo {
+    pub(in crate::engine) start: usize,
+    pub(in crate::engine) end: usize,
+    pend: [Option<char>; 3],
+    shadow_key: [Option<Shadow>; 3],
+    typed: String,
+    pend_dup: u32,
+    pend_rev: bool,
+    pend_plain: bool,
+    drun: Option<DRun>,
+    late: Option<Late>,
+}
+
+impl PunctUndo {
+    pub(in crate::engine) fn shift_left(mut self, k: usize) -> Option<Self> {
+        if self.start < k {
+            return None;
+        }
+        self.start -= k;
+        self.end -= k;
+        Some(self)
+    }
+}
+
 impl Engine {
     /// Clears `self.punct_popup` and commits `[composition] + mark` atomically for Flypy/Pinyin, learning any active Chinese composition (`docs/spec/keys-and-composition.md` §2.3, `docs/spec/pinyin.md` §3.3).
     pub(in crate::engine) fn commit_punct_popup_choice(&mut self, mark: &str) -> Output {
@@ -624,19 +650,79 @@ impl Engine {
         (self.punct_layout == 1).then(|| find(one)).flatten().or_else(|| find(base))
     }
 
-    /// Rule 2's insertion, also the key scheme 1 rows that put a character into the composition: anything unfinished goes, an open window closes, and `p` becomes a
-    /// one-character fixed unit at the cursor (docs/spec/keys-and-composition.md §8.2; a half-width one is what `set_ascii` makes).
-    pub(in crate::engine) fn insert_punct(&mut self, p: char) -> Result<Output, EngineError> {
-        self.clear_pend();
-        self.cands = None;
-        self.insert_token(format!("{PUNCT_PREFIX}{p}"), Some(p.to_string()), None)
+    pub(in crate::engine) fn should_preserve_pending(&self) -> bool {
+        if !self.shadow_on() || !self.pend_prev.is_empty() || self.pend_tone.is_some() || self.typed.is_empty() {
+            return false;
+        }
+        self.raw_preedit_shown() || self.typed.bytes().all(|b| !b.is_ascii_alphabetic())
     }
 
-    /// Rule 2 insertion for a mark from `set_half_punct`: marks the `Fixed` unit with `from_half_punct = true` so `Down` offers full-width alternatives.
-    pub(in crate::engine) fn insert_half_punct(&mut self, p: char) -> Result<Output, EngineError> {
+    pub(in crate::engine) fn preserve_pending(&mut self) -> Result<String, EngineError> {
+        let text = self.typed.clone();
         self.clear_pend();
+        if text.is_empty() {
+            return Ok(String::new());
+        }
+        Ok(self.insert_token(format!("{PUNCT_PREFIX}{text}"), Some(text), None)?.commit)
+    }
+
+    pub(in crate::engine) fn begin_punct_undo(&mut self) {
+        self.punct_insertion = Some(PunctUndo {
+            start: self.cursor,
+            end: self.cursor,
+            pend: self.pend,
+            shadow_key: self.shadow_key,
+            typed: self.typed.clone(),
+            pend_dup: self.pend_dup,
+            pend_rev: self.pend_rev,
+            pend_plain: self.pend_plain,
+            drun: self.drun.clone(),
+            late: self.late_in.take(),
+        });
+    }
+
+    pub(in crate::engine) fn undo_punct_preserve(&mut self, u: PunctUndo) -> Result<(), EngineError> {
+        self.cursor = u.start;
+        self.remove_syllables(u.start, u.end)?;
+        self.pend = u.pend;
+        self.shadow_key = u.shadow_key;
+        self.typed = u.typed;
+        self.pend_dup = u.pend_dup;
+        self.pend_rev = u.pend_rev;
+        self.pend_plain = u.pend_plain;
+        self.d_reuse.new_run();
+        self.d_shown = u.drun.as_ref().map_or(0, |r| r.emitted.len() + r.m);
+        self.drun = u.drun;
+        self.late = u.late;
+        self.pred_dirty = true;
+        Ok(())
+    }
+
+    pub(in crate::engine) fn insert_punct(&mut self, p: char) -> Result<Output, EngineError> {
+        self.insert_punct_inner(p, false)
+    }
+
+    pub(in crate::engine) fn insert_half_punct(&mut self, p: char) -> Result<Output, EngineError> {
+        self.insert_punct_inner(p, true)
+    }
+
+    fn insert_punct_inner(&mut self, p: char, from_half_punct: bool) -> Result<Output, EngineError> {
+        let sent = if self.should_preserve_pending() {
+            self.begin_punct_undo();
+            self.preserve_pending()?
+        } else {
+            self.clear_pend();
+            String::new()
+        };
         self.cands = None;
-        self.insert_token_inner(format!("{PUNCT_PREFIX}{p}"), Some(p.to_string()), None, true)
+        let mut o =
+            self.insert_token_inner(format!("{PUNCT_PREFIX}{p}"), Some(p.to_string()), None, from_half_punct)?;
+        if let Some(mut u) = self.punct_insertion.take() {
+            u.end = self.cursor;
+            self.last_punct_undo = Some(u);
+        }
+        o.commit.insert_str(0, &sent);
+        Ok(o)
     }
 
     /// Collects deduplicated punctuation candidates for `typed` across `half_punct_full`, `CHEWING_DOWN_ROWS`, custom/`DEFAULT_PUNCT`, and scheme-1 `MS_DEFAULT_PUNCT` (`docs/spec/keys-and-composition.md` §8.3).

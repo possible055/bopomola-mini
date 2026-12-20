@@ -39,6 +39,7 @@ impl Engine {
             self.last_digits = None; // docs/spec/english-mixed.md §7.7: the next state-changing key clears the other reading of the syllable that closed
             self.last_short = None;
             self.last_auto = None;
+            self.last_punct_undo = None;
             self.pred_dirty = false;
             let mut r = self.choose_pred(index).and_then(|mut o| self.cap_after(&mut o).map(|()| o));
             self.mixed_sweep();

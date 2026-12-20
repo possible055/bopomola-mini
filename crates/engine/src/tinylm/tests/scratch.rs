@@ -2,9 +2,7 @@ use std::path::Path;
 
 use super::fixtures::{as_pairs, bits, random_file, random_file_dims, test_items, Store};
 use crate::tinylm::inference::prefix::prefix_kv_counter;
-use crate::tinylm::inference::{
-    forget_pred_in, forget_pred_in_with_hook, ScratchBuf, ScratchLoan, ScratchStorage, WeightScratchLoan,
-};
+use crate::tinylm::inference::{forget_pred_in, forget_pred_in_with_hook, ScratchBuf, ScratchLoan, WeightScratchLoan};
 use crate::tinylm::{Backend, TinyLm};
 
 /// Mode A streaming (`SEC-3B-05`): 6 threads scoring through one Q8 model concurrently while
@@ -268,7 +266,7 @@ fn scratch_poison_recovers_from_nan_filled_buffers_bit_for_bit() {
 #[test]
 fn scratch_buf_heap_backing_is_lazy_and_stays_within_reserved_capacity() {
     let mut buf = ScratchBuf::with_capacity(Some(4096));
-    let ScratchStorage::Heap(v) = &buf.storage;
+    let v = &buf.storage;
     assert_eq!(v.len(), 0, "with_capacity must not eagerly zero-initialize elements");
     assert!(v.capacity() >= 4096, "capacity should be reserved upfront");
     let orig_ptr = v.as_ptr();
@@ -278,7 +276,7 @@ fn scratch_buf_heap_backing_is_lazy_and_stays_within_reserved_capacity() {
     assert!(s1.iter().all(|&x| x == 0.0));
     s1[0] = 3.5;
     s1[63] = -2.25;
-    let ScratchStorage::Heap(v) = &buf.storage;
+    let v = &buf.storage;
     assert_eq!(v.len(), 64, "ensure_len must initialize only up to high-water mark");
     assert_eq!(v.as_ptr(), orig_ptr, "growing within reserved capacity must not reallocate");
 

@@ -50,12 +50,7 @@ impl Engine {
             return self.handled();
         }
         let ctrl_bs = !ms && is_char && k.ch == '\\' && m == MOD_CONTROL;
-        // Key scheme 1, rule 1m (docs/spec/keys-and-composition.md §4.1.1, step 3): the 6 measured Microsoft Bopomofo
-        // `Ctrl+<symbol>` keys and 5 measured `Ctrl+Shift+<symbol>` keys put a full-width mark into the composition,
-        // an exception to rule 1 (any unfinished syllable goes, including `drun_is_s1()`, and an open window closes);
-        // `Ctrl+\` and all other `Ctrl+<key>` / `Ctrl+Shift+<key>` pass through.
-        // Not with an English run or digit-showing `drun` open, nor in the ASCII state: those pass on as rule 1 says.
-        // Key scheme 0 with `ctrl_punct` (docs/spec/keys-and-composition.md §4.1.1) takes the same keys here; `Ctrl+\` stays its rule 2.
+        // Ctrl shortcuts pass through when a run shows digits rather than just unfinished Zhuyin.
         if (ms || self.ctrl_punct)
             && is_char
             && self.run.is_empty()
@@ -63,9 +58,15 @@ impl Engine {
             && !self.ascii
         {
             if let Some(p) = ms_ctrl_punct_of(k.ch, m) {
-                self.drun = None;
+                let mut sent = String::new();
+                if self.drun.is_some() {
+                    self.begin_punct_undo();
+                    sent = self.digit_end(false)?.0;
+                }
                 self.clear_pred();
-                return self.insert_punct(p);
+                let mut o = self.insert_punct(p)?;
+                o.commit.insert_str(0, &sent);
+                return Ok(o);
             }
         }
         // 1o (docs/spec/keys-and-composition.md §4.1, step 3, before rule 1): Option, or Option+Shift, with a key of the main block, outside the ASCII state. Apple's
@@ -246,7 +247,8 @@ impl Engine {
         }
         // NUMPAD-1: unmodified keypad key while a digit run or English run is open settles/extends the run cleanly.
         if is_keypad && self.drun.is_some() {
-            let (sent, _) = self.digit_end(true)?;
+            self.begin_punct_undo();
+            let (sent, _) = self.digit_end(false)?;
             let p = k.ch;
             if !self.syls.is_empty() || !sent.is_empty() {
                 let mut o = self.insert_punct(p)?;
@@ -308,28 +310,26 @@ impl Engine {
             return self.handled();
         }
         if ms {
-            // Key scheme 1, rule 2b (docs/spec/keys-and-composition.md §4.1.1): plain backtick (`` ` ``) outside ASCII
-            // mode opens the backtick leader (dropping any unfinished syllable in S1; eaten no-op in S3).
             if !self.ascii && is_char && m == 0 && k.ch == '`' {
                 if self.cands.is_some() {
                     self.mark_noop();
                     return self.handled();
                 }
-                self.clear_pend();
+                let sent = if self.should_preserve_pending() {
+                    self.preserve_pending()?
+                } else {
+                    self.clear_pend();
+                    String::new()
+                };
                 self.backtick_leader = true;
-                return self.handled();
+                return Ok(self.view(true, sent));
             }
-            // Key scheme 1, rule 2m (docs/spec/keys-and-composition.md §4.1.1, step 7): all 21 Shift+<symbol> keys and
-            // 5 plain non-Zhuyin/non-tone symbol keys (`[ ] \ ' =`) produce half-width ASCII (half_punct_of and Mac rule 2 do not run).
-            // With a window open they are eaten (K24a). Nothing composed: passed on (K8). Only an unfinished syllable: it
-            // goes and the character is committed, never passed on (K9; IMM32 drops a claimed-then-passed key,
-            // docs/spec/windows-tip.md §5.4). Otherwise the character becomes a half-width unit at the cursor (K10, K9a).
             if let Some(c) = self.ms_punct_of(k.ch, m, is_char) {
                 if self.cands.is_some() {
                     self.mark_noop();
                     return self.handled();
                 }
-                if !self.syls.is_empty() {
+                if !self.syls.is_empty() || self.should_preserve_pending() {
                     return self.insert_punct(c);
                 }
                 if self.pend.iter().any(Option::is_some) {
@@ -356,7 +356,6 @@ impl Engine {
                 None
             };
             if let Some(p) = punct {
-                // docs/spec/keys-and-composition.md §8.2: into the composition at the cursor, not committed. Anything unfinished is dropped.
                 return self.insert_punct(p);
             }
         }
@@ -364,7 +363,7 @@ impl Engine {
         // Key scheme 1, K3, K3a and K7 (before step 8, with no window open; with one, K24 eats the key in `candidate_key_ms`): Shift+letter. Only an unfinished
         // syllable: it goes and the upper-case letter is committed (K3). Otherwise the letter becomes a half-width unit at the cursor (K3a after the unfinished
         // syllable went, K7). Nothing composed: the rules below (rule 22, or an English run).
-        if ms && is_char && m == MOD_SHIFT && k.ch.is_ascii_alphabetic() && self.cands.is_none() {
+        if ms && !self.shadow_on() && is_char && m == MOD_SHIFT && k.ch.is_ascii_alphabetic() && self.cands.is_none() {
             let upper = k.ch.to_ascii_uppercase();
             if !self.syls.is_empty() {
                 return self.insert_punct(upper);
@@ -393,7 +392,7 @@ impl Engine {
         // NUMPAD-1: remaining unmodified keypad keys (no open window, or window just closed under scheme 0).
         if is_keypad {
             let p = k.ch;
-            if !self.syls.is_empty() {
+            if !self.syls.is_empty() || self.should_preserve_pending() {
                 return self.insert_punct(p);
             }
             if self.pend.iter().any(Option::is_some) || !self.pend_prev.is_empty() {
@@ -578,6 +577,16 @@ impl Engine {
             KeyKind::Right => self.cursor = (self.cursor + 1).min(n),
             KeyKind::Home => self.cursor = 0,
             KeyKind::End => self.cursor = n,
+            KeyKind::Backspace
+                if self
+                    .pu_now
+                    .as_ref()
+                    .is_some_and(|u| self.cursor == u.end && u.start < u.end && u.end <= self.syls.len()) =>
+            {
+                if let Some(u) = self.pu_now.take() {
+                    self.undo_punct_preserve(u)?;
+                }
+            }
             // docs/spec/english-mixed.md §5.3 (English mixing on): the unit before the cursor is an English token. It goes and its
             // text without the last letter becomes an English run there (a one-letter token just goes).
             KeyKind::Backspace

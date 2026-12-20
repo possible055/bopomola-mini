@@ -67,7 +67,13 @@ impl ITfDisplayAttributeInfo_Impl for DisplayInfo_Impl {
         guard::com(|| Ok(if self.active { DISPLAY_ATTR_ACTIVE } else { DISPLAY_ATTR_COMPOSING }))
     }
     fn GetDescription(&self) -> Result<BSTR> {
-        guard::com(|| guard::alloc_bstr_str(if self.active { "shanjie active span" } else { "shanjie composition" }))
+        guard::com(|| {
+            guard::alloc_bstr_str(if self.active {
+                bopomola_protocol::ids::ACTIVE_DESCRIPTION
+            } else {
+                bopomola_protocol::ids::COMPOSITION_DESCRIPTION
+            })
+        })
     }
     fn GetAttributeInfo(&self, pda: *mut TF_DISPLAYATTRIBUTE) -> Result<()> {
         guard::com(|| {

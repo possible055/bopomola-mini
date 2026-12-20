@@ -45,6 +45,10 @@ impl InputService {
         } else {
             None
         };
+        if simplified_changed {
+            next.simplified_output = new_simplified.is_some();
+            next_client.simplified_output = next.simplified_output;
+        }
         let new_hashed = profile::build_hashed_profiles(&next.app_profiles);
 
         let mut rebuild_failed = false;
@@ -65,7 +69,8 @@ impl InputService {
                         displaced_simp = std::mem::replace(&mut slot.simplified, new_simplified.take());
                     }
                     slot.simplified_on = next.simplified_output;
-                    apply_forced_profile(&mut slot, next.profile_mode, true);
+                    self.apply_forced_profile(&mut slot, next.profile_mode);
+                    self.sync_rerank(&mut slot);
                     Ok(slot.meta())
                 } else {
                     let prof = match next.profile_mode {
@@ -95,8 +100,8 @@ impl InputService {
                             None
                         };
                         slot.simplified_on = next.simplified_output;
-                        apply_forced_profile(&mut slot, next.profile_mode, false);
-                        match built {
+                        self.apply_forced_profile(&mut slot, next.profile_mode);
+                        let result = match built {
                             Ok(new_eng) => {
                                 let levels_mask = (new_eng.rerank_levels() & 0x07) as u8;
                                 let pending = PendingEngine {
@@ -123,10 +128,12 @@ impl InputService {
                                 if need_live {
                                     self.apply_live_changes_locked(&mut slot, &old_live, &new_live, true);
                                 }
-                                apply_forced_profile(&mut slot, next.profile_mode, true);
+                                self.apply_forced_profile(&mut slot, next.profile_mode);
                                 (None, None, simp, slot.meta())
                             }
-                        }
+                        };
+                        self.sync_rerank(&mut slot);
+                        result
                     };
                     drop((displaced_eng, displaced_pend, displaced_simp2));
                     meta
@@ -180,6 +187,19 @@ impl InputService {
         }
     }
 
+    fn apply_forced_profile(&self, slot: &mut EngineSlot, profile_mode: u8) {
+        let profile = match profile_mode {
+            1 => Profile::Chat,
+            2 => Profile::Formal,
+            _ => return,
+        };
+        if slot.engine.profile() != profile && slot.engine.set_profile(profile).is_err() {
+            self.reset_slot_and_owner(slot);
+            crate::startup::report_failure(6, "SettingsReload", "ProfileFailed");
+        }
+        slot.active_profile = slot.engine.profile();
+    }
+
     fn apply_live_changes_locked(
         &self,
         slot: &mut EngineSlot,
@@ -203,9 +223,6 @@ impl InputService {
                     let _ = p.engine.set_ascii(false);
                 }
             }
-        }
-        if new_live.rerank.is_none() {
-            self.rerank_worker.discard();
         }
         if !new_live.candidates.prediction {
             self.pred_worker.discard();
@@ -244,31 +261,14 @@ fn install_engine(slot: &mut EngineSlot, mut new: PendingEngine) -> Engine {
     if let Some(dir) = &slot.learning_dir {
         slot.learning_unavailable = new.engine.learning_open(dir).is_err();
     }
-    if new.engine.profile() != slot.active_profile {
-        let _ = new.engine.set_profile(slot.active_profile);
+    if new.engine.profile() != slot.active_profile && new.engine.set_profile(slot.active_profile).is_err() {
+        slot.active_profile = new.engine.profile();
+        crate::startup::report_failure(6, "EngineRebuild", "ProfileFailed");
     }
     slot.build = new.build;
     slot.rerank_levels_mask = new.rerank_levels_mask;
     slot.engine_rev += 1;
     std::mem::replace(&mut slot.engine, new.engine)
-}
-
-fn apply_forced_profile(slot: &mut EngineSlot, profile_mode: u8, update_pending: bool) {
-    match profile_mode {
-        1 => slot.active_profile = Profile::Chat,
-        2 => slot.active_profile = Profile::Formal,
-        _ => return,
-    }
-    if slot.engine.profile() != slot.active_profile {
-        let _ = slot.engine.set_profile(slot.active_profile);
-    }
-    if update_pending {
-        if let Some(p) = slot.pending.as_mut() {
-            if p.engine.profile() != slot.active_profile {
-                let _ = p.engine.set_profile(slot.active_profile);
-            }
-        }
-    }
 }
 
 fn copy_build_settings(dst: &mut Settings, src: &Settings) {
@@ -299,5 +299,15 @@ pub(super) fn resolve_shuangpin(
 }
 
 pub(super) fn load_simplified(data_dir: &std::path::Path) -> Option<Arc<SimplifiedConverter>> {
-    SimplifiedConverter::load_from_install_dir(data_dir).ok().map(Arc::new)
+    match SimplifiedConverter::load_from_install_dir(data_dir) {
+        Ok(table) => Some(Arc::new(table)),
+        Err(e) => {
+            let kind = match e {
+                crate::simplified::LoadError::Io => "Io",
+                crate::simplified::LoadError::InvalidTable => "InvalidTable",
+            };
+            crate::startup::report_failure(6, "SimplifiedOutput", kind);
+            None
+        }
+    }
 }

@@ -1,18 +1,27 @@
+use crate::tinylm::cancel;
 use crate::tinylm::compute::kernel::{
-    bias_rows_into, gelu_into, gemm, gemm_kernel, gemm_q8, layer_norm_into, restore_rows, selected_kernel,
+    bias_rows_into, check_gemm_q8, gelu_into, gemm, gemm_kernel, gemm_q8, layer_norm_into, restore_rows,
+    selected_kernel,
 };
 use crate::tinylm::compute::rowpool;
 use crate::tinylm::inference::{ensure_len, mul_checked, Scratch};
 use crate::tinylm::load::TinyLm;
 use crate::tinylm::trace;
 use crate::tinylm::weights::{Matrix, Weights};
-use crate::tinylm::Backend;
+use crate::tinylm::{Backend, TinyLmError};
 
 impl TinyLm {
     /// Writes the final-LayerNorm hidden states (B * T rows of d) of the padded batch `ids` (B * T)
     /// with real lengths `lens` into `scratch.ln[..ids.len() * d]`.
     /// Attention only runs for real positions and only looks backwards (the causal mask); padded rows are never read.
-    pub(in crate::tinylm) fn hidden(&self, be: Backend, ids: &[u32], lens: &[usize], t: usize, scratch: &mut Scratch) {
+    pub(in crate::tinylm) fn hidden(
+        &self,
+        be: Backend,
+        ids: &[u32],
+        lens: &[usize],
+        t: usize,
+        scratch: &mut Scratch,
+    ) -> Result<(), TinyLmError> {
         let (d, h) = (self.d, self.n_head);
         let (dh, rows) = (d / h, ids.len());
         let rd = mul_checked(rows, d);
@@ -38,6 +47,7 @@ impl TinyLm {
         let (seg0, rest) = big.split_at_mut(mul_checked(4, rd));
         let (fc1, tanh_buf) = rest.split_at_mut(mul_checked(4, rd));
         for l in &self.layers {
+            cancel::check()?;
             {
                 let (qkv, att) = seg0.split_at_mut(mul_checked(3, rd));
                 bias_rows_into(&l.qkv_b, rows, qkv);
@@ -47,7 +57,8 @@ impl TinyLm {
                     let dt = trace::elapsed_us(t_ln);
                     trace::record(|st| st.layernorm_us += dt);
                 }
-                self.mul(be, ln, &l.qkv_w, qkv, (rows, d, 3 * d), false);
+                self.mul(be, ln, &l.qkv_w, qkv, (rows, d, 3 * d))?;
+                cancel::check()?;
                 let t_att = trace::start();
                 att.fill(0.0);
                 for (b, &len) in lens.iter().enumerate() {
@@ -74,10 +85,12 @@ impl TinyLm {
                     let dt = trace::elapsed_us(t_att);
                     trace::record(|st| st.attn_us += dt);
                 }
+                cancel::check()?;
                 bias_rows_into(&l.proj_b, rows, proj);
-                self.mul(be, att, &l.proj_w, proj, (rows, d, d), false);
+                self.mul(be, att, &l.proj_w, proj, (rows, d, d))?;
                 x.iter_mut().zip(proj.iter()).for_each(|(a, b)| *a += b);
             }
+            cancel::check()?;
             bias_rows_into(&l.fc1_b, rows, fc1);
             let t_ln2 = trace::start();
             layer_norm_into(x, &l.ln2_w, &l.ln2_b, ln);
@@ -85,15 +98,17 @@ impl TinyLm {
                 let dt = trace::elapsed_us(t_ln2);
                 trace::record(|st| st.layernorm_us += dt);
             }
-            self.mul(be, ln, &l.fc1_w, fc1, (rows, d, 4 * d), false);
+            self.mul(be, ln, &l.fc1_w, fc1, (rows, d, 4 * d))?;
+            cancel::check()?;
             let t_gelu = trace::start();
-            gelu_into(be, fc1, seg0, tanh_buf);
+            Self::gelu(be, fc1, seg0, tanh_buf)?;
             if t_gelu.is_some() {
                 let dt = trace::elapsed_us(t_gelu);
                 trace::record(|st| st.gelu_us += dt);
             }
+            cancel::check()?;
             bias_rows_into(&l.fc2_b, rows, proj);
-            self.mul(be, fc1, &l.fc2_w, proj, (rows, 4 * d, d), false);
+            self.mul(be, fc1, &l.fc2_w, proj, (rows, 4 * d, d))?;
             x.iter_mut().zip(proj.iter()).for_each(|(a, b)| *a += b);
         }
         let t_lnf = trace::start();
@@ -102,6 +117,7 @@ impl TinyLm {
             let dt = trace::elapsed_us(t_lnf);
             trace::record(|st| st.layernorm_us += dt);
         }
+        Ok(())
     }
 
     /// Row `id` of the embedding (d values) into `out`. An int8 embedding reads just that one row
@@ -128,81 +144,59 @@ impl TinyLm {
         }
     }
 
-    /// c (m x n) += a (m x k) . w, as `gemm` with the matrix `w` (k x n, or n x k transposed when `trans_b`).
-    /// Mode A unified streaming (`SEC-3B-01`, `SEC-3B-05`): reads Q8 bytes via positioned I/O into
-    /// `WeightScratchSlot::q_buf` (reclaimed by `trim_memory()`), restores column blocks into `w_f32` on Apple
-    /// Accelerate (`mul_cols`; a split f32 matrix goes through it too and an unsplit one makes the same single `gemm` call, so
-    /// the two forms give the same bits), or runs
-    /// unchanged `gemm_q8`/`rowpool::gemm_q8` on `Backend::Plain`.
     pub(in crate::tinylm) fn mul(
         &self,
         be: Backend,
         a: &[f32],
         w: &Matrix,
         c: &mut [f32],
-        dims: (usize, usize, usize),
-        trans_b: bool,
-    ) {
-        match &w.w {
-            Weights::F32(b) => gemm(be, a, b, c, dims, trans_b),
-            Weights::Q8 { at, scales } => {
-                let n_elems = mul_checked(w.rows, w.cols);
-                if let Some(map) = self.raw.mapped() {
-                    let q = map
-                        .get(*at..at.checked_add(n_elems).unwrap_or(usize::MAX))
-                        .unwrap_or_else(|| panic!("{}", crate::block_cache::IO_PANIC_MSG));
-                    return self.mul_mapped(be, a, q, scales, c, dims, trans_b);
-                }
-                let mut loan = self.borrow_weight_scratch();
-                let ws = loan.as_mut();
-                let q = ws.q_buf.ensure_len(n_elems);
-                let t_io = trace::start();
-                self.raw.read_exact_at(*at, q);
-                if t_io.is_some() {
-                    let dt = trace::elapsed_us(t_io);
-                    trace::record(|st| {
-                        st.linear_q8_read_us += dt;
-                        st.linear_q8_read_bytes += n_elems as u64;
-                    });
-                }
-                let t_gemm = trace::start();
-                let ran = match rowpool::current() {
-                    Some(pool) if !trans_b && be == Backend::Plain => {
-                        pool.gemm_q8(selected_kernel(), a, q, scales, c, dims)
-                    }
-                    _ => gemm_q8(selected_kernel(), a, q, scales, c, dims, trans_b),
-                };
-                if t_gemm.is_some() {
-                    let dt = trace::elapsed_us(t_gemm);
-                    trace::record(|st| {
-                        st.linear_gemm_us += dt;
-                        st.linear_gemm_calls += 1;
-                    });
-                }
-                // In release too: a kernel that did not run would leave `c` at the bias and pass it on as the result.
+        (m, k, n): (usize, usize, usize),
+    ) -> Result<(), TinyLmError> {
+        let (at, scales) = match &w.w {
+            Weights::Q8 { at, scales } => (*at, scales),
+            Weights::F32(b) => {
+                gemm(be, a, b, c, (m, k, n), false);
+                return Ok(());
+            }
+        };
+        let n_elems = mul_checked(w.rows, w.cols);
+        let mut loan;
+        let q = if let Some(map) = self.raw.mapped() {
+            map.get(at..at.saturating_add(n_elems)).unwrap_or_else(|| panic!("{}", crate::block_cache::IO_PANIC_MSG))
+        } else {
+            loan = self.borrow_weight_scratch();
+            let q = loan.as_mut().q_buf.ensure_len(n_elems);
+            let t_io = trace::start();
+            self.raw.read_exact_at(at, q);
+            if t_io.is_some() {
+                let dt = trace::elapsed_us(t_io);
+                trace::record(|st| {
+                    st.linear_q8_read_us += dt;
+                    st.linear_q8_read_bytes += n_elems as u64;
+                });
+            }
+            q
+        };
+        let t_gemm = trace::start();
+        let kernel = selected_kernel();
+        let ran = if let Some(pool) = rowpool::current() {
+            pool.gemm_q8(kernel, a, q, scales, c, (m, k, n))
+        } else if m > 32 && cancel::active() {
+            // Only split independent output rows. A pool must finish all its segments before cancellation.
+            check_gemm_q8(a, q, scales, c, (m, k, n), false);
+            for start in (0..m).step_by(32) {
+                cancel::check()?;
+                let end = (start + 32).min(m);
+                let rows = &a[start * k..end * k];
+                let out = &mut c[start * n..end * n];
+                let ran = gemm_q8(kernel, rows, q, scales, out, (end - start, k, n), false);
                 assert!(ran, "the selected kernel is one this CPU has");
             }
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn mul_mapped(
-        &self,
-        be: Backend,
-        a: &[f32],
-        q: &[u8],
-        scales: &[f32],
-        c: &mut [f32],
-        dims: (usize, usize, usize),
-        trans_b: bool,
-    ) {
-        // docs/spec/semantic-rerank.md §2.4: the not-transposed product splits by rows when this thread is in a pool's scope, on the portable
-        // path only.
-        let t_gemm = trace::start();
-        let ran = match rowpool::current() {
-            Some(pool) if !trans_b && be == Backend::Plain => pool.gemm_q8(selected_kernel(), a, q, scales, c, dims),
-            _ => gemm_q8(selected_kernel(), a, q, scales, c, dims, trans_b),
+            true
+        } else {
+            gemm_q8(kernel, a, q, scales, c, (m, k, n), false)
         };
+        assert!(ran, "the selected kernel is one this CPU has");
         if t_gemm.is_some() {
             let dt = trace::elapsed_us(t_gemm);
             trace::record(|st| {
@@ -210,47 +204,42 @@ impl TinyLm {
                 st.linear_gemm_calls += 1;
             });
         }
-        // In release too: a kernel that did not run would leave `c` at the bias and pass it on as the result.
-        assert!(ran, "the selected kernel is one this CPU has");
+        Ok(())
     }
 
-    fn mul_logits_mapped(&self, _be: Backend, a: &[f32], c: &mut [f32], dims: (usize, usize, usize)) {
-        let w = &self.emb;
-        let n_elems = mul_checked(w.rows, w.cols);
-        let q_of = |at: usize| -> &[u8] {
-            let map = self.raw.mapped().expect("mul_logits_mapped on a mapped model");
-            map.get(at..at.saturating_add(n_elems)).unwrap_or_else(|| panic!("{}", crate::block_cache::IO_PANIC_MSG))
-        };
-        match &w.w {
-            Weights::F32(b) => {
-                let t_g = trace::start();
-                gemm(Backend::Plain, a, b, c, dims, true);
-                if t_g.is_some() {
-                    let dt = trace::elapsed_us(t_g);
-                    trace::record(|st| st.logits_gemm_us += dt);
-                }
-            }
-            Weights::Q8 { at, scales } => {
-                let t_g = trace::start();
-                let ran = gemm_q8(selected_kernel(), a, q_of(*at), scales, c, dims, true);
-                if t_g.is_some() {
-                    let dt = trace::elapsed_us(t_g);
-                    trace::record(|st| st.logits_gemm_us += dt);
-                }
-                assert!(ran, "the selected kernel is one this CPU has");
-            }
+    pub(super) fn gelu(be: Backend, x: &mut [f32], u: &mut [f32], t: &mut [f32]) -> Result<(), TinyLmError> {
+        if !cancel::active() {
+            gelu_into(be, x, u, t);
+            return Ok(());
         }
+        assert_eq!(u.len(), x.len());
+        assert_eq!(t.len(), x.len());
+        for start in (0..x.len()).step_by(65536) {
+            cancel::check()?;
+            let end = (start + 65536).min(x.len());
+            gelu_into(be, &mut x[start..end], &mut u[start..end], &mut t[start..end]);
+        }
+        Ok(())
     }
 
     /// Logits matrix product `c (m x V) += a (m x d) . emb^T`.
-    pub(in crate::tinylm) fn mul_logits(&self, be: Backend, a: &[f32], c: &mut [f32], dims: (usize, usize, usize)) {
-        if self.raw.mapped().is_some() {
-            return self.mul_logits_mapped(be, a, c, dims);
-        }
-        // Portable / Backend::Plain path: stream Q8 `emb` in `per`-aligned chunks with inner `per`-row
-        // tiles directly into `c` (zero `c_chunk`, 0 ULP bit-identical to `gemm_q8`, `SEC-3B-05`).
+    pub(in crate::tinylm) fn mul_logits(
+        &self,
+        be: Backend,
+        a: &[f32],
+        c: &mut [f32],
+        dims: (usize, usize, usize),
+    ) -> Result<(), TinyLmError> {
+        cancel::check()?;
         match &self.emb.w {
-            Weights::F32(b) => gemm(Backend::Plain, a, b, c, dims, true),
+            Weights::F32(b) => {
+                let t_g = trace::start();
+                gemm(be, a, b, c, dims, true);
+                if t_g.is_some() {
+                    let dt = trace::elapsed_us(t_g);
+                    trace::record(|st| st.logits_gemm_us += dt);
+                }
+            }
             Weights::Q8 { at, scales } => {
                 let (m, k, n) = dims;
                 assert!(
@@ -262,33 +251,42 @@ impl TinyLm {
                     "gemm: matrix lengths do not match"
                 );
                 if m == 0 || n == 0 {
-                    return;
+                    return Ok(());
                 }
                 let kernel = selected_kernel();
                 let per = (32_768 / k.max(1)).clamp(1, 32);
                 let chunk_rows_raw = ((512usize << 10) / k.max(1)).clamp(per, 1024);
                 let chunk_rows = (chunk_rows_raw / per) * per;
-                let mut loan = self.borrow_weight_scratch();
-                let q_buf = loan.as_mut().q_buf.ensure_len(mul_checked(chunk_rows, k));
+                let mapped = self.raw.mapped();
+                let mut loan = None;
                 let mut tile = vec![0f32; mul_checked(per, k)];
                 for chunk0 in (0..n).step_by(chunk_rows) {
+                    cancel::check()?;
                     let cur_rows = (n - chunk0).min(chunk_rows);
-                    let q_chunk = &mut q_buf[..mul_checked(cur_rows, k)];
+                    let len = mul_checked(cur_rows, k);
                     let off = at
                         .checked_add(mul_checked(chunk0, k))
                         .unwrap_or_else(|| panic!("{}", crate::block_cache::IO_PANIC_MSG));
-                    let t_io = trace::start();
-                    self.raw.read_exact_at(off, q_chunk);
-                    if t_io.is_some() {
-                        let dt = trace::elapsed_us(t_io);
-                        let bytes = q_chunk.len() as u64;
-                        trace::record(|st| {
-                            st.logits_q8_read_us += dt;
-                            st.logits_q8_read_bytes += bytes;
-                        });
-                    }
+                    let q_chunk = if let Some(map) = mapped {
+                        map.get(off..off.saturating_add(len))
+                            .unwrap_or_else(|| panic!("{}", crate::block_cache::IO_PANIC_MSG))
+                    } else {
+                        let weights = loan.get_or_insert_with(|| self.borrow_weight_scratch());
+                        let buf = weights.as_mut().q_buf.ensure_len(len);
+                        let t_io = trace::start();
+                        self.raw.read_exact_at(off, buf);
+                        if t_io.is_some() {
+                            let dt = trace::elapsed_us(t_io);
+                            trace::record(|st| {
+                                st.logits_q8_read_us += dt;
+                                st.logits_q8_read_bytes += len as u64;
+                            });
+                        }
+                        buf
+                    };
                     let t_g = trace::start();
                     for local_r0 in (0..cur_rows).step_by(per) {
+                        cancel::check()?;
                         let local_r1 = (local_r0 + per).min(cur_rows);
                         let r0 = chunk0 + local_r0;
                         let r1 = chunk0 + local_r1;
@@ -314,5 +312,6 @@ impl TinyLm {
                 }
             }
         }
+        Ok(())
     }
 }

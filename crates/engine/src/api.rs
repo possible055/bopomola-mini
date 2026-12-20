@@ -6,7 +6,7 @@
 use crate::engine::{
     AssetMode, Engine, EngineError, Key, Layout, Output, PredJob, PredResult, RerankJob, RerankResult, Shared,
 };
-pub use crate::engine::{PredTrace, RerankTrace, StretchTrace};
+pub use crate::engine::{PredTrace, RerankOutcome, RerankTrace, StretchTrace};
 use crate::flypy::ShuangpinScheme;
 use crate::lm::Profile;
 pub use crate::tinylm::trace::{

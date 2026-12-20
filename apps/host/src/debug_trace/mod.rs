@@ -27,14 +27,8 @@ pub struct SessionMeta<'a> {
 pub struct KeyTraceEvent<'a> {
     pub conn: u64,
     pub ctx: u64,
-    pub app: Option<&'a str>,
     pub profile: &'a str,
-    pub redacted: bool,
-    pub key_kind: &'a str,
-    pub key_ch: Option<char>,
-    pub modifiers: u32,
     pub left_ctx_len: usize,
-    pub left_ctx: Option<&'a str>,
     pub should_wait_rerank: bool,
     pub wait_rerank_us: u64,
     pub wait_rerank_timed_out: bool,
@@ -52,11 +46,9 @@ pub struct KeyTraceEvent<'a> {
     pub core_error: bool,
     pub rerank_queued: bool,
     pub pred_queued: bool,
-    pub preedit: &'a str,
-    pub commit: &'a str,
+    pub preedit_utf16: usize,
+    pub commit_utf16: usize,
     pub cand_count: usize,
-    pub cand_selected: i32,
-    pub cands_top: &'a [String],
     pub start_ts_us: u64,
 }
 
@@ -64,15 +56,12 @@ pub struct ActionTraceEvent<'a> {
     pub kind: &'a str,
     pub conn: u64,
     pub ctx: u64,
-    pub app: Option<&'a str>,
-    pub redacted: bool,
-    pub detail: &'a str,
     pub start_ts_us: u64,
     pub dur_us: u64,
     pub cpu_us: u64,
     pub composing: bool,
-    pub preedit: &'a str,
-    pub commit: &'a str,
+    pub preedit_utf16: usize,
+    pub commit_utf16: usize,
     pub cand_count: usize,
 }
 
@@ -87,8 +76,7 @@ pub struct PollTraceEvent<'a> {
     pub applied_kind: &'a str,
     pub rerank_pending: bool,
     pub pred_pending: bool,
-    pub redacted: bool,
-    pub preedit: &'a str,
+    pub preedit_utf16: usize,
     pub cand_count: usize,
 }
 
@@ -97,10 +85,10 @@ pub struct JobTraceMeta {
     pub owner_conn: u64,
     pub owner_ctx: u64,
     pub generation: u64,
-    pub redacted: bool,
     pub queued_at_us: Option<u64>,
     pub started_at_us: u64,
     pub dur_us: u64,
+    pub cancel_latency_us: Option<u64>,
     pub cpu_us: u64,
     pub io_read_bytes_delta: u64,
     pub page_faults_delta: u64,
@@ -187,7 +175,6 @@ impl DebugTracer {
             o.u64("profile_mode", u64::from(meta.settings.profile_mode));
             o.bool("english", meta.settings.english);
             o.bool("force_cli", self.force_cli);
-            o.str("trace_file", &handle.path.to_string_lossy());
             o.obj("res", |r| write_resources(r, &res));
             let _ = handle.tx.try_send(TraceCmd::Line(o.finish()));
             *g = Some(handle);
@@ -247,13 +234,12 @@ impl DebugTracer {
         self.emit(o.finish());
     }
 
-    pub fn record_conn(&self, ev: &str, conn: u64, app: Option<&str>, is_app_container: bool, may_learn_write: bool) {
+    pub fn record_conn(&self, ev: &str, conn: u64, is_app_container: bool, may_learn_write: bool) {
         if !self.is_enabled() {
             return;
         }
         let mut o = self.base_event(ev, self.now_us(), "pipe");
         o.u64("conn", conn);
-        o.opt_str("app", app);
         o.bool("is_app_container", is_app_container);
         o.bool("may_learn_write", may_learn_write);
         self.emit(o.finish());
@@ -266,19 +252,9 @@ impl DebugTracer {
         let mut o = self.base_event("key", e.start_ts_us, "pipe");
         o.u64("conn", e.conn);
         o.u64("ctx", e.ctx);
-        o.opt_str("app", e.app);
         o.str("profile", e.profile);
-        o.bool("redacted", e.redacted);
-        o.str("key_kind", e.key_kind);
-        if e.redacted {
-            o.opt_str("key_ch", None);
-        } else {
-            let ch_s = e.key_ch.map(|c| c.to_string());
-            o.opt_str("key_ch", ch_s.as_deref());
-        }
-        o.u64("modifiers", u64::from(e.modifiers));
+        o.bool("redacted", true);
         o.u64("left_ctx_len", e.left_ctx_len as u64);
-        o.opt_str("left_ctx", if e.redacted { None } else { e.left_ctx });
         o.bool("should_wait_rerank", e.should_wait_rerank);
         o.u64("wait_rerank_us", e.wait_rerank_us);
         o.bool("wait_rerank_timed_out", e.wait_rerank_timed_out);
@@ -296,15 +272,9 @@ impl DebugTracer {
         o.bool("core_error", e.core_error);
         o.bool("rerank_queued", e.rerank_queued);
         o.bool("pred_queued", e.pred_queued);
-        o.u64("preedit_chars", e.preedit.chars().count() as u64);
-        o.u64("commit_chars", e.commit.chars().count() as u64);
+        o.u64("preedit_utf16", e.preedit_utf16 as u64);
+        o.u64("commit_utf16", e.commit_utf16 as u64);
         o.u64("cand_count", e.cand_count as u64);
-        o.i64("cand_selected", i64::from(e.cand_selected));
-        if !e.redacted {
-            o.str("preedit", e.preedit);
-            o.str("commit", e.commit);
-            o.str_arr("cands_top", e.cands_top);
-        }
         self.emit(o.finish());
     }
 
@@ -315,19 +285,13 @@ impl DebugTracer {
         let mut o = self.base_event(e.kind, e.start_ts_us, "pipe");
         o.u64("conn", e.conn);
         o.u64("ctx", e.ctx);
-        o.opt_str("app", e.app);
-        o.bool("redacted", e.redacted);
-        o.str("detail", e.detail);
+        o.bool("redacted", true);
         o.u64("dur_us", e.dur_us);
         o.u64("cpu_us", e.cpu_us);
         o.bool("composing", e.composing);
-        o.u64("preedit_chars", e.preedit.chars().count() as u64);
-        o.u64("commit_chars", e.commit.chars().count() as u64);
+        o.u64("preedit_utf16", e.preedit_utf16 as u64);
+        o.u64("commit_utf16", e.commit_utf16 as u64);
         o.u64("cand_count", e.cand_count as u64);
-        if !e.redacted {
-            o.str("preedit", e.preedit);
-            o.str("commit", e.commit);
-        }
         self.emit(o.finish());
     }
 
@@ -345,11 +309,8 @@ impl DebugTracer {
         o.str("applied_kind", e.applied_kind);
         o.bool("rerank_pending", e.rerank_pending);
         o.bool("pred_pending", e.pred_pending);
-        o.u64("preedit_chars", e.preedit.chars().count() as u64);
+        o.u64("preedit_utf16", e.preedit_utf16 as u64);
         o.u64("cand_count", e.cand_count as u64);
-        if !e.redacted && !e.preedit.is_empty() {
-            o.str("preedit", e.preedit);
-        }
         self.emit(o.finish());
     }
 
@@ -362,8 +323,7 @@ impl DebugTracer {
         if let Some(t) = trace {
             o.u64("engine_run_us", t.run_us);
             o.u64("stretch_count", t.stretches.len() as u64);
-            let redacted = meta.redacted;
-            o.obj_arr("stretches", &t.stretches, |so, st| write_stretch(so, st, redacted));
+            o.obj_arr("stretches", &t.stretches, write_stretch);
         }
         self.emit(o.finish());
     }
@@ -390,9 +350,6 @@ impl DebugTracer {
                 if tl.forward_calls > 0 {
                     o.obj("tinylm", |to| write_tinylm(to, tl));
                 }
-            }
-            if !meta.redacted {
-                o.str_arr("top_words", &t.top_words);
             }
         }
         self.emit(o.finish());
@@ -491,16 +448,19 @@ fn write_job_meta(o: &mut JsonObj, meta: &JobTraceMeta) {
     o.u64("conn", meta.owner_conn);
     o.u64("ctx", meta.owner_ctx);
     o.u64("generation", meta.generation);
-    o.bool("redacted", meta.redacted);
+    o.bool("redacted", true);
     o.u64("queue_wait_us", meta.queued_at_us.map_or(0, |q| meta.started_at_us.saturating_sub(q)));
     o.u64("dur_us", meta.dur_us);
+    if let Some(latency) = meta.cancel_latency_us {
+        o.u64("cancel_latency_us", latency);
+    }
     o.u64("cpu_us", meta.cpu_us);
     o.u64("io_read_bytes_delta", meta.io_read_bytes_delta);
     o.u64("page_faults_delta", meta.page_faults_delta);
     o.str("outcome", meta.outcome);
 }
 
-fn write_stretch(o: &mut JsonObj, st: &StretchTrace, redacted: bool) {
+fn write_stretch(o: &mut JsonObj, st: &StretchTrace) {
     o.u64("n_cands", st.n_cands as u64);
     o.u64("left_chars", st.left_chars as u64);
     o.u64("max_cand_chars", st.max_cand_chars as u64);
@@ -520,12 +480,6 @@ fn write_stretch(o: &mut JsonObj, st: &StretchTrace, redacted: bool) {
         if tl.forward_calls > 0 {
             o.obj("tinylm", |to| write_tinylm(to, tl));
         }
-    }
-    if !redacted {
-        o.str("key", &st.key);
-        o.str("shown_text", &st.shown_text);
-        o.str("picked_text", &st.picked_text);
-        o.str_arr("cands", &st.cands);
     }
 }
 

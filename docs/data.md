@@ -30,7 +30,7 @@ The [engine constructor](../crates/engine/src/engine/lifecycle.rs) and [table lo
 | `rerank-protect.tsv` | Required protection rules, checked against the assembled lexicon. |
 | `std-exempt.tsv` | Required exemptions for reading scores, even when that scoring option is off. |
 | `word-boost.tsv` | Optional word boosts. An absent table contributes nothing; a present but invalid or unreadable table fails the load. |
-| `digits.tsv` | Optional digit/phonetic disambiguation. A missing or unparseable table yields no digit table. With a binary core the engine uses the embedded table, not a second text parse. |
+| `digits.tsv` | Optional digit/phonetic disambiguation. On the text path, a missing or unparseable file yields no digit table. A binary core embeds the table but checks the presence and byte length of the source against its header. A mismatch fails loading; rebuild the core and prediction index. |
 | `english.tsv`, `mixed-words.tsv` | Optional English detection and mixed-word tables. If a table cannot be loaded, its contribution is unavailable. |
 | `english-next.tsv` | Optional next-word table. Absence is allowed; a read or parse error in a present file fails the load. |
 
@@ -59,7 +59,7 @@ Use the files in the pinned manifest as a set. The manifest describes what to di
 | `tinylm.sjtl` | Semantic reranking | Required at host startup, even if reranking is off in Settings |
 | `colloquial.sjlm` | Separate bigram model for colloquial scoring | Required at startup; loaded without the main model's side tables |
 
-The [main loader](../crates/engine/src/lm/model/load.rs) checks the initial profile's trigram table immediately. The other profile is deferred. On first use, `ensure_tri` caches the table, its absence, or a load error. An invalid deferred file can therefore surface on a profile switch instead of at startup. Restart the host after replacing model files.
+The [main loader](../crates/engine/src/lm/model/load.rs) checks the initial profile's trigram table immediately. The other profile is deferred. On first use, `ensure_tri` caches the table, its absence, or a load error. The Mini host loads Chat first, then constructs its initial `InputService` engine with Formal. Both tables are therefore checked before the pipe opens. A present but invalid table in either profile can prevent startup; check the Windows Application log for source `BopoMolaMini`, event 5. Restart the host after replacing model files.
 
 ### Model compatibility
 

@@ -307,7 +307,6 @@ fn run_gui() -> Result<(), slint::PlatformError> {
     let t_bool = Rc::clone(&status_timer);
     win.on_set_bool(move |key, val| {
         let sk = match key.as_str() {
-            "shift_enter_commit_only" => Some(SettingKey::ShiftEnterCommitOnly),
             "ctrl_punct" => Some(SettingKey::CtrlPunct),
             "half_punct" => Some(SettingKey::HalfPunct),
             "english" => Some(SettingKey::English),
@@ -518,7 +517,6 @@ fn apply_settings_to_ui(win: &SettingsWindow, s: &Settings) {
         _ => 0,
     });
     win.set_space_behavior_idx(i32::from(s.space_behavior));
-    win.set_shift_enter_commit_only(s.shift_enter_commit_only);
     win.set_ctrl_punct(s.ctrl_punct);
     win.set_half_punct(s.half_punct);
     win.set_half_punct_items(build_half_punct_model(s.half_punct_mask));
