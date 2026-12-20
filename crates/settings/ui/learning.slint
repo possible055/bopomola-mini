@@ -1,0 +1,49 @@
+import { Button, ScrollView, VerticalBox, HorizontalBox } from "std-widgets.slint";
+
+export component LearningPage inherits ScrollView {
+    in property <string> memory-status: "選字記憶狀態：檢查中…";
+    in property <string> action-feedback: "";
+    in property <bool> busy: false;
+
+    callback refresh-status();
+    callback clear-learning();
+
+    VerticalBox {
+        spacing: 14px;
+        padding: 16px;
+        alignment: start;
+
+        Text { text: "選字記憶"; font-size: 18px; font-weight: 600; }
+
+        Text {
+            text: root.memory-status;
+            wrap: word-wrap;
+        }
+
+        Text {
+            text: "善解 Mini 的選字記憶獨立儲存在 %LOCALAPPDATA%\\BopoMolaMini\\learning\\，與原版善解輸入法互不共用。";
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+
+        HorizontalBox {
+            spacing: 8px;
+            alignment: start;
+            Button {
+                text: "重新整理狀態";
+                enabled: !root.busy;
+                clicked => { root.refresh-status(); }
+            }
+            Button {
+                text: "清除選字記憶";
+                enabled: !root.busy;
+                clicked => { root.clear-learning(); }
+            }
+        }
+
+        if root.action-feedback != "": Text {
+            text: root.action-feedback;
+            wrap: word-wrap;
+        }
+    }
+}

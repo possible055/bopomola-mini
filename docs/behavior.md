@@ -1,0 +1,68 @@
+# BopoMola Mini Input Behavior
+
+This document defines how BopoMola Mini handles composition, candidate selection, and commits. Where these rules differ from upstream BopoMola, the Mini rules apply. See [Architecture](architecture.md) for the implementation and module boundaries.
+
+## Prediction row
+
+`Prediction` is **enabled by default**. Users can turn it off in Settings or from the language-bar menu.
+
+| Keyboard Layout | Behavior When Enabled |
+|---|---|
+| Standard (Daqian), Eten | Shows next-word predictions and English completions beneath the composition |
+| Shuangpin | English completions only |
+| Pinyin | No effect |
+
+Press `Tab` to focus the prediction row, then `Enter` or a digit key to choose a candidate. Candidates can also be selected with the mouse.
+
+Predictions are computed asynchronously. If the next result is pending and no new candidates are available, the previous passive row stays visible for up to 100 ms. It cannot be clicked during that interval.
+
+Two related settings apply only to Standard (Daqian) and Eten. Both are disabled by default:
+
+- `Abbreviation` allows consonant-only input by omitting finals. It requires `Prediction`.
+- `BrowserFirstSyllable` hides the passive prediction row on the first syllable in supported browsers. It does not hide an active selection or an English run, and it has no effect while `Abbreviation` is enabled.
+
+## Mixed Chinese and English input
+
+### Exact English candidate before a tone
+
+With the Standard (Daqian) layout, mixed input enabled, and `Abbreviation` off, the engine checks the unfinished syllable at the end of the composition before a tone key or `Space` closes it. If the typed sequence consists of 2–30 lowercase ASCII letters and exactly matches an entry in `english.tsv`, the word appears first in the prediction row. **This item appears even when `Prediction` is turned off.**
+
+Press `Tab` then `Enter` to fix the English word in the composition. Pressing `Space` or a tone key directly continues normal Chinese input.
+
+### Letter casing
+
+Direct English commits keep the exact casing typed by the user (e.g., `google` is not rewritten to `Google`). Alternate casings remain selectable from the candidate window.
+
+## Committing text
+
+When an unfinished syllable is present, pressing `Enter` commits the current on-screen text as-is instead of ignoring the key. While the candidate window, punctuation menu, or symbol menu is open, `Enter` still acts on the menu.
+
+### Waiting for semantic reranking
+
+If a semantic rerank is pending for the current composition, the following keys wait up to 100 ms for the result. If the result is not ready, the current selection or text is committed.
+
+| Keyboard layout | Keys that wait |
+|---|---|
+| Standard (Daqian), Eten | `Enter` with the candidate window closed. Unmodified `Space` also waits when set to “句末送出並加空白”, the window is closed, the caret is at the end of a nonempty composition, and no syllable is unfinished. |
+| Shuangpin, Pinyin | Unmodified `Space` when the first candidate on the first page is selected and the candidate list is not expanded. |
+
+**Known limitation:** The “Shift+Enter 僅送出不換行” setting (`ShiftEnterCommitOnly`) is saved, but the host does not use it. Toggling it currently has no effect.
+
+## Candidate ranking
+
+### Stability while typing
+
+Before a new background rerank completes, n-gram decoding prefers a candidate path whose prefix matches the currently displayed text, preventing earlier characters from flipping back and forth (`X -> Y -> X`).
+
+### Chat and Formal profiles
+
+A fixed global profile takes precedence over application-specific settings. In automatic mode, the host selects a profile in this order:
+
+1. If the application cannot be identified, use Formal.
+2. If a per-application override exists, use it. AppContainer clients skip this step.
+3. Use Chat for applications on the built-in chat list and Formal for all others.
+
+## Visual hints
+
+- `ModeHint` controls the floating Chinese/English mode popup (enabled by default). When disabled, the popup is never shown while the taskbar language-bar icon continues to update normally.
+- The `"空白：英文斷開"` ("Space: break English") hint is removed during English input.

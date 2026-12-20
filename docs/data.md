@@ -1,0 +1,127 @@
+# BopoMola Mini Data and Models
+
+The host reads bundled assets relative to its executable. [`Assets::load`](../crates/engine/src/api.rs) constructs a shared core with no packs enabled, then loads the main language model, TinyLM, and the colloquial table. Each engine adds its selected packs and layout-specific state. The TIP does not load these models.
+
+This document covers the Windows host and the standard build. See [learning storage](security.md#learning-storage-and-clearing) and [imported schemes](security.md#settings-and-imported-files) for user data. For provenance and redistribution terms, see [Data, Model, and Asset Licenses](../LICENSES/data.md).
+
+## Source and runtime files
+
+| Repository location | What belongs here | How it reaches the host |
+|---|---|---|
+| `data/lexicon/` | Core lexicon, overlays, reading and scoring tables | Copied to `dist/data/lexicon/` alongside generated indexes |
+| `data/packs/` | Optional word packs and their supplementary tables | Copied to `dist/data/packs/`; selected at engine construction |
+| `data/opencc/` | Traditional-to-Simplified conversion tables and `SHA256SUMS` | Copied if the directory exists |
+| [`data/models.tsv`](../data/models.tsv) | Model release identifiers and checksums | Input to download and verification scripts, not runtime configuration |
+| `data/lm/` | Downloaded model binaries | Copied to `dist/data/lm/`; not tracked in Git |
+
+Keep text assets in UTF-8 with LF line endings. In particular, CRLF can cause `digits.tsv` to be rejected without a startup error. Preserve the repository's [line-ending rules](../.gitattributes).
+
+## Lexicons and word packs
+
+### Core and supplementary tables
+
+The [text loader](../crates/engine/src/assets/lexicon.rs) reads `mcbpmf-data.txt`, then `overlay-add.tsv`, `sandhi-add.tsv`, and `names-add.tsv`, in that order. It applies `variant-order.tsv` to the merged core. All five are required by the standard build. A precompiled core does not replace the source directory.
+
+The [engine constructor](../crates/engine/src/engine/lifecycle.rs) and [table loaders](../crates/engine/src/assets/tables.rs) distinguish missing optional inputs from invalid required inputs:
+
+| File in `data/lexicon/` | Purpose and failure behavior |
+|---|---|
+| `demote.tsv` | Required score adjustments. Invalid rows or references fail the load. |
+| `rerank-protect.tsv` | Required protection rules, checked against the assembled lexicon. |
+| `std-exempt.tsv` | Required exemptions for reading scores, even when that scoring option is off. |
+| `word-boost.tsv` | Optional word boosts. An absent table contributes nothing; a present but invalid or unreadable table fails the load. |
+| `digits.tsv` | Optional digit/phonetic disambiguation. A missing or unparseable table yields no digit table. With a binary core the engine uses the embedded table, not a second text parse. |
+| `english.tsv`, `mixed-words.tsv` | Optional English detection and mixed-word tables. If a table cannot be loaded, its contribution is unavailable. |
+| `english-next.tsv` | Optional next-word table. Absence is allowed; a read or parse error in a present file fails the load. |
+
+The [English spelling table](../crates/engine/src/engine/english/index.rs) embeds `data/english-extra.txt` and `data/lexicon/names-english.txt` at compile time. Replacing just the installed text files does not update it.
+
+The host uses [OpenCC](../crates/host/src/simplified.rs) only for committed text when Simplified output is enabled. It needs both `TSPhrases.txt` and `TSCharacters.txt`. If the converter cannot load, the host sends the original commit. It does not convert the preedit or candidate list.
+
+### Pack composition
+
+The [pack list](../crates/engine/src/assets/mod.rs) binds nine mask bits to `<pack>-add.tsv` files. Packs are a separate layer, not part of the precompiled core. Changing the enabled mask rebuilds the engine, not the on-disk indexes.
+
+- The [pack loader](../crates/engine/src/assets/packs.rs) processes `PACK_OOV` packs first, then the remaining packs, in `PACK_FILES` order within each group. Currently only `acg` is in the first group.
+- Missing addition files are skipped. Other open errors fail the load. Across packs, the first occurrence of a valid (reading, word) pair wins. A duplicate within one file is still subject to validation. A `colloq` row cannot be added by a pack.
+- Only enabled packs with an addition file can contribute `<pack>-protect.tsv` and `<pack>-boost.tsv`. Both are optional. Invalid supplementary tables fail the load. Pack boosts accept only `base` rows and may not repeat a boost from the core or an earlier pack.
+
+## Language models
+
+Use the files in the pinned manifest as a set. The manifest describes what to distribute; a loader accepting a missing component is not a reason to omit it from the release.
+
+| File in `data/lm/` | Role | Host loading rule |
+|---|---|---|
+| `bigram.sjlm` | Main vocabulary and n-gram scores | Required |
+| `classes.sjc` | Word-class scores | Required; must match the main model |
+| `kn.sjkn` | Kneser–Ney scores | The main loader permits absence, but the TinyLM pairing must agree on both presence and identity. Keep the paired file in the shipped set. |
+| `trigram.sjt3`, `trigram-chat.sjt3` | Formal and Chat trigram scores, respectively | A missing table disables only that profile's trigram term. A present but invalid table fails when loaded. |
+| `tinylm.sjtl` | Semantic reranking | Required at host startup, even if reranking is off in Settings |
+| `colloquial.sjlm` | Separate bigram model for colloquial scoring | Required at startup; loaded without the main model's side tables |
+
+The [main loader](../crates/engine/src/lm/model/load.rs) checks the initial profile's trigram table immediately. The other profile is deferred. On first use, `ensure_tri` caches the table, its absence, or a load error. An invalid deferred file can therefore surface on a profile switch instead of at startup. Restart the host after replacing model files.
+
+### Model compatibility
+
+The following arrows point from a model to the files that record its identity in their headers:
+
+```mermaid
+flowchart LR
+  BG["bigram.sjlm"] --> CL["classes.sjc"]
+  BG --> KN["kn.sjkn"]
+  BG --> TR["trigram.sjt3 / trigram-chat.sjt3"]
+  BG --> TL["tinylm.sjtl"]
+  KN --> TL
+```
+
+[Pairing](../crates/engine/src/tinylm/load.rs) uses SHA-256 values from the model headers. Replace dependent models with compatible builds; changing a checksum alone does not make independently trained files compatible.
+
+The [colloquial scoring term](../crates/engine/src/tinylm/rerank/colloquial.rs) has a separate condition: it applies only to Chat with the TinyLM version identified by `PAIRED_TINYLM_SHA256`. A different but otherwise compatible TinyLM can load without enabling this term. When replacing TinyLM, verify that the scoring parameters apply to the replacement before changing the constant.
+
+## Precompiled indexes
+
+The [build script](../scripts/build.ps1) runs `shanjie-eval` to produce three derived files in `dist/data/`. Do not commit these files. The following absence rules apply to normal host lookup, not to an explicitly requested index path.
+
+| Generated file | Inputs and contents | If absent |
+|---|---|---|
+| [`lexicon/lexicon-core.sjlx`](../crates/engine/src/lexicon/binary/mod.rs) | Five required core sources and optional `digits.tsv`; stores lookup tables and source metadata | Build the core from text. A remaining `.sjpi` cannot bind to this text-built core. |
+| [`lexicon/predidx-core.sjpi`](../crates/engine/src/predict/index/binary.rs) | Binary lexicon core, bigram model and capping rules; stores capped entries, overlay bits and prediction lookup tables | Stream the capping inputs and build the index in memory. |
+| [`lm/bigram.sjli`](../crates/engine/src/lm/model/index.rs) | Word offsets and context back-off weights for `SJLM0001` | Build the two tables on the heap. |
+
+**Build `.sjlx` before `.sjpi`.** The prediction index requires the exact binary lexicon image and main model used to build it. A text-built core has no image identity. Loading an existing `.sjpi` against it fails with `LexiconNotMapped`, even if the source text is identical.
+
+Keep the prediction index in release builds even when the [prediction row](behavior.md#prediction-row) is disabled. The engine prepares the capped core and lookup tables during model installation, including for digit disambiguation and decoding. Rebuilding them in memory adds startup work.
+
+### Validation and versioning
+
+- **Missing is not invalid.** An index the loader tries to use must open and pass its checks. A dangling link, malformed image, or incompatible binding is not a request to rebuild silently.
+- **Lexicon:** The [binary loader](../crates/engine/src/lexicon/binary/decode.rs) checks the image, layout, settings, source presence and byte lengths. Normal host startup does not recompute every source digest. The prediction-index builder does. Rebuild after a source edit even if the byte length is unchanged.
+- **Prediction:** The loader checks structure, content, the lexicon/model bindings and the derivation version. Increment `DERIVE_VERSION` when a change to ordering, numbering, capping, or other rules changes the derived tables for the same inputs.
+- **Model:** The `.sjli` loader checks the model identity and compares offsets and back-off values directly against the model. `SJLM0002` ignores a neighboring `.sjli` and rejects an explicitly supplied one. The standard build invokes `lmidx build`, which does not support that model format.
+
+## Loading modes and lifetime
+
+[`AssetMode`](../crates/engine/src/storage/backing.rs) is fixed when the host creates shared assets. Switching modes requires a host restart. Both modes must give the same scores.
+
+- **`MemoryFirst` (default):** Validate large files through temporary mappings, then use open file handles and on-demand reads. The shared block cache uses 4 KiB blocks. TinyLM streams weights into reusable scratch buffers.
+- **`SpeedFirst`:** Keep read-only whole-file mappings for the lifetime of the loaded assets instead of reading through the block cache.
+
+Do not truncate or rewrite an asset in place while the host can read it. Build a complete replacement set separately and restart the host when installing it. An engine rebuild for a layout or pack change reuses shared assets; it does not reload the model directory.
+
+## Updating and rebuilding
+
+| Change | Required action |
+|---|---|
+| Core source, variant order, or digit table | Regenerate `.sjlx` and then `.sjpi`. Include the matching text sources. |
+| Bigram model | Obtain compatible side tables and TinyLM. Regenerate `.sjli` and `.sjpi`. |
+| KN side file or TinyLM | Check the model pairing and the Chat scoring condition. Neither change alone alters the core lexicon index. |
+| Word packs, runtime-only text tables, or OpenCC | Refresh the distributed files. These changes alone do not require new core indexes. |
+| Embedded English lists | Recompile the engine and its consumers. |
+
+From the repository root, run the steps relevant to the change:
+
+1. [`pwsh scripts/fetch-models.ps1`](../scripts/fetch-models.ps1) checks local model bytes against the manifest and retrieves missing or mismatched files. Use `-LocalDir` for a local source.
+2. [`pwsh scripts/verify-checksums.ps1`](../scripts/verify-checksums.ps1) checks OpenCC files against `data/opencc/SHA256SUMS` and validates `data/models.tsv`. It does not verify the downloaded model binaries.
+3. [`pwsh scripts/build.ps1`](../scripts/build.ps1) recreates `dist/`, copies the data directories and builds the indexes. `-SkipIndexes` skips generation only: existing indexes in the source directories can still be copied into `dist/`.
+
+A required asset failure during startup stops the host before it opens the pipe. If a settings change instead fails to [rebuild the engine](../crates/host/src/service/reload.rs), the host keeps the previous build settings and engine. Independent live settings can still take effect.

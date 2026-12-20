@@ -1,0 +1,11 @@
+[package]
+name = "bopomola-protocol"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Wire format between the BopoMola Mini TSF client DLL, settings app, and resident host.
+# Pure Rust, no platform code and no runtime dependencies.
+
+[build-dependencies]
+bopomola-winres = { path = "../winres" }

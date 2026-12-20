@@ -1,0 +1,90 @@
+{
+ "allow": {
+  "file": "meme-allow.tsv",
+  "pinned": [
+   "近平坐下"
+  ],
+  "rows": 140,
+  "sha256": "9adf6c47d3c15d3b54ad08524d238739572d8a73dc3136d59740ef62be1ee0d9",
+  "shipped": {
+   "meme": 112,
+   "offensive": 28
+  }
+ },
+ "bonus": 3.0,
+ "candidate_files": {
+  "candidates.tsv": "bca3c65827281cd07bc5e9bcd981370ddb94b96558c8e423ab3464e115356cc6"
+ },
+ "candidate_stats": {
+  "candidates": 2131,
+  "lines": 2131
+ },
+ "counts_candidates": {
+  "input_sha256": "e505e5b29045f7651aa735330aab1024a655371269816c28f4b71063e48e6dd2",
+  "sha256": "9288a19b89f9f19fa0559ffccae6a5a1a7d1d565e3915cc5a421dfe63fb79d74",
+  "tool_commit": "ea1fe5e210e0af7f7aa5327bd4a23bdeecd95947",
+  "tree_sha256": "1f1ac2c0cdd379e5baa9c4083686e1644061438328e9fa281b890f8b7937042f"
+ },
+ "counts_x": {
+  "input_sha256": "5b49509294349ef18e26987f7360dcf0c0d6c7a00753da653052386d75840e46",
+  "sha256": "64758fad651d3773f6cc317d3376e4ccaeadc9ecac352b5a3bd72887969d40f7",
+  "tool_commit": "ea1fe5e210e0af7f7aa5327bd4a23bdeecd95947",
+  "tree_sha256": "1f1ac2c0cdd379e5baa9c4083686e1644061438328e9fa281b890f8b7937042f"
+ },
+ "dropped_unreadable": 1,
+ "extra_readings": 7,
+ "files": {
+  "meme-add.tsv": {
+   "bytes": 11456,
+   "lines": 156,
+   "sha256": "ec94c59f966e5a8abd5c01756d009a6e076d746e53ee0dfb94168844181db9b5"
+  },
+  "meme-sources.tsv": {
+   "bytes": 5029,
+   "lines": 141,
+   "sha256": "a3046a37afc81951254dc504f08cc9a966aee1f48d68f50d0860a50ca36fee7b"
+  }
+ },
+ "meme_x": {
+  "meme-x-strings.txt": "5b49509294349ef18e26987f7360dcf0c0d6c7a00753da653052386d75840e46",
+  "meme-x.tsv": "cf62fe3a7f621df2268385d17679f70af056ff70259d3cba4af4115f14a04520"
+ },
+ "rows": 156,
+ "sources": {
+  "discord": 1,
+  "fandom": 11,
+  "fandom,mined": 1,
+  "mined": 18,
+  "mined,pttpedia": 1,
+  "mined,siteA": 2,
+  "muse": 6,
+  "pin": 1,
+  "pttpedia": 52,
+  "pttpedia,siteA": 1,
+  "siteA": 46
+ },
+ "stages": {
+  "admitted": 555,
+  "below_threshold": 530,
+  "candidates": 2132,
+  "dedupe_lexicon": 1007,
+  "dedupe_packs": 39,
+  "dropped_already_right": 0,
+  "dropped_by_c_rule": 0,
+  "dropped_same_reading": 0,
+  "dropped_x_not_fewer": 0,
+  "dropped_x_other_pack": 0,
+  "excluded_by_meme_collisions_tsv": 0,
+  "no_count": 0,
+  "not_allowed": 415,
+  "pinned": 1,
+  "unreadable": 1
+ },
+ "thresholds": {
+  "min_articles": 10,
+  "min_boards": 3
+ },
+ "unresolved_collision_readings": 0,
+ "version": "ec94c59f",
+ "words": 140
+}

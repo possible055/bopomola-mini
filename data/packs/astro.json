@@ -1,0 +1,205 @@
+{
+ "astro_x": {
+  "astro-x-decode.tsv": "60fd4f284baa61c04c1ae37d70b36903c5312ea3d6f92be313afbd63acb988f8",
+  "astro-x-strings.txt": "163dcaca514784cad41e812d4f938eb6075e4afb0aefaf1408b0e5263053ed63"
+ },
+ "bonus": 3.0,
+ "boost": {
+  "rows": 54,
+  "sha256": "86fc1bd6e7445dcbd5293ba8f8e3f8871daa74595b393922dd7ac2ff33d992a4"
+ },
+ "boost_rows": 54,
+ "candidate_files": {
+  "A-astro-spec.tsv": "605ed9fd49085870db55f31aee455c29182a545a301ae284a5fd549884ff2575",
+  "wiki-astro.tsv": "5b583e1523a97dee96fb4818cdf22d6e5434fcc405f527ad11827905a78b304f"
+ },
+ "candidate_stats": {
+  "candidates": 40190,
+  "lines": 40214
+ },
+ "candidate_words": 5,
+ "classes": {
+  "口語": 281,
+  "塔羅占卜": 160,
+  "東方術數": 1562,
+  "西洋占星": 66
+ },
+ "classes_file": {
+  "sha256": "da3adf55570bed78c1adf84dbe10bc6c2a57557ce945d91820c5156ad42d8737",
+  "strings": 17010
+ },
+ "classes_other": {},
+ "counts_all": {
+  "candidates": {
+   "input_sha256": "51abe34f84fc5bde1a0b4ac2d1f02e4e0a963f18b4749bdb29e7839d16b8cc89",
+   "sha256": "c4ee98b7ea00c889eb93fa90f1fe8fddac420468f38b358ac938c0e5bfa03f88",
+   "tool_commit": "55ce083c5a169b3ebd18279e976a4a7aa1d08a2b",
+   "tree_sha256": "76f35c4dc87b82cdd8ec400a85e24c675663b115c2ab35902df5ebefa7d0bfbd"
+  },
+  "x": {
+   "input_sha256": "163dcaca514784cad41e812d4f938eb6075e4afb0aefaf1408b0e5263053ed63",
+   "sha256": "d2a154f6a1c8081ccd0db3e430b6536d5e69d75d07e6b6f870e64fc367d45163",
+   "tool_commit": "55ce083c5a169b3ebd18279e976a4a7aa1d08a2b",
+   "tree_sha256": "76f35c4dc87b82cdd8ec400a85e24c675663b115c2ab35902df5ebefa7d0bfbd"
+  }
+ },
+ "counts_domain": {
+  "candidates": {
+   "input_sha256": "51abe34f84fc5bde1a0b4ac2d1f02e4e0a963f18b4749bdb29e7839d16b8cc89",
+   "sha256": "45c54fa96273151883b625dea04334c85499b9d7d96691e80697f7dbc8a6f847",
+   "tool_commit": "55ce083c5a169b3ebd18279e976a4a7aa1d08a2b",
+   "tree_sha256": "cf5d82436cd600f595114cbf8c2d5ea216fedf10a2436c6baf31ccd525c427c4"
+  },
+  "x": {
+   "input_sha256": "163dcaca514784cad41e812d4f938eb6075e4afb0aefaf1408b0e5263053ed63",
+   "sha256": "385afd2245d45faf7b6f78e1c3035d81f92211ddfe733f0a1dc76f5f37d097d9",
+   "tool_commit": "55ce083c5a169b3ebd18279e976a4a7aa1d08a2b",
+   "tree_sha256": "cf5d82436cd600f595114cbf8c2d5ea216fedf10a2436c6baf31ccd525c427c4"
+  }
+ },
+ "dropped_unreadable": 1,
+ "examples_missing": [],
+ "exclude": {
+  "sha256": "a3e657d1edf491245d8aef356035dd2436be5edf47af2ecfbf24bc7dd7d7eef5",
+  "strings": 15011
+ },
+ "files": {
+  "astro-add.tsv": {
+   "bytes": 118166,
+   "lines": 2050,
+   "sha256": "2f5d2975c25524d8b2abffd344a5fa64cf47689cb38489af8db229d8a32ce7f4"
+  },
+  "astro-boost.tsv": {
+   "bytes": 3422,
+   "lines": 56,
+   "sha256": "86fc1bd6e7445dcbd5293ba8f8e3f8871daa74595b393922dd7ac2ff33d992a4"
+  },
+  "astro-protect.tsv": {
+   "bytes": 13862,
+   "lines": 209,
+   "sha256": "e6a7897e6bcec517eded28013cd483021f1e4f9d3d5ef57f5a67e5923ae8d42d"
+  },
+  "astro-sources.tsv": {
+   "bytes": 90645,
+   "lines": 2017,
+   "sha256": "f7423a084bc679d23958b273971dfe4df31c5f1d473d906fdeaf40a25a51546b"
+  }
+ },
+ "mainland": {
+  "sha256": "aa71018d4e80281b69dbfc3507fe5608f4dedd077bf2c27b87d20bed9c1a920f",
+  "strings": 1648
+ },
+ "manual": {
+  "sha256": "b6402da1cfd6fc9ddf19ab09a4eb9149f505436d87efe3683cebd14df404f7f5",
+  "strings": 364
+ },
+ "pinned": [
+  "七政四餘",
+  "人類圖",
+  "偏印",
+  "偏財",
+  "凱龍",
+  "化忌",
+  "化權",
+  "化祿",
+  "化科",
+  "參宿",
+  "坎卦",
+  "大阿爾克那",
+  "太陽返照",
+  "奧修禪卡",
+  "官祿宮",
+  "房宿",
+  "斗宿",
+  "月孛",
+  "殺破狼",
+  "玄空飛星",
+  "空亡",
+  "紫微斗數",
+  "紫炁",
+  "羅喉",
+  "莉莉絲",
+  "薦骨回應",
+  "計都",
+  "軫宿",
+  "黑月莉莉絲"
+ ],
+ "protect_auto_rows": 188,
+ "protect_pin_rows": 19,
+ "protect_rows": 207,
+ "protect_sentences": {
+  "file": "sentences.txt",
+  "rows": 18,
+  "sha256": "0e00f227bb970d814b678d01e0a7b505739386f9bfcc8d7e4f12169bb9c1ec38"
+ },
+ "reading_paths": {
+  "dictionary": 4,
+  "heteronym": 943,
+  "single": 1069
+ },
+ "readings_overridden": 137,
+ "rows": 2050,
+ "sources": {
+  "A": 1938,
+  "manual": 135,
+  "wiki": 195
+ },
+ "stages": {
+  "admitted": 38085,
+  "below_threshold": 1296,
+  "boost_candidates": 801,
+  "boost_dropped_by_c_rule": 28,
+  "candidate_words": 5,
+  "candidates": 40190,
+  "dedupe_packs": 3,
+  "dedupe_sandhi_names": 4,
+  "dropped_already_right": 20011,
+  "dropped_boost_listed": 0,
+  "dropped_boost_x_not_fewer": 79,
+  "dropped_boost_x_not_fewer_wiki": 12,
+  "dropped_boost_x_other_pack": 3,
+  "dropped_by_c_rule": 69,
+  "dropped_same_reading": 173,
+  "dropped_same_reading_base": 0,
+  "dropped_x_not_fewer": 808,
+  "dropped_x_not_fewer_wiki": 17,
+  "dropped_x_other_pack": 21,
+  "excluded_by_astro_collisions_tsv": 11,
+  "excluded_by_exclude": 15011,
+  "passed_all_tree": 24454,
+  "passed_domain_tree": 38251,
+  "passed_pin_only": 6,
+  "passed_wiki": 748,
+  "pin_pack_dup": 3,
+  "pinned": 29,
+  "unreadable": 1
+ },
+ "thresholds": {
+  "all_tree": [
+   3,
+   10
+  ],
+  "domain_tree": [
+   2,
+   5
+  ],
+  "wiki": 50
+ },
+ "unresolved_collision_readings": 0,
+ "version": "2f5d2975",
+ "wiki_counts": [
+  {
+   "candidates_sha256": "51abe34f84fc5bde1a0b4ac2d1f02e4e0a963f18b4749bdb29e7839d16b8cc89",
+   "dump_sha256": "5db9052efe9ca97aa3da05ffe5b2f12c8ffe5e040f0a9d1ced82ec2fda5d7e2f",
+   "sha256": "d86d5c2fab32bca448510b386fb0cb4d3a5bc00d1dd74262267d811b63922e67",
+   "tool_commit": ""
+  },
+  {
+   "candidates_sha256": "163dcaca514784cad41e812d4f938eb6075e4afb0aefaf1408b0e5263053ed63",
+   "dump_sha256": "5db9052efe9ca97aa3da05ffe5b2f12c8ffe5e040f0a9d1ced82ec2fda5d7e2f",
+   "sha256": "9ed3b93dd13b5eaa53c97902a2aab75dad50b4eeb17edc87477bd2b79a72664a",
+   "tool_commit": ""
+  }
+ ],
+ "words": 2016
+}

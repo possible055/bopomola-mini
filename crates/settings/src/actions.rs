@@ -1,0 +1,92 @@
+//! Non-UI actions for `bopomola-mini-settings`: clear learning memory (pipe first,
+//! locked offline fallback only when host is not running), custom Double Pinyin scheme
+//! import/reset, and host status query.
+
+use crate::{clear_offline, helpers, pipe, shuangpin_store};
+use bopomola_config::{ProfileMode, SettingsStore};
+use bopomola_winutil::token;
+
+/// Result of clearing learned choice memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClearResult {
+    ClearedOnline,
+    ClearedOffline,
+    HostRefused,
+    Failed,
+}
+
+impl ClearResult {
+    pub fn is_ok(self) -> bool {
+        matches!(self, Self::ClearedOnline | Self::ClearedOffline)
+    }
+
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::ClearedOnline => "已清除選字記憶。",
+            Self::ClearedOffline => "常駐程序未啟動，已於離線模式清除選字記憶。",
+            Self::HostRefused => "常駐程序拒絕清除選字記憶，請確認執行權限。",
+            Self::Failed => "清除選字記憶失敗，請確認檔案存取權限。",
+        }
+    }
+}
+
+pub fn fetch_memory_status() -> String {
+    let cfg = token::process_facts().and_then(|me| pipe::get_config(&me));
+    helpers::memory_status_text(cfg)
+}
+
+pub fn clear_learning() -> ClearResult {
+    let Some(me) = token::process_facts() else {
+        return ClearResult::Failed;
+    };
+    match pipe::clear_learning_status(&me) {
+        pipe::ClearPipeResult::HostAnswered(true) => ClearResult::ClearedOnline,
+        pipe::ClearPipeResult::HostAnswered(false) => ClearResult::HostRefused,
+        pipe::ClearPipeResult::HostNotRunning => match clear_offline::clear() {
+            Some(()) => ClearResult::ClearedOffline,
+            None => ClearResult::Failed,
+        },
+        pipe::ClearPipeResult::Failed => ClearResult::Failed,
+    }
+}
+
+pub fn installed_shuangpin_state() -> (bool, String) {
+    match shuangpin_store::installed_name() {
+        Some(Some(name)) => (true, format!("自訂方案：{name}")),
+        Some(None) => (true, "自訂方案：已匯入".to_owned()),
+        None => (false, "目前未匯入自訂方案".to_owned()),
+    }
+}
+
+pub fn import_shuangpin_path(path: &str) -> Result<String, String> {
+    let wide: Vec<u16> = path.encode_utf16().collect();
+    match shuangpin_store::import(&wide) {
+        Ok(Some(name)) => Ok(format!("已匯入：{name}")),
+        Ok(None) => Ok("已匯入自訂雙拼方案。".to_owned()),
+        Err(e) => Err(e.message().to_owned()),
+    }
+}
+
+pub fn reset_shuangpin() -> String {
+    let bits = shuangpin_store::reset();
+    let reg_ok = bits & shuangpin_store::RESET_REGISTRY_WRITTEN != 0;
+    let files_ok = bits & shuangpin_store::RESET_FILES_REMOVED != 0;
+    match (reg_ok, files_ok) {
+        (true, true) => "已還原為微軟雙拼。".to_owned(),
+        (true, false) => "已切回微軟雙拼，但舊檔案無法移除。".to_owned(),
+        _ => "還原雙拼方案失敗。".to_owned(),
+    }
+}
+
+pub fn format_app_profiles(store: &dyn SettingsStore) -> Vec<(String, u8)> {
+    store.app_profiles().into_iter().collect()
+}
+
+pub fn update_app_profile(store: &dyn SettingsStore, exe: &str, mode_code: i32) -> Result<(), String> {
+    let mode = match mode_code {
+        0 => Some(ProfileMode::Chat),
+        1 => Some(ProfileMode::Formal),
+        _ => None,
+    };
+    store.set_app_profile(exe.trim(), mode).map_err(|_| "應用程式名稱無效或已達上限。".to_owned())
+}

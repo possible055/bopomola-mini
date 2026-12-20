@@ -1,0 +1,355 @@
+use super::pred_job::{PredJob, PredResult};
+use super::sinit::Stretch;
+use crate::colloquial::{self, Colloquial};
+use crate::engine::composition::PathWord;
+use crate::engine::flypy::{FlypyCandView, FlypyDecodedWord};
+use crate::engine::{Engine, EngineError, Layout, Output};
+use crate::tinylm::{Learning, RerankLevel, TinyLm, TOPK};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+/// docs/spec/semantic-rerank.md §6.2: one counter for the whole process, so a job of one engine never matches another engine, nor an engine
+/// built later at the same address.
+static GENERATION: AtomicU64 = AtomicU64::new(1);
+
+pub(in crate::engine) fn next_generation() -> u64 {
+    GENERATION.fetch_add(1, Ordering::Relaxed)
+}
+
+/// A word of a job's path as `PathWord` keeps it: (word, lp, demotion delta, syllables, SINIT marker).
+pub(in crate::engine) type JobWord = (String, f64, f64, usize, bool, bool);
+
+/// What the small model has to rerank after one change of the composition (docs/spec/semantic-rerank.md §6.1): only owned data and the model, never
+/// a borrow of the engine, so it can run on another thread and outlive the engine. Holds input text, so no `Debug`.
+pub struct RerankJob {
+    pub(in crate::engine) generation: u64,
+    pub(in crate::engine) model: Arc<TinyLm>,
+    /// The profile's (alpha, tau, delta) at the engine's rerank level when the job was made (docs/spec/semantic-rerank.md §7): an own
+    /// Copy value, so a later level or profile change never reaches a job already made (it is stale anyway).
+    pub(in crate::engine) params: (f64, f64, f64),
+    /// The colloquial term (docs/spec/semantic-rerank.md §4), decided when the job was made: `Some` only for chat (any
+    /// strength) and the small model the term was measured with. `None`: the plain `rerank` with `params`.
+    pub(in crate::engine) colloquial: Option<Arc<Colloquial>>,
+    /// The engine's rerank level when the job was made (docs/spec/semantic-rerank.md §4.4): the colloquial term uses that
+    /// level's (alpha, tau, delta), and its fallback the header triple of that level. Copy, like `params`.
+    pub(in crate::engine) level: RerankLevel,
+    /// 1, or the tests' override (`Engine::set_eps_sinit`) when the job was made: the factor on `EPS_SINIT_FINE`, `EPS_SINIT_MID` and `EPS_SINIT_COARSE`, the sizes of the learning term of the fused score.
+    pub(in crate::engine) eps_sinit: f64,
+    /// The engine's left context when the job was made: its Han tail (`Engine::left`), or for a model declaring a left-context length L
+    /// the last L characters of `Engine::left_full` (docs/spec/semantic-rerank.md §5.2; nothing longer is copied into a job).
+    pub(in crate::engine) left: String,
+    pub(in crate::engine) stretches: Vec<Stretch>,
+    /// docs/spec/semantic-rerank.md §2.4: the engine's row-split pool when the job was made (`Engine::set_rerank_pool`; `None`: one thread),
+    /// copied here because the job never reads the engine again. `run` puts it in its thread's scope.
+    pub(in crate::engine) pool: Option<&'static crate::tinylm::rowpool::Pool>,
+    /// docs/spec/prediction.md §3.3 step 8: counts this job in `model`'s pending rerank jobs from the moment it is made until it has run (or is
+    /// dropped unrun), so the prediction row leaves the model alone meanwhile. Holds no text.
+    pub(in crate::engine) pending: crate::tinylm::RerankPending,
+}
+
+/// One stretch's choice: index into the job's paths, and that path when it is not the first.
+pub(in crate::engine) struct Choice {
+    pub(in crate::engine) at: usize,
+    /// The words `path` must still hold at `at..` (the path currently shown in `Engine::path`).
+    pub(in crate::engine) expect: Vec<String>,
+    pub(in crate::engine) pick: usize,
+    /// Index in `paths` currently shown on screen when this job was created.
+    pub(in crate::engine) shown: usize,
+    pub(in crate::engine) words: Vec<JobWord>,
+    /// The context key the stretch was scored with.
+    pub(in crate::engine) key: String,
+    /// A SINIT learned candidate led the stretch (`b_0 > 0`) and the choice is one with none (`b == 0`): the semantic correction undid the learning.
+    pub(in crate::engine) overturned: bool,
+    /// Evaluation only: for a stretch with a SINIT learned candidate the small model scored, (`ng[0] - ng[i]`, `alpha * (ll[0] - ll[i])`) of the
+    /// best-ranked learned candidate `i` (the anchor itself: (0, 0)); `alpha` is the strength's cell when the colloquial term applies, else the header's.
+    pub(in crate::engine) sinit_diag: Option<(f64, f64)>,
+}
+
+/// The output of `RerankJob::run`, for `Engine::apply_rerank`. Holds input text, so no `Debug`.
+pub struct RerankResult {
+    pub(in crate::engine) generation: u64,
+    pub(in crate::engine) choices: Vec<Choice>,
+}
+
+impl RerankJob {
+    /// docs/spec/semantic-rerank.md §6.3: `TinyLm::rerank` on every stretch in order; a candidate longer than the model's context keeps the first.
+    /// A stretch's context key is `context_key` of the left context and the text before it as it will be shown,
+    /// i.e. with the earlier stretches' chosen candidates (one stretch: the n-gram text before it, as before). A model declaring a
+    /// left-context length L (SJTL0005) gets the last L characters of that same text instead, not through `context_key`
+    /// (`TinyLm::key_for_len`, docs/spec/semantic-rerank.md §5.2).
+    ///
+    /// docs/spec/semantic-rerank.md §3.1.1: with a non-empty `order` the rerank sees the candidates, words, scores `ng + bonus`, `b` and `masked` in that
+    /// order (put together here, once per stretch): the gate, the colloquial term, the fusion, delta and the learning term all take the new first
+    /// candidate as the anchor, and the chosen position is mapped back to a `paths` index (a position outside `order` is no choice: the new first).
+    /// An error of the small model keeps `paths[0]`, the decoder's first, before any mapping. With an empty `order` every list is the stretch's own.
+    ///
+    /// The small model's not-transposed products go to the job's row-split pool when it has one (docs/spec/semantic-rerank.md §2.4): the same
+    /// bits as on one thread.
+    pub fn run(&self) -> RerankResult {
+        // docs/spec/prediction.md §3.3 step 8: no longer pending once it has run, on every way out (a panic included). A job may run again
+        // (`shanjie_rerank_run`); every run counts itself while it runs, so the first run's release does not let the row take the model.
+        struct Ran<'a>(&'a crate::tinylm::RerankPending);
+        impl Drop for Ran<'_> {
+            fn drop(&mut self) {
+                self.0.release();
+            }
+        }
+        let _active = crate::tinylm::RerankPending::new(&self.model);
+        let _ran = Ran(&self.pending);
+        crate::tinylm::rowpool::scope(self.pool, || self.run_scoped())
+    }
+
+    pub(in crate::engine) fn run_scoped(&self) -> RerankResult {
+        let mut before = self.left.clone();
+        let choices = self
+            .stretches
+            .iter()
+            .map(|s| {
+                before.push_str(&s.gap);
+                let surfaces: Vec<String> = s.paths.iter().map(|p| p.iter().map(|w| w.0.as_str()).collect()).collect();
+                // The rerank's view: `paths` indices in the order the rerank sees them, and the lists in that order.
+                let view: Vec<usize> = if s.order.is_empty() { (0..s.paths.len()).collect() } else { s.order.clone() };
+                let ng: Vec<f64> = if s.order.is_empty() {
+                    s.ng.clone()
+                } else {
+                    view.iter().map(|&i| s.ng[i] + s.bonus[i]).collect()
+                };
+                let b: Vec<f64> = view.iter().map(|&i| s.b.get(i).copied().unwrap_or(0.0)).collect();
+                let masked: Vec<bool> = view.iter().map(|&i| s.masked.get(i).copied().unwrap_or(false)).collect();
+                let broken: Vec<u16> = view.iter().map(|&i| s.broken_curated.get(i).copied().unwrap_or(0)).collect();
+                let cands: Vec<&str> = view.iter().map(|&i| surfaces[i].as_str()).collect();
+                // The key of a boundary-format model depends on the longest candidate the rerank scores (docs/spec/semantic-rerank.md §5.2).
+                let key = self
+                    .model
+                    .key_for_len(&before, cands.iter().take(TOPK).map(|c| c.chars().count()).max().unwrap_or(0));
+                let learn = Learning { layer: s.layer, b: b.clone(), scale: self.eps_sinit };
+                let alpha = if self.colloquial.is_some() { colloquial::cell(self.level).0 } else { self.params.0 };
+                let picked = match &self.colloquial {
+                    Some(co) => {
+                        let words: Vec<Vec<&str>> =
+                            view.iter().map(|&i| s.paths[i].iter().map(|w| w.0.as_str()).collect()).collect();
+                        self.model.rerank_colloquial_with_broken(
+                            &ng, &cands, &words, &key, co, self.level, &masked, &learn, &broken,
+                        )
+                    }
+                    None => self.model.rerank_with_broken(&ng, &cands, &key, self.params, &masked, &learn, &broken),
+                };
+                // (`paths` index, position in the view, the LLs); an error keeps the decoder's first and is no choice of the model.
+                let (pick, at, ll) = match picked {
+                    Ok((p, ll)) => match view.get(p) {
+                        Some(&i) => (i, p, ll),
+                        None => (view[0], 0, ll),
+                    },
+                    Err(_) => (0, 0, None),
+                };
+                let sinit_diag = ll.as_ref().and_then(|ll| {
+                    let i = b.iter().position(|&b| b > 0.0)?;
+                    Some((ng[0] - ng[i], alpha * (ll[0] - ll[i])))
+                });
+                let pick = if pick < s.paths.len() { pick } else { 0 };
+                before.push_str(&surfaces[pick]);
+                let words = if pick == s.shown { Vec::new() } else { s.paths[pick].clone() };
+                let expect = s.paths[s.shown].iter().map(|w| w.0.clone()).collect();
+                let overturned = b.first().is_some_and(|&b0| b0 > 0.0) && b[at] == 0.0;
+                Choice { at: s.at, expect, pick, shown: s.shown, words, key, overturned, sinit_diag }
+            })
+            .collect();
+        RerankResult { generation: self.generation, choices }
+    }
+
+    /// Test hook: every stretch's `lm::pool_order` (indices into the candidates of `candidates()`, the rerank's first candidate first; empty when the
+    /// pool is not reordered). Rust only, not in shanjie.h.
+    pub fn pool_order(&self) -> Vec<Vec<usize>> {
+        self.stretches.iter().map(|s| s.order.clone()).collect()
+    }
+
+    /// Test hook: every stretch's context recurrence weight on the pool (`RecurGrams::pool_bonus`), in the candidates' order. Rust only, not in shanjie.h.
+    pub fn pool_bonus(&self) -> Vec<Vec<f64>> {
+        self.stretches.iter().map(|s| s.bonus.clone()).collect()
+    }
+
+    /// Every stretch's candidate texts, in the job's order (the n-gram first, then the rest of the pool): what the small model is asked
+    /// to choose among. The tests read it; the job does not change.
+    pub fn candidates(&self) -> Vec<Vec<String>> {
+        self.stretches
+            .iter()
+            .map(|s| s.paths.iter().map(|p| p.iter().map(|w| w.0.as_str()).collect()).collect())
+            .collect()
+    }
+
+    /// Every stretch's SINIT weights `b_i`, in the candidates' order (docs/spec/learning.md §7.4); the tests read them, the job does not change.
+    pub fn sinit_weights(&self) -> Vec<Vec<f64>> {
+        self.stretches.iter().map(|s| s.b.clone()).collect()
+    }
+
+    /// Every stretch's n-gram scores of its candidates, in the candidates' order (what the unlifted pool of docs/spec/learning.md §7.2 is tested against); the tests
+    /// read them, the job does not change.
+    pub fn ng_scores(&self) -> Vec<Vec<f64>> {
+        self.stretches.iter().map(|s| s.ng.clone()).collect()
+    }
+
+    /// The most characters any candidate of any stretch has (composition-cap: at most `ctx - 3`, so none ends in `TooLong`).
+    pub fn max_candidate_chars(&self) -> usize {
+        self.stretches
+            .iter()
+            .flat_map(|s| &s.paths)
+            .map(|p| p.iter().map(|w| w.0.chars().count()).sum())
+            .max()
+            .unwrap_or(0)
+    }
+}
+
+impl RerankResult {
+    /// The chosen index of each stretch, in composition order (0 = the n-gram first).
+    pub fn picks(&self) -> Vec<usize> {
+        self.choices.iter().map(|c| c.pick).collect()
+    }
+
+    /// How many stretches the semantic correction took a SINIT learned candidate away from (`Choice::overturned`); the evaluation replay counts it.
+    pub fn sinit_overturned(&self) -> usize {
+        self.choices.iter().filter(|c| c.overturned).count()
+    }
+
+    /// Evaluation only (`shanjie-replay --sinit-stretches`): `Choice::sinit_diag` of every stretch that has one, in composition order.
+    pub fn sinit_diag(&self) -> Vec<(f64, f64)> {
+        self.choices.iter().filter_map(|c| c.sinit_diag).collect()
+    }
+
+    /// The context key each stretch was scored with, in composition order (holds input text: never log it).
+    pub fn keys(&self) -> Vec<String> {
+        self.choices.iter().map(|c| c.key.clone()).collect()
+    }
+}
+
+// docs/spec/semantic-rerank.md §6.3: the thread guarantees come from the types themselves, never from an `unsafe impl`.
+const _: () = {
+    fn send<T: Send>() {}
+    fn sync<T: Sync>() {}
+    #[allow(dead_code)]
+    fn assertions() {
+        send::<TinyLm>();
+        sync::<TinyLm>();
+        send::<RerankJob>();
+        send::<RerankResult>();
+        // docs/spec/prediction.md §12.1: the prediction row's job runs on another thread, so it holds only what is `Send`.
+        send::<PredJob>();
+        send::<PredResult>();
+    }
+};
+
+impl Engine {
+    /// The job of the last change, if it has one (none without a model, with rerank or demotion off, or with nothing to rerank).
+    pub fn take_rerank_job(&mut self) -> Option<RerankJob> {
+        self.rerank_job.take()
+    }
+
+    /// docs/spec/semantic-rerank.md §6.4: puts the chosen paths into the composition and returns the new output. `None` (nothing changes) when the
+    /// result is stale (another decode since the job, docs/spec/semantic-rerank.md §6.2), `path` no longer holds the words the job was
+    /// made from at every stretch (e.g. the same job's other result was applied), the candidate window is open, the
+    /// prediction row is entered, or every stretch kept its first path. Syllables, cursor, fixed words and the candidate window
+    /// are not touched; the prediction row is recomputed only when one is showing (a row the key rules cleared stays cleared).
+    pub fn apply_rerank(&mut self, r: RerankResult) -> Result<Option<Output>, EngineError> {
+        let cands_ok = self.punct_popup.is_none()
+            && match self.layout {
+                Layout::Flypy => {
+                    self.flypy.en_run.is_empty()
+                        && self.cands.as_ref().is_none_or(|c| c.sel == 0 && c.first == 0 && !c.expanded)
+                }
+                Layout::Pinyin => self.pinyin.sel == 0 && self.pinyin.has_cands(),
+                _ => self.cands.is_none(),
+            };
+        if r.generation != self.generation || !cands_ok || self.pred_sel.is_some() {
+            return Ok(None);
+        }
+        let holds = |c: &Choice| {
+            self.path.get(c.at..c.at + c.expect.len()).is_some_and(|ws| ws.iter().map(|w| &w.word).eq(c.expect.iter()))
+        };
+        if !r.choices.iter().all(holds) {
+            return Ok(None);
+        }
+        let changes: Vec<Choice> = r.choices.into_iter().filter(|c| c.pick != c.shown).collect();
+        if changes.is_empty() {
+            return Ok(None);
+        }
+        let flypy_pick = self.flypy.rerank_readings.get(changes[0].pick).cloned();
+        let pinyin_pick = changes[0].pick;
+        // docs/spec/prediction.md §12.4: a row still owed is computed from the path as it is now, before the path changes, so the test below (is there a
+        // row to recompute) answers as it does without `set_pred_async`.
+        self.catch_up_pred();
+        // Renew generation once a change is committed so re-applying the same job (even if re-run via C ABI) is always SHANJIE_NO_CHANGE.
+        self.generation = next_generation();
+        // Right to left, so the earlier ranges still point at their words.
+        for c in changes.into_iter().rev() {
+            self.path.splice(
+                c.at..c.at + c.expect.len(),
+                c.words.into_iter().map(|(word, lp, delta, syllables, sinit, mixed)| PathWord {
+                    word,
+                    lp,
+                    sinit,
+                    is_punct: false,
+                    delta,
+                    syllables,
+                    mixed,
+                }),
+            );
+        }
+        if self.layout == Layout::Flypy {
+            self.flypy_restore_last_en_own();
+            let decoded_text: String = self.path.iter().map(|p| p.word.as_str()).collect();
+            self.flypy.decoded = match flypy_pick {
+                Some(words_with_r) => words_with_r
+                    .into_iter()
+                    .map(|(word, span_len, reading, is_mixed)| FlypyDecodedWord { word, span_len, reading, is_mixed })
+                    .collect(),
+                None => self
+                    .path
+                    .iter()
+                    .map(|p| FlypyDecodedWord {
+                        word: p.word.clone(),
+                        span_len: p.syllables,
+                        reading: Vec::new(),
+                        is_mixed: p.mixed,
+                    })
+                    .collect(),
+            };
+            self.flypy_sync_mixed_casing();
+            self.flypy.preedit_unconfirmed = format!("{decoded_text}{}", self.flypy.trailing_raw);
+            let view = self.cands.as_ref().map_or(
+                FlypyCandView {
+                    vertical: self.cand_vertical,
+                    ms: self.key_scheme == 1,
+                    win_expand: self.vertical_expand,
+                },
+                |c| FlypyCandView { vertical: c.vertical, ms: c.ms, win_expand: c.win_expand },
+            );
+            let segs = crate::flypy::segment_with(&self.shuangpin_scheme, &self.flypy.raw_buf);
+            let total_span: usize = self.flypy.decoded.iter().map(|w| w.span_len).sum();
+            let decoded_n = total_span.min(crate::flypy::valid_prefix_len(&segs));
+            let promo = self.rebuild_flypy_cands(&segs, decoded_n, &decoded_text, None, view);
+            if let Some((word, new_consumed)) = self.flypy_apply_cand_promo(promo, segs.len()) {
+                if new_consumed == 0 {
+                    self.flypy.preedit_unconfirmed = self.flypy.raw_buf.clone();
+                } else {
+                    self.flypy.trailing_raw.clear();
+                    self.flypy.preedit_unconfirmed = word;
+                }
+            }
+            return self.handled().map(Some);
+        }
+        if self.layout == Layout::Pinyin {
+            if pinyin_pick < self.pinyin.rerank_pool.len() {
+                self.pinyin.rerank_pool[..=pinyin_pick].rotate_right(1);
+                self.pinyin.rebuild_cands();
+            }
+            return self.handled().map(Some);
+        }
+        // `refresh_lm` builds the display from exactly the strings of `path`.
+        self.display = self.path.iter().map(|p| p.word.as_str()).collect();
+        self.prev_reranked = true;
+        self.mixed_sync(); // docs/spec/english-mixed.md §4.4: the token's writing follows the path the rerank chose
+        if !self.pred.is_empty() {
+            self.refresh_pred();
+        }
+        self.handled().map(Some)
+    }
+}

@@ -1,0 +1,166 @@
+# Pre-commit / pre-push configuration for BopoMola Mini (prek >= 0.6).
+# Uses only `repo: builtin` (Rust-native inside prek) and `repo: local` (local toolchain)
+# so hook execution has zero unpinned external Git repository dependencies.
+#
+# Stage split:
+#   - pre-commit: offline local quality gate (hygiene, secrets, checksums, fmt, lines, x64 clippy, tests)
+#   - pre-push:   push-time checks (full git history scan, online RustSec advisories, 32-bit i686 clippy)
+
+minimum_prek_version: "0.6.0"
+default_install_hook_types: [pre-commit, pre-push]
+default_stages: [pre-commit]
+fail_fast: false
+
+repos:
+  # ---------------------------------------------------------------------------
+  # 1. File hygiene (pre-commit, parallel at priority 10)
+  # ---------------------------------------------------------------------------
+  - repo: builtin
+    hooks:
+      - id: check-merge-conflict
+        name: "[hygiene] merge conflicts"
+        args: ["--assume-in-merge"]
+        stages: [pre-commit]
+        groups: [hygiene]
+        priority: 10
+
+      - id: fix-byte-order-marker
+        name: "[hygiene] no utf-8 bom"
+        args: ["--check"]
+        stages: [pre-commit]
+        groups: [hygiene]
+        priority: 10
+
+      # .gitattributes requires LF; CRLF silently breaks data/lexicon/digits.tsv and byte-exact fixtures.
+      - id: deny-pattern
+        alias: forbid-crlf-data
+        name: "[hygiene] lf line endings (data & fixtures)"
+        types: [text]
+        args: ["-m", "--", '\r']
+        files: ^(data/|crates/engine/tests/fixtures/)
+        stages: [pre-commit]
+        groups: [hygiene]
+        priority: 10
+
+      - id: check-added-large-files
+        name: "[hygiene] file size (<=1 MiB)"
+        args: ["--maxkb=1024"]
+        exclude: ^data/(lexicon|packs)/
+        stages: [pre-commit]
+        groups: [hygiene]
+        priority: 10
+
+      - id: deny-filename-pattern
+        alias: forbid-sensitive-and-binary-files
+        name: "[hygiene] no secrets or binary models"
+        args:
+          - "-i"
+          - "--"
+          - '(^|/)(\.env(\..+)?|.*\.(pfx|p12|pem|key|jks|keystore|kdbx|snk|cer|der)|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?)$'
+          - '\.sj(lm|kn|t3|tl|c|lx|pi|li)$'
+        exclude: '(^|/)\.env\.(example|sample|template)$'
+        stages: [pre-commit]
+        groups: [hygiene]
+        priority: 10
+
+  # ---------------------------------------------------------------------------
+  # 2. Local toolchain: security, data integrity, Rust lint & tests
+  # ---------------------------------------------------------------------------
+  - repo: local
+    hooks:
+      # --- pre-commit (fast, offline, parallel at priority 20) ---
+      - id: gitleaks-staged
+        name: "[security] gitleaks (staged)"
+        language: system
+        entry: gitleaks git --staged --redact --no-banner
+        always_run: true
+        pass_filenames: false
+        groups: [security]
+        priority: 20
+
+      - id: verify-data-checksums
+        name: "[data] sha-256 checksums"
+        language: system
+        entry: pwsh -NoProfile -NonInteractive -File scripts/verify-checksums.ps1
+        files: ^(data/(models\.tsv|opencc/.*)|scripts/verify-checksums\.ps1)$
+        pass_filenames: false
+        groups: [data]
+        priority: 20
+
+      - id: rustfmt
+        name: "[rust] fmt"
+        language: system
+        entry: rustfmt --config-path rustfmt.toml --check
+        types: [rust]
+        files: ^crates/.*\.rs$
+        groups: [rust]
+        priority: 20
+
+      - id: check-file-lines
+        name: "[rust] file line limit (<=1000)"
+        language: system
+        entry: pwsh -NoProfile -NonInteractive -File scripts/check-file-lines.ps1
+        types: [rust]
+        files: ^crates/.*\.rs$
+        pass_filenames: false
+        groups: [rust]
+        priority: 20
+
+      # --- pre-commit: Cargo checks (serialized to avoid target/ lock contention) ---
+      - id: cargo-clippy-x64
+        name: "[rust] clippy (x64)"
+        language: system
+        entry: cargo clippy --workspace --all-targets --locked -- -D warnings
+        files: &rust_inputs (\.(rs|slint)|(^|/)Cargo\.toml|^Cargo\.lock|^\.cargo/config\.toml|^assets/shanjie\.ico)$
+        pass_filenames: false
+        groups: [rust]
+        priority: 30
+
+      - id: cargo-test
+        name: "[rust] test (workspace)"
+        language: system
+        entry: cargo test --locked -p bopomola-shuangpin -p bopomola-protocol -p bopomola-config -p bopomola-winutil -p bopomola-winres -p bopomola-host -p bopomola-settings -p bopomola-tip -- --test-threads=1
+        files: *rust_inputs
+        pass_filenames: false
+        groups: [rust]
+        priority: 40
+
+      - id: cargo-test-engine-smoke
+        name: "[rust] test (engine smoke & index)"
+        language: system
+        entry: pwsh -NoProfile -NonInteractive -Command "cargo test --locked -p bopomola-engine --test smoke; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; cargo test --locked -p bopomola-devtool --test index_build"
+        files: ^(crates/(engine|devtool|shuangpin)/.*|data/lexicon/.*|Cargo\.(toml|lock))$
+        pass_filenames: false
+        groups: [rust]
+        priority: 41
+
+      # --- pre-push: full history scan, online advisories, and 32-bit WOW64 target ---
+      - id: gitleaks-history
+        name: "[security] gitleaks (history)"
+        language: system
+        entry: gitleaks git --redact --no-banner
+        always_run: true
+        pass_filenames: false
+        stages: [pre-push]
+        groups: [security]
+        priority: 10
+
+      - id: cargo-deny
+        name: "[rust] cargo deny"
+        language: system
+        entry: cargo deny --locked check --hide-inclusion-graph advisories sources bans licenses
+        files: ((^|/)Cargo\.toml|^Cargo\.lock|^deny\.toml|^\.cargo/config\.toml)$
+        pass_filenames: false
+        stages: [pre-push]
+        groups: [rust, security]
+        priority: 20
+
+      - id: cargo-clippy-i686
+        name: "[rust] clippy (i686)"
+        language: system
+        entry: cargo clippy --locked --target i686-pc-windows-msvc -p bopomola-tip --all-targets -- -D warnings
+        files: *rust_inputs
+        pass_filenames: false
+        stages: [pre-push]
+        groups: [rust]
+        priority: 30

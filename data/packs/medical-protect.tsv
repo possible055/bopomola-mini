@@ -1,0 +1,14 @@
+# Rerank-protect table of the medical pack (docs/spec/lexicon-and-packs.md §2.12, §10); loaded only while the pack is on, same columns as
+# data/lexicon/rerank-protect.tsv: the pack's pinned words, which the semantic rerank may not take out of the n-gram's first choice.
+苯二氮平	ㄅㄣˇ ㄦˋ ㄉㄢˋ ㄆㄧㄥˊ	pin
+迪維舒	ㄉㄧˊ ㄨㄟˊ ㄕㄨ	pin; X=迪為書
+樂比克	ㄌㄜˋ ㄅㄧˇ ㄎㄜˋ	pin
+利福全	ㄌㄧˋ ㄈㄨˊ ㄑㄩㄢˊ	pin
+心超	ㄒㄧㄣ ㄔㄠ	pin; X=新鈔
+心測	ㄒㄧㄣ ㄘㄜˋ	pin; X=新側
+瘦瘦筆	ㄕㄡˋ ㄕㄡˋ ㄅㄧˇ	pin
+瘦瘦針	ㄕㄡˋ ㄕㄡˋ ㄓㄣ	pin
+贊安諾	ㄗㄢˋ ㄢ ㄋㄨㄛˋ	pin
+蘇拉通	ㄙㄨ ㄌㄚ ㄊㄨㄥ	pin
+安得卡	ㄢ ㄉㄜˊ ㄎㄚˇ	pin; X=安德卡
+益斯得	ㄧˋ ㄙ ㄉㄜˊ	pin; X=意思得

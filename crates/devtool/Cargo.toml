@@ -1,0 +1,12 @@
+[package]
+name = "bopomola-devtool"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "shanjie-eval"
+path = "src/main.rs"
+
+[dependencies]
+bopomola-engine = { path = "../engine" }

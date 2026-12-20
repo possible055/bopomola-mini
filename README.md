@@ -1,0 +1,166 @@
+# BopoMola Mini（善解 Mini）
+
+Windows 的智慧注音輸入法。依整句前後文選字，可以直接中英混打，所有運算都在你的電腦上完成。
+
+> **非官方版本。** 本專案修改自 [BopoMola（善解輸入法）](https://github.com/Nanako0129/BopoMola)，與原作者無關。使用上的問題請勿回報給原作者。
+
+## 這是什麼
+
+善解 Mini 是善解輸入法的 Windows 精簡版。它沿用原版的選字核心、詞庫與語言模型，拿掉其他平台的程式和自動更新等周邊功能。
+
+支援標準注音、倚天注音、雙拼和漢語拼音，64 位元與 32 位元的應用程式都能使用。
+
+## 為什麼要用
+
+- **整句選字**：依前後文挑選同音字，打字稍停時再用小型語言模型校正一次。
+- **中英混打**：不必切換輸入法就能夾雜英文，並保留你輸入的大小寫。
+- **預測與補完**：組字時列出接續的詞和英文單字。
+- **台灣用語**：內建台灣常用詞與地名、機構名稱，另有 ACG、資訊科技、醫療、法律等 9 個詞包可以開關。
+- **記住你的選字**：改選過的字會依前後文記錄，只存在本機。
+- **不需要網路**：選字、預測和記憶都在本機執行，輸入內容不會上傳。
+- **可以和原版並存**：設定、選字記憶與安裝位置都各自獨立。
+
+需要 macOS、Linux、ARM64、現成的安裝檔或自動更新時，請改用[原版善解](https://bopomola.dev/)。
+
+## 系統需求
+
+- Windows 10 22H2 或 Windows 11，x64 處理器
+- 約 310 MB 的安裝空間
+- 安裝與移除時需要系統管理員權限
+
+## 安裝
+
+目前沒有現成的安裝檔，需要自行建置。
+
+### 1. 準備工具
+
+- [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows)
+- [Rust](https://rustup.rs/)，以及 Visual Studio Build Tools 的「使用 C++ 的桌面開發」
+- [GitHub CLI](https://cli.github.com/)，用來下載模型，第一次使用前先執行 `gh auth login`
+
+接著加入 32 位元的建置目標：
+
+```powershell
+rustup target add i686-pc-windows-msvc
+```
+
+### 2. 下載模型並建置
+
+在專案資料夾執行：
+
+```powershell
+pwsh scripts\fetch-models.ps1
+```
+
+```powershell
+pwsh scripts\build.ps1
+```
+
+### 3. 安裝
+
+以**系統管理員身分**開啟 PowerShell 7，在專案資料夾執行：
+
+```powershell
+pwsh scripts\install.ps1
+```
+
+預設安裝到 `C:\Program Files\BopoMola Mini`。可以加上的參數：
+
+| 參數 | 用途 |
+| :--- | :--- |
+| `-InstallDir <路徑>` | 安裝到其他資料夾 |
+| `-CopyUpstreamLearning` | 第一次安裝時，複製原版善解的選字記憶 |
+
+### 更新
+
+取得新版原始碼後，重新執行步驟 2 和 3，再登出並登入 Windows。設定和選字記憶會保留。
+
+## 使用
+
+按 `Win` + 空白鍵，選擇「善解 Mini」。清單裡沒有的話，到 Windows 設定的「時間與語言 → 語言與地區」，在繁體中文的語言選項裡新增鍵盤。
+
+### 常用按鍵
+
+以下是標準注音搭配預設按鍵習慣（微軟新注音）的操作。
+
+| 按鍵 | 作用 |
+| :--- | :--- |
+| `↓` | 開啟候選字 |
+| `Tab` | 進入預測列，再按 `Enter` 或數字鍵選用 |
+| `Enter` | 送出目前的內容，未完成的注音也會一起送出 |
+| `Esc` | 取消未完成的注音，或清空正在組的字 |
+| 單按 `Shift` | 切換中文與英文 |
+| `Ctrl` + `Alt` + `G` | 切換繁體與簡體輸出 |
+
+### 中英混打
+
+直接輸入英文即可，大多數情況會自動判斷。還沒按聲調或空白鍵時，如果輸入的小寫字母正好是英文單字，這個字會出現在預測列的第一項，按 `Tab` 再按 `Enter` 就能選用。
+
+### 調整設定
+
+在工作列的善解 Mini 圖示按右鍵，選「善解 Mini 設定…」。可以調整鍵盤排列、按鍵習慣、標點、模糊音、詞包和候選窗外觀，也可以清除選字記憶。
+
+## 移除
+
+1. 以**系統管理員身分**開啟 PowerShell 7，在專案資料夾執行：
+
+   ```powershell
+   pwsh scripts\install.ps1 -Uninstall
+   ```
+
+   這會移除輸入法的註冊並取消開機啟動。安裝時用過 `-InstallDir` 的話，這裡要加上相同的路徑。
+
+2. 重新啟動電腦，再以系統管理員身分刪除安裝資料夾：
+
+   ```powershell
+   Remove-Item -Recurse -Force "C:\Program Files\BopoMola Mini"
+   ```
+
+3. 以上步驟會保留個人資料。不打算再使用的話，可以刪除選字記憶和設定，**刪除後無法復原**：
+
+   ```powershell
+   Remove-Item -Recurse -Force "$env:LOCALAPPDATA\BopoMolaMini"
+   ```
+
+   ```powershell
+   Remove-Item -Recurse -Force "HKCU:\Software\BopoMolaMini"
+   ```
+
+移除善解 Mini 不會影響原版善解。
+
+## 隱私
+
+- 輸入內容只在本機處理。只有建置時下載模型和套件需要連線。
+- 選字記憶存放在 `%LOCALAPPDATA%\BopoMolaMini\learning\`，隨時可以從設定程式清除。
+- 密碼欄不顯示候選，也不記憶。登入、電子郵件和私密欄位，以及常見的密碼管理程式，同樣不記憶。
+
+## 已知限制
+
+- 程式沒有數位簽章，也不會自動更新。
+- 不支援 ARM64 和 32 位元的 Windows。
+- 設定裡的「Shift+Enter 僅送出不換行」目前沒有作用。
+
+## 參與開發
+
+程式架構與修改規則見 [docs/architecture.md](docs/architecture.md)。提交前的檢查使用 [prek](https://github.com/j178/prek)，需要另外安裝 `gitleaks` 和 `cargo-deny`，clone 後執行一次：
+
+```powershell
+prek install --force
+```
+
+## 授權與致謝
+
+本專案的程式碼採用 [Apache License 2.0](LICENSE)，與上游相同。
+
+**上游專案：** [BopoMola（善解輸入法）](https://github.com/Nanako0129/BopoMola)，Copyright 2026 Nanako0129 and BopoMola contributors。選字核心、語言模型、詞庫與詞包都來自上游，感謝原作者與所有貢獻者。
+
+詞庫、模型和其他元件**不全是 Apache-2.0**，再散布時請遵守各自的條款：
+
+| 內容 | 授權 |
+| :--- | :--- |
+| 語言模型 | CC BY-SA 4.0 |
+| 詞庫與詞包 | 依檔案而異，包括 MIT、CC BY-SA 4.0、CC0 1.0、CC BY-ND 3.0 TW 和政府資料開放授權條款 |
+| OpenCC 繁簡對照表 | Apache-2.0 |
+| [Slint](https://slint.dev/)（設定程式的介面） | [Slint Royalty-free License 2.0](LICENSES/Slint-Royalty-free-2.0.md) |
+
+資料來源包括小麥注音、libtabe、新酷音、OpenCC、CC-CEDICT、教育部辭典，以及 Wikipedia 與 Wiktionary 的貢獻者。完整清單與署名見 [LICENSES/data.md](LICENSES/data.md)，第三方授權全文見 [LICENSES/THIRD-PARTY-NOTICES.txt](LICENSES/THIRD-PARTY-NOTICES.txt)。

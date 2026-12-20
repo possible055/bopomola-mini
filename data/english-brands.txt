@@ -1,0 +1,3637 @@
+# english-brands.txt | CC0 | written by tools/build_english.py lists | name-suggestion-index sha256=5869e3fd8696a697f86574ff66ac10a799cc4c78c73bde931c46c8fe612a602c n=378 | name-suggestion-index worldwide sha256=5869e3fd8696a697f86574ff66ac10a799cc4c78c73bde931c46c8fe612a602c n=1149 | wikidata sha256=680cc7f4a76e34f19bbe88458db7c4140dc1cbfe9f17dbed0c826b68fe9acb8c n=678 | wikidata2 sha256=9db4e5a6c3ced6ec23db93bc2d53a6dc98acf9fda84101b272da20f40738c61e n=1876 | exclude sha256=7eab6b2804826734bc0a5f408e2d97943ad88bd8b886cd23aa303a725ad7d88d n=7
+# a row is `word<TAB>category`: lower case, [a-z][a-z0-9]{0,31}, every word is an E row of data/lexicon/english.tsv
+a4tech	wikidata
+aaeon	wikidata
+abarth	nsi-world
+abit	wikidata
+accenture	nsi-world
+accton	wikidata
+acer	abbrev
+acorp	wikidata
+acura	nsi-world
+ada	nsi-world
+adagio	nsi-world
+adecco	nsi-world
+adidas	nsi-world
+adimmune	wikidata
+adlink	wikidata
+admiral	nsi-world
+adonit	wikidata
+adr	abbrev
+advantech	wikidata
+aeon	wikidata
+aeropostale	nsi-world
+aesop	nsi-world
+aespa	abbrev
+afriquia	nsi-world
+agatha	nsi-world
+agip	nsi-world
+ai	abbrev
+ai4kids	wikidata
+aiden	nsi-world
+aiello	wikidata
+aigner	nsi-world
+aiptek	wikidata
+airiti	wikidata
+airpods	abbrev
+aixam	nsi-world
+alamo	nsi-world
+albatron	wikidata
+alchip	wikidata
+aldo	nsi-world
+ali	wikidata
+alila	nsi-world
+allbirds	nsi-world
+alliance	nsi-world
+allianz	nsi
+allmax	wikidata
+aloft	nsi-world
+alpine	nsi-world
+alstom	nsi-world
+alua	nsi-world
+amazon	nsi-world
+amd	abbrev
+amec	wikidata
+amex	abbrev
+amplifon	nsi-world
+ampm	nsi-world
+ampup	nsi-world
+andaz	nsi-world
+android	abbrev
+antec	wikidata
+aoc	wikidata
+aopen	wikidata
+aotter	wikidata
+apple	nsi-world
+apt	wikidata
+ar	abbrev
+ardentec	wikidata
+aristocrazy	nsi-world
+arket	nsi-world
+asap	abbrev
+asics	nsi-world
+askey	wikidata
+asmedia	wikidata
+asrock	wikidata
+asungdaiso	wikidata
+asus	wikidata
+asustek	wikidata
+asustor	wikidata
+atm	abbrev
+atunas	nsi
+aubade	nsi-world
+audi	nsi-world
+auo	wikidata
+avc	wikidata
+avi	abbrev
+avis	nsi-world
+avon	nsi-world
+avtech	wikidata
+axa	nsi
+baidu	abbrev
+balenciaga	nsi-world
+baleno	nsi-world
+bally	nsi-world
+barbour	nsi-world
+barclays	nsi-world
+barnes	nsi-world
+bata	nsi-world
+bbc	abbrev
+bbq	abbrev
+bbva	nsi-world
+bcc	wikidata
+bccsoft	wikidata
+beams	nsi
+beko	nsi-world
+bellez	wikidata
+belmond	nsi-world
+bene	nsi-world
+benetton	nsi-world
+benq	wikidata
+bentley	nsi-world
+benz	abbrev
+berlitz	nsi-world
+bershka	nsi-world
+best	nsi-world
+bethel	wikidata
+beyfin	nsi-world
+billabong	nsi-world
+billion	wikidata
+bing	abbrev
+bios	abbrev
+biostar	wikidata
+birkenstock	nsi-world
+blackpink	abbrev
+blockbuster	nsi-world
+bmi	abbrev
+bmw	nsi-world
+boc	nsi-world
+boconcept	nsi-world
+bodystreet	nsi-world
+bogner	nsi-world
+bok	wikidata
+bonjour	nsi-world
+bookcrossing	nsi-world
+books	abbrev
+bosch	nsi-world
+bosco	nsi-world
+bose	nsi-world
+boss	nsi-world
+bot	wikidata
+bp	nsi-world
+brax	nsi-world
+brb	abbrev
+breitling	nsi-world
+bridgestone	nsi-world
+bts	abbrev
+btw	abbrev
+buccellati	nsi-world
+budget	nsi-world
+bugatti	nsi-world
+bulgari	nsi-world
+bulthaup	nsi-world
+bungbungame	wikidata
+burberry	nsi-world
+burger	abbrev
+burgerking	abbrev
+buyback24	wikidata
+bvlgari	nsi-world
+byd	nsi-world
+cadillac	nsi-world
+caffebene	nsi
+cakeresume	wikidata
+cal	wikidata
+calibre	wikidata
+calliope	nsi-world
+caltex	nsi-world
+calzedonia	nsi-world
+cama	abbrev
+camerabay	wikidata
+campanile	nsi-world
+camper	nsi-world
+canali	nsi-world
+canva	abbrev
+carglass	nsi-world
+caritas	nsi-world
+carousell	wikidata
+carplus	nsi
+carrefour	nsi-world
+cartier	nsi-world
+casetify	nsi
+casino	nsi-world
+casio	abbrev
+cathay	abbrev
+catimini	nsi-world
+cayenne	wikidata
+cba	abbrev
+cbc	wikidata
+cbre	nsi-world
+ccb	nsi-world
+ccc	nsi-world
+celine	nsi-world
+celio	nsi-world
+century21	wikidata
+ceo	abbrev
+cetaexplorers	wikidata
+cfo	abbrev
+chailease	nsi
+chaintech	wikidata
+champion	nsi-world
+chanel	nsi-world
+charder	wikidata
+chargepoint	nsi-world
+chase	nsi-world
+chateraise	wikidata
+chatime	nsi
+chaumet	nsi-world
+chb	wikidata
+checkers	nsi-world
+chery	nsi-world
+chevrolet	nsi-world
+chevron	nsi-world
+chicco	nsi-world
+chieftec	wikidata
+chimei	wikidata
+chinhuajiao	wikidata
+chinpansan	wikidata
+chinpaosan	wikidata
+chipotle	nsi-world
+chopard	nsi-world
+chrysler	nsi-world
+cht	wikidata
+ci	wikidata
+cinemark	nsi-world
+cinnabon	nsi-world
+citgo	nsi-world
+citi	nsi-world
+citibank	nsi-world
+citizenm	nsi
+citysuper	wikidata
+clarks	nsi-world
+clinique	abbrev
+cln	wikidata
+cmc	wikidata
+cnn	abbrev
+coach	abbrev
+coco	wikidata
+cocoichi	wikidata
+cola	abbrev
+columbia	nsi-world
+comebuy	wikidata
+comebuytea	wikidata
+converse	nsi-world
+coo	abbrev
+coretronic	wikidata
+corsair	abbrev
+cos	nsi-world
+cosechas	nsi
+cosmed	nsi
+costa	nsi-world
+costco	nsi
+coupang	abbrev
+courtyard	nsi-world
+covid	abbrev
+cpc	wikidata
+cpdc	wikidata
+cpi	abbrev
+cpr	abbrev
+cpt	wikidata
+cpu	abbrev
+cresclab	wikidata
+crocs	nsi-world
+crossfit	nsi-world
+csbc	wikidata
+csrr	wikidata
+csv	abbrev
+ct	abbrev
+ctb	wikidata
+ctbc	wikidata
+ctcb	wikidata
+cto	abbrev
+ctv	wikidata
+cub	wikidata
+cuoc	wikidata
+cupra	nsi-world
+curves	nsi-world
+cy	wikidata
+cyberlink	wikidata
+dacia	nsi-world
+daf	nsi-world
+daihatsu	nsi-world
+daiichi	wikidata
+daiso	nsi
+daming	nsi
+dbs	wikidata
+dcool	nsi
+decathlon	nsi
+defacto	nsi-world
+defender	nsi-world
+deichmann	nsi-world
+delbio	wikidata
+dell	abbrev
+deloitte	nsi-world
+delta	wikidata
+deltmac	wikidata
+denizbank	nsi-world
+dentix	nsi-world
+dentons	nsi-world
+desigual	nsi-world
+devcore	wikidata
+devialet	nsi-world
+dhl	nsi-world
+dicos	nsi
+diesel	nsi-world
+digicel	nsi-world
+dimerco	wikidata
+dior	nsi-world
+discord	abbrev
+discovery	nsi-world
+diskstation	wikidata
+diy	abbrev
+dkny	nsi-world
+dna	abbrev
+doc	abbrev
+docx	abbrev
+dodge	nsi-world
+dolcezza	nsi-world
+dominos	abbrev
+donki	wikidata
+dott	nsi-world
+doubletree	nsi-world
+dpd	nsi-world
+draytek	wikidata
+dronesvision	wikidata
+dropbox	abbrev
+dtaudio	wikidata
+ducati	nsi-world
+dufry	nsi-world
+dunhill	nsi-world
+dunlop	nsi-world
+durex	nsi-world
+dynasty	wikidata
+dyson	nsi-world
+easyhotel	nsi-world
+easyway	wikidata
+eataly	nsi-world
+eatogether	nsi
+ebay	abbrev
+ecco	nsi-world
+ecg	abbrev
+ecobank	nsi-world
+ecoco	nsi
+ecs	wikidata
+egas	wikidata
+egat	wikidata
+egsc	wikidata
+eih	wikidata
+emma	nsi-world
+emme	nsi-world
+emon	nsi
+emphasis	nsi
+enermax	wikidata
+enterprise	nsi-world
+epistar	wikidata
+epm	wikidata
+epox	wikidata
+eps	abbrev
+eq	abbrev
+er	abbrev
+escada	nsi-world
+eslite	wikidata
+espn	abbrev
+esprit	nsi-world
+esso	nsi-world
+estee	abbrev
+esun	abbrev
+etam	nsi-world
+etf	abbrev
+etro	nsi-world
+etude	abbrev
+euronet	nsi-world
+euronics	nsi-world
+europcar	nsi-world
+eva	nsi-world
+evgateway	nsi-world
+evoflow	wikidata
+exo	abbrev
+expert	nsi-world
+ey	nsi-world
+eyesmart	wikidata
+eztable	wikidata
+eztravel	nsi
+faberlic	nsi-world
+facebook	abbrev
+fairmont	nsi-world
+falconeri	nsi-world
+familymart	nsi
+familyshoes	nsi
+famima	wikidata
+fancl	abbrev
+faq	abbrev
+fareastone	nsi
+fastrack	nsi-world
+fcb	wikidata
+fcuk	nsi-world
+feastogether	wikidata
+fedex	nsi-world
+feeler	wikidata
+felidae	wikidata
+fendi	nsi-world
+ferrari	nsi-world
+fet	wikidata
+fiat	nsi-world
+fic	wikidata
+fifa	abbrev
+fiftylan	wikidata
+figma	abbrev
+fila	nsi-world
+fireaway	nsi-world
+fishnoodle	nsi
+fisker	nsi-world
+fm	wikidata
+fopco	wikidata
+ford	nsi-world
+fossil	nsi-world
+foxconn	abbrev
+foxlink	wikidata
+foxtron	wikidata
+freightliner	nsi-world
+fubon	abbrev
+funtoro	wikidata
+fusalp	nsi-world
+fuso	nsi-world
+fyi	abbrev
+gaggenau	nsi-world
+gakuden	nsi
+gamestop	nsi-world
+gant	nsi-world
+gap	nsi-world
+gautier	nsi-world
+gbc	wikidata
+gdp	abbrev
+gee	wikidata
+geely	nsi-world
+geil	wikidata
+genesis	nsi-world
+geox	nsi-world
+getac	wikidata
+giant	nsi-world
+gif	abbrev
+gigastone	wikidata
+giordano	nsi-world
+givenchy	nsi-world
+gjun	nsi
+glo	nsi-world
+globalwafers	wikidata
+gls	nsi-world
+gmail	abbrev
+gmc	nsi-world
+gmic	wikidata
+gmtc	wikidata
+gnc	nsi-world
+gogoout	wikidata
+gogoro	nsi
+goldenlife	nsi
+google	nsi-world
+gotcha	wikidata
+gps	abbrev
+gpu	abbrev
+graff	nsi-world
+greenpeace	nsi-world
+gsfg	wikidata
+gsrmr	wikidata
+gsrr	wikidata
+gtsm	wikidata
+gu	nsi
+gucci	nsi-world
+guess	nsi-world
+guiji	wikidata
+guinot	nsi-world
+gulf	nsi-world
+gwm	nsi-world
+h10	nsi-world
+haidilao	wikidata
+halfprice	nsi-world
+hamasushi	nsi
+hamazushi	wikidata
+hampton	nsi-world
+hands	nsi
+hanesbrands	nsi-world
+hannspree	wikidata
+havaianas	nsi-world
+haval	nsi-world
+hay	nsi-world
+hbl	abbrev
+hbo	abbrev
+hbtw	wikidata
+hct	wikidata
+hdd	abbrev
+hdmi	abbrev
+heartbot	wikidata
+hechalou	wikidata
+hekali	wikidata
+hermes	abbrev
+hertz	nsi-world
+hesburger	nsi-world
+hilife	abbrev
+hilti	nsi-world
+hilton	nsi-world
+himax	wikidata
+hitron	wikidata
+hnfhc	wikidata
+holiday	nsi
+hollister	nsi-world
+holtek	wikidata
+honda	nsi-world
+hooters	nsi-world
+hostswp	wikidata
+hotcar	nsi
+hotcool	wikidata
+hotel	abbrev
+hp	abbrev
+hr	abbrev
+hsbc	nsi
+htc	wikidata
+huawei	nsi-world
+humana	nsi-world
+husqvarna	nsi-world
+hyatt	nsi-world
+hyread	wikidata
+hyundai	nsi-world
+ibis	nsi-world
+iblues	nsi-world
+ibox	nsi
+icash	wikidata
+icbc	nsi-world
+icbctwtp	wikidata
+icbcus33	wikidata
+ichibanya	wikidata
+icloud	abbrev
+icu	abbrev
+idk	abbrev
+iei	wikidata
+ifly	nsi-world
+ihop	nsi-world
+ijooz	nsi-world
+ijysheng	nsi
+ikea	nsi
+ileyed	nsi
+imac	abbrev
+imf	abbrev
+imho	abbrev
+imo	nsi-world
+indra	nsi-world
+infiniti	nsi-world
+infortrend	wikidata
+ing	nsi-world
+inglot	nsi-world
+innisfree	abbrev
+innolux	wikidata
+inotera	wikidata
+inprocomm	wikidata
+instagram	abbrev
+insyde	wikidata
+intel	abbrev
+intercontinental	nsi-world
+interserv	wikidata
+intersport	nsi-world
+intimissimi	nsi-world
+intrend	nsi-world
+inventec	wikidata
+ios	abbrev
+iot	abbrev
+ip	nsi-world
+ipad	abbrev
+ipass	wikidata
+ipevo	wikidata
+iphone	abbrev
+ipo	abbrev
+ipod	abbrev
+ippudo	nsi
+iq	abbrev
+iqos	nsi-world
+isuzu	nsi-world
+itm	wikidata
+itstyle	nsi-world
+ive	abbrev
+iveco	nsi-world
+iwc	nsi-world
+izod	nsi-world
+jacadi	nsi-world
+jaguar	nsi-world
+jbl	nsi-world
+jcb	abbrev
+jeep	nsi-world
+jenchudan	wikidata
+jenjudan	wikidata
+jet	nsi-world
+jetway	wikidata
+jhihlingwunhua	wikidata
+jins	nsi
+jkopay	wikidata
+jll	nsi-world
+jmicron	wikidata
+johnnybro	nsi
+jollibee	nsi-world
+jotun	nsi-world
+jpeg	abbrev
+jpg	abbrev
+jpmed	wikidata
+jrefu	wikidata
+js	wikidata
+jsp	nsi
+jungiery	wikidata
+jurlique	nsi-world
+jysk	nsi-world
+kanghsuan	wikidata
+kangxuan	wikidata
+kartell	nsi-world
+kawasaki	nsi-world
+kbtr	nsi-world
+kearney	nsi-world
+kebuke	nsi
+kempinski	nsi-world
+kenzo	nsi-world
+kfc	nsi
+kgi	wikidata
+kia	nsi-world
+kiabi	nsi-world
+kimo	wikidata
+kimpton	nsi-world
+kingconn	wikidata
+kkday	wikidata
+koe	wikidata
+koenigsegg	nsi
+kohler	nsi-world
+kolin	wikidata
+komeda	wikidata
+kose	abbrev
+koton	nsi-world
+kpi	abbrev
+kpmg	nsi-world
+kqtea	wikidata
+ktb	wikidata
+ktj	wikidata
+ktm	nsi-world
+kumon	nsi-world
+kuoni	nsi-world
+kura	wikidata
+kworld	wikidata
+kymco	wikidata
+lacoste	nsi-world
+lada	nsi-world
+laline	nsi
+lamborghini	nsi-world
+lancia	nsi-world
+lancome	abbrev
+laneige	abbrev
+largitdata	wikidata
+lavazza	nsi-world
+lawson	nsi-world
+lbot	wikidata
+lcd	abbrev
+leadtek	wikidata
+led	abbrev
+leezen	nsi
+lego	nsi-world
+leica	nsi-world
+lenovo	abbrev
+leonidas	nsi-world
+leotek	wikidata
+lexus	nsi-world
+lg	nsi-world
+lidl	nsi-world
+lifesmart	wikidata
+lihsin	wikidata
+lincoln	nsi-world
+lindt	nsi-world
+line	abbrev
+linux	abbrev
+localiza	nsi-world
+loding	nsi-world
+logitech	abbrev
+lol	abbrev
+longchamp	nsi-world
+longines	nsi-world
+loop	nsi-world
+lopia	nsi
+loreal	abbrev
+lotes	wikidata
+lotteria	nsi-world
+lotus	nsi-world
+louisa	abbrev
+lovisa	nsi-world
+lte	abbrev
+lucid	nsi-world
+luckia	nsi-world
+lukoil	nsi-world
+lungyen	wikidata
+lush	nsi-world
+luxgen	nsi
+lv	abbrev
+mac	abbrev
+macbook	abbrev
+maccas	wikidata
+macos	abbrev
+macronix	wikidata
+macu	nsi
+macutea	wikidata
+maje	nsi
+makro	nsi-world
+man	nsi-world
+mango	nsi-world
+manpower	nsi-world
+mapfre	nsi-world
+marathon	nsi-world
+marella	nsi-world
+marriott	nsi-world
+marrybrown	nsi-world
+maserati	nsi-world
+mastercard	abbrev
+matsukiyo	wikidata
+matsusei	wikidata
+matsuya	nsi
+mavi	nsi-world
+max	nsi-world
+maxxis	wikidata
+maybank	nsi-world
+maybelline	abbrev
+mayoral	nsi-world
+mazda	nsi-world
+mbti	abbrev
+mcarthurglen	nsi-world
+mcdonalds	abbrev
+mclaren	nsi-world
+mcm	nsi-world
+me	nsi-world
+medfirst	nsi
+mediatek	wikidata
+megaful	wikidata
+megahome	wikidata
+meganetop	wikidata
+meininger	nsi-world
+mephisto	nsi-world
+mercantil	nsi-world
+mercure	nsi-world
+merrell	nsi-world
+merrylock	wikidata
+meshiyadon	wikidata
+messer	nsi-world
+messika	nsi-world
+meta	nsi-world
+metro	nsi-world
+metroasis	wikidata
+mexx	nsi-world
+mg	nsi-world
+mgallery	nsi-world
+mhb	wikidata
+miacucina	wikidata
+microsoft	abbrev
+microtest	wikidata
+midas	nsi-world
+miele	nsi-world
+milksha	wikidata
+milkshop	nsi
+millennium	nsi-world
+minds	wikidata
+mini	nsi-world
+miniwiz	wikidata
+mio	wikidata
+miopane	wikidata
+mipro	wikidata
+mitac	wikidata
+mitsubishi	nsi-world
+mitsui	wikidata
+mk	abbrev
+mkv	abbrev
+mlb	abbrev
+mobil	nsi-world
+mohg	wikidata
+momo	abbrev
+momoni	nsi-world
+moncler	nsi-world
+moneygram	nsi-world
+mongtec	wikidata
+monki	nsi-world
+montblanc	nsi-world
+moovo	nsi
+morphe	nsi-world
+mos	abbrev
+mothercare	nsi-world
+motivi	nsi-world
+motorola	abbrev
+motrio	nsi-world
+mov	abbrev
+movado	nsi-world
+moxy	nsi-world
+mp3	abbrev
+mp4	abbrev
+mri	abbrev
+mrt	abbrev
+msgg	wikidata
+msi	wikidata
+mtk	wikidata
+muji	nsi
+mustang	nsi-world
+musterring	nsi-world
+mvc	wikidata
+mybest	wikidata
+napapijri	nsi-world
+napoli	wikidata
+nars	abbrev
+nasa	abbrev
+national	nsi-world
+nato	abbrev
+natuzzi	nsi-world
+nautica	nsi-world
+nba	abbrev
+nccu	abbrev
+ncku	abbrev
+nctu	abbrev
+nedbank	nsi-world
+nespresso	nsi-world
+neste	nsi-world
+net	nsi
+netflix	abbrev
+newjeans	abbrev
+next	nsi-world
+nextorage	wikidata
+nfc	abbrev
+nfl	abbrev
+nft	abbrev
+nhk	abbrev
+nidin	wikidata
+nike	nsi-world
+nintendo	abbrev
+nio	nsi-world
+nissan	nsi-world
+nitori	nsi
+nobu	nsi-world
+nokia	abbrev
+notion	abbrev
+novacharge	nsi-world
+novotel	nsi-world
+npc	nsi
+nsfwstudio	wikidata
+nthu	abbrev
+ntmc	wikidata
+ntnu	abbrev
+ntu	abbrev
+ntust	abbrev
+nuance	nsi-world
+nueip	wikidata
+nurlmch	wikidata
+nuttea	nsi-world
+nuvoton	wikidata
+nvidia	abbrev
+nxin	wikidata
+nyx	nsi-world
+obcz	nsi-world
+oep	wikidata
+ok	abbrev
+okr	abbrev
+oled	abbrev
+olympic	abbrev
+omega	nsi-world
+omg	abbrev
+oneplus	abbrev
+onezo	wikidata
+only	nsi-world
+ootoya	nsi
+opconnect	nsi-world
+opel	nsi-world
+openmoko	wikidata
+oppo	nsi-world
+opticalia	nsi-world
+ora	nsi-world
+orchestra	nsi-world
+oriflame	nsi-world
+orsay	nsi-world
+ottoline	nsi
+ourtable	wikidata
+outlook	abbrev
+ovislink	wikidata
+owndays	nsi
+oxxo	nsi-world
+oyo	nsi-world
+oysho	nsi-world
+palit	wikidata
+pandora	nsi-world
+panerai	nsi-world
+panos	nsi
+papparich	nsi-world
+parfois	nsi-world
+parkeon	nsi-world
+parkroyal	nsi-world
+patagonia	nsi
+paul	nsi
+payless	nsi-world
+paypal	abbrev
+pb	abbrev
+pbf	wikidata
+pbike	nsi
+pcb	abbrev
+pcchips	wikidata
+pchome	wikidata
+pcsc	wikidata
+pdf	abbrev
+pe	abbrev
+pegatron	wikidata
+pelicana	nsi-world
+pendleton	nsi-world
+pennyblack	nsi-world
+penti	nsi-world
+pepper	abbrev
+pepsi	nsi-world
+persona	nsi-world
+peterbilt	nsi-world
+petrolimex	nsi-world
+petronas	nsi-world
+peugeot	nsi-world
+phanteks	wikidata
+pharmaengine	wikidata
+pharmaessentia	wikidata
+phison	wikidata
+phm	wikidata
+piaget	nsi-world
+pink	nsi-world
+pinkberry	nsi-world
+pinko	nsi-world
+pinkoi	wikidata
+pinsinstudio	wikidata
+pixart	wikidata
+pizza	abbrev
+pizzahut	abbrev
+playstation	abbrev
+plextor	wikidata
+pm	abbrev
+png	abbrev
+pocketchange	nsi
+poggenpohl	nsi-world
+polaris	nsi-world
+ponderosa	wikidata
+popeyes	nsi-world
+popmart	wikidata
+popradio	wikidata
+porcelanosa	nsi-world
+porsche	nsi-world
+powerchip	wikidata
+poya	nsi
+ppt	abbrev
+pptx	abbrev
+pqi	wikidata
+pr	abbrev
+prada	nsi-world
+preen	wikidata
+preenpower	wikidata
+preserve	wikidata
+presicarre	wikidata
+presotea	wikidata
+pricewaterhousecoopers	nsi-world
+primark	nsi-world
+procomp	wikidata
+promod	nsi-world
+prudential	nsi-world
+psmc	wikidata
+pullman	nsi-world
+puma	nsi-world
+pwc	nsi-world
+pxmart	nsi
+qa	abbrev
+qburger	nsi
+qdi	wikidata
+qisda	wikidata
+qnap	wikidata
+qnity	wikidata
+qr	abbrev
+qt	nsi-world
+qualcomm	abbrev
+quanta	wikidata
+quickconnect	wikidata
+quickly	nsi
+quiksilver	nsi-world
+quiktrip	nsi-world
+quiznos	nsi-world
+racetrac	nsi-world
+radioshack	nsi-world
+radisson	nsi-world
+ralink	wikidata
+ram	nsi-world
+ramada	nsi-world
+rapha	nsi
+rar	abbrev
+razer	abbrev
+rd	abbrev
+readshop	nsi-world
+realme	abbrev
+realtek	wikidata
+reebok	nsi-world
+regatta	nsi-world
+regus	nsi-world
+relay	nsi-world
+renaissance	nsi-world
+renault	nsi-world
+repsol	nsi-world
+reserved	nsi-world
+revteltech	wikidata
+ria	nsi-world
+riconn	wikidata
+rieker	nsi-world
+rightway	wikidata
+rimowa	nsi-world
+ritek	wikidata
+rituals	nsi-world
+riu	nsi-world
+rna	abbrev
+rockport	nsi-world
+roco	wikidata
+roi	abbrev
+rolex	nsi-world
+rom	abbrev
+romantik	nsi-world
+roots	nsi-world
+roset	nsi-world
+rosewood	nsi-world
+royaltea	nsi-world
+rubis	nsi-world
+runbase	wikidata
+ruten	wikidata
+rwnews	wikidata
+sabon	nsi-world
+safeway	nsi-world
+saizeriya	nsi
+salamander	nsi-world
+salesforce	nsi-world
+salomon	nsi-world
+sampo	wikidata
+samsonite	nsi-world
+samsung	nsi-world
+sangean	wikidata
+sanlong	nsi
+sas	nsi-world
+savills	nsi-world
+sbarro	nsi-world
+sberbank	nsi-world
+sbi	nsi-world
+scania	nsi-world
+scotiabank	nsi-world
+scsb	wikidata
+seat	nsi-world
+sebago	nsi-world
+securitas	nsi-world
+segafredo	nsi-world
+seiko	nsi-world
+semeur	nsi
+sephora	nsi-world
+seveneleven	abbrev
+seventeen	abbrev
+sfera	nsi-world
+shane	wikidata
+sharesmile	wikidata
+sharetea	nsi
+sheico	wikidata
+shell	nsi-world
+sheraton	nsi
+shiseido	nsi-world
+shisheng	wikidata
+shopee	abbrev
+showba	nsi
+siematic	nsi-world
+siemens	nsi-world
+signarama	nsi-world
+sinopac	abbrev
+sinsay	nsi-world
+sis	wikidata
+sit	wikidata
+sixt	nsi-world
+sk2	abbrev
+sk5s	wikidata
+skbank	wikidata
+skcb	wikidata
+skechers	nsi-world
+skfh	wikidata
+skm	wikidata
+skype	abbrev
+slack	abbrev
+sligro	nsi-world
+sofitel	nsi-world
+soltek	wikidata
+sonder	nsi-world
+sonic	nsi-world
+sony	nsi-world
+sop	abbrev
+spaces	nsi-world
+spar	nsi-world
+sparkle	wikidata
+specialized	nsi-world
+specsavers	nsi-world
+sportmax	nsi-world
+spotify	abbrev
+springfield	nsi-world
+spx	wikidata
+ssangyong	nsi-world
+ssd	abbrev
+starbucks	nsi
+stayreal	wikidata
+stihl	nsi-world
+stk	nsi-world
+stradivarius	nsi-world
+subaru	nsi-world
+subdued	nsi-world
+subway	nsi-world
+suitsupply	nsi-world
+sukiya	nsi
+sunfar	nsi
+superdry	nsi-world
+sushiro	nsi
+sustaihub	wikidata
+suvios	wikidata
+suzuki	nsi-world
+svg	abbrev
+swarovski	nsi-world
+swatch	nsi-world
+switch	abbrev
+switer	nsi
+swtch	nsi-world
+syabuyo	nsi
+sym	wikidata
+synlab	nsi-world
+synology	wikidata
+t4	nsi-world
+tach	wikidata
+taifex	wikidata
+taishin	abbrev
+taj	nsi-world
+tamco	wikidata
+tapestry	wikidata
+tasco	wikidata
+taxi	abbrev
+tbb	wikidata
+tbc	wikidata
+tbh	abbrev
+tbike	nsi
+tbt	wikidata
+tcby	nsi-world
+tcc	wikidata
+tcfhc	wikidata
+tcg	wikidata
+tcpc	wikidata
+tdcc	wikidata
+teco	wikidata
+tecom	wikidata
+tefal	nsi-world
+tekram	wikidata
+tektro	wikidata
+tele2	nsi-world
+telegram	abbrev
+telenor	nsi-world
+telepizza	nsi-world
+tern	wikidata
+terranova	nsi-world
+tesco	nsi-world
+tescoma	nsi-world
+tesla	nsi
+texaco	nsi-world
+tezenis	nsi-world
+thales	nsi-world
+thecus	wikidata
+thermalright	wikidata
+thermaltake	wikidata
+threads	abbrev
+thrifty	nsi-world
+thsr	abbrev
+thsrc	wikidata
+ticketmaster	nsi
+tiffany	abbrev
+tigersugar	wikidata
+tiktok	abbrev
+timberland	nsi-world
+tinyverse	wikidata
+tipc	wikidata
+tissot	nsi-world
+tmc	wikidata
+tmmc	wikidata
+tmrt	wikidata
+tmtc	wikidata
+tnc	wikidata
+tomtom	nsi-world
+tonkatsu	nsi
+topman	nsi-world
+topshop	nsi-world
+totalenergies	nsi-world
+tous	nsi-world
+toyota	nsi
+tpcg	wikidata
+tpex	wikidata
+tra	abbrev
+transcend	wikidata
+travelex	nsi-world
+trek	nsi-world
+trendforce	wikidata
+tribe	nsi-world
+trinitea3	nsi
+triumph	nsi-world
+trp	wikidata
+trsc	wikidata
+trtc	wikidata
+tructruc	wikidata
+truedan	nsi
+tryp	nsi-world
+tsbank	wikidata
+tsfh	wikidata
+tsib	wikidata
+tsmc	wikidata
+tsutaya	nsi
+ttc	wikidata
+tudor	nsi-world
+tui	nsi-world
+tumi	nsi-world
+tutorabc	wikidata
+tvbs	wikidata
+twgiga	wikidata
+twice	abbrev
+twitter	abbrev
+twjsp	wikidata
+txt	abbrev
+tyan	wikidata
+typo	nsi-world
+tyreplus	nsi
+uanuan	wikidata
+uber	abbrev
+ubot	wikidata
+ubs	nsi-world
+ubuntu	abbrev
+ucommune	nsi
+uefa	abbrev
+ugg	nsi-world
+ui	abbrev
+uli	wikidata
+ultramar	nsi-world
+umc	wikidata
+un	abbrev
+unication	wikidata
+uniqlo	nsi-world
+uoc	wikidata
+ups	nsi-world
+urwork	wikidata
+usb	abbrev
+userjoy	wikidata
+uts	wikidata
+ux	abbrev
+v	wikidata
+v5vp	wikidata
+valentino	nsi-world
+valero	nsi-world
+vans	nsi-world
+vapiano	nsi-world
+vauxhall	nsi-world
+veristat	wikidata
+versace	nsi-world
+vertbaudet	nsi-world
+vespa	nsi-world
+via	wikidata
+vianor	nsi-world
+vib	nsi-world
+victor	wikidata
+vilebrequin	nsi-world
+vip	abbrev
+vis	wikidata
+visa	abbrev
+vivo	nsi-world
+voco	nsi-world
+volcom	nsi-world
+volkswagen	nsi-world
+volvo	nsi-world
+vorwerk	nsi-world
+vp	abbrev
+vr	abbrev
+wacoal	nsi-world
+wagamama	nsi-world
+walmart	nsi-world
+waltop	wikidata
+wang	wikidata
+wash	nsi-world
+washtec	nsi-world
+washtech	nsi-world
+watara	wikidata
+watsons	nsi
+wechat	abbrev
+welovecareu	wikidata
+westin	nsi-world
+wework	nsi-world
+wfp	wikidata
+whatsapp	abbrev
+whisbih	wikidata
+who	abbrev
+whsmith	nsi-world
+wifi	abbrev
+wimpy	nsi-world
+winbond	wikidata
+windows	abbrev
+winkworth	nsi-world
+wintek	wikidata
+wistron	wikidata
+wootea	nsi
+worldhotel	nsi-world
+worldhotels	nsi-world
+wtf	abbrev
+wto	abbrev
+wyndham	nsi-world
+xbox	abbrev
+xiaomi	nsi-world
+xincanlian	wikidata
+xls	abbrev
+xlsx	abbrev
+xpeng	nsi-world
+xtaf	wikidata
+yageo	wikidata
+yahoo	abbrev
+yamaha	nsi-world
+yayoi	wikidata
+yayoiken	nsi
+yellowkorner	nsi-world
+yenhui	wikidata
+yeschain	wikidata
+yfh	wikidata
+yfy	wikidata
+yifang	wikidata
+ymca	nsi-world
+yogorino	nsi-world
+yoshinoya	nsi
+youbike	nsi-world
+younman	nsi
+youparking	nsi
+youtube	abbrev
+ysl	nsi-world
+ysp	wikidata
+yttek	wikidata
+yuloong	nsi
+zara	nsi-world
+zdt	wikidata
+zegna	nsi-world
+zens	wikidata
+zensbuds	wikidata
+zenstech	wikidata
+zhilingwenhua	wikidata
+zilli	nsi-world
+zip	abbrev
+zoom	abbrev
+zyxel	wikidata
+# excluded: names the string rule does not take (word<TAB>category)
+% arabica	nsi-world
+& other stories	nsi-world
+'' yong feng yu ''	wikidata
+101 stationery paradise	nsi
+104 job bank	wikidata
+12 hot pot	wikidata
+12 sabu	wikidata
+21 century	wikidata
+21plus	nsi
+2nd street	nsi
+33 fried chicken	nsi
+3good	wikidata
+3s silicon technology	wikidata
+4gamers	wikidata
+5.11 tactical	nsi-world
+50 lan	nsi
+585 gold	nsi-world
+6ixty8ight	nsi
+6owl door	nsi
+6owldoor	wikidata
+7-eleven	nsi-world
+7-eleven taiwan	wikidata
+76	nsi-world
+7up	nsi-world
+85 degrees bakery	wikidata
+85 degrees cafe	wikidata
+85c bakery cafe	wikidata
+8yotea	wikidata
+9round	nsi-world
+9x9 stationery!	nsi
+@home	nsi-world
+@home by best western	nsi-world
+a great meal, inc.	wikidata
+a nice holiday	nsi
+a.mart	nsi
+a.p.c.	nsi-world
+a.s.o	nsi
+a4 tech	wikidata
+ab-out	wikidata
+ac hotel	nsi-world
+ac power corp.	wikidata
+ac power corporation	wikidata
+accton technology corporation	wikidata
+ace hardware	nsi-world
+acer laboratories	wikidata
+acer laboratories incorporated	wikidata
+acer labs	wikidata
+acer labs inc.	wikidata
+actavis, plc	wikidata
+action electronics	wikidata
+action electronics co., ltd.	wikidata
+adidas originals	nsi-world
+adimmune corporation	wikidata
+adimmune.com.tw	wikidata
+admiral overseas corporation	wikidata
+advanced semiconductor engineering, inc.	wikidata
+advantech co., ltd.	wikidata
+aec group	wikidata
+aeon motor	wikidata
+agent provocateur	nsi-world
+agnes b.	wikidata
+ai labs	wikidata
+ai4kids intelligent technology co., ltd.	wikidata
+aiden by best western	nsi-world
+aiello (company)	wikidata
+aiptek inc.	wikidata
+air liquide	nsi-world
+airoha technology	wikidata
+airoha technology corp.	wikidata
+akindo sushiro	wikidata
+albatron technology	wikidata
+alexander mcqueen	nsi-world
+alfa romeo	nsi-world
+ali corporation	wikidata
+alice + olivia	nsi
+alice and olivia	wikidata
+all ears music inc.	wikidata
+allergan (taiwan)	wikidata
+alliance tire company	nsi-world
+allianz ag	wikidata
+allianz group	wikidata
+allianz se	wikidata
+allis electric	wikidata
+allis electric co., ltd.	wikidata
+allmax group	wikidata
+allmax international corp.	wikidata
+allmax led	wikidata
+allmax lighting	wikidata
+allpay digital payment co.,ltd.	wikidata
+allpay investment holdings	wikidata
+alltek marine electronics corp.	wikidata
+alpha networks	wikidata
+alua hotels & resorts	nsi-world
+amazon fresh	nsi-world
+amazon hub	nsi-world
+amazon hub locker	nsi-world
+amazon locker	nsi-world
+ambassador hotel	nsi
+ambassador theatres	nsi
+american vintage	nsi-world
+andes technology corporation	wikidata
+anmo electronics corporation	wikidata
+anytime fitness	nsi-world
+aoc international	wikidata
+aotter inc.	wikidata
+aotter.net	wikidata
+apex medical	wikidata
+apm monaco	nsi-world
+apollo survey & research	wikidata
+apollo survey & research co. ltd	wikidata
+apollo tyres	nsi-world
+apple buds, inc.	wikidata
+apple store	nsi-world
+applebee's	nsi-world
+applebee's neighborhood grill & bar	nsi-world
+arcturus farm	wikidata
+armani exchange	nsi-world
+arthur murray dance center	nsi-world
+ascend hotel collection	nsi-world
+ase group	wikidata
+ashima (taiwan)	wikidata
+asia cement corporation	wikidata
+asia pacific telecom	wikidata
+asia vital components (taiwan)	wikidata
+asian paints	nsi-world
+asint technology	wikidata
+aston martin	nsi-world
+at&t	nsi-world
+atecom technology co., ltd	wikidata
+au.carousell.com	wikidata
+audemars piguet	nsi-world
+auntie anne's	nsi-world
+auo corporation	wikidata
+autograph collection	nsi-world
+avermedia technologies	wikidata
+avis car rental	nsi-world
+avis taiwan	wikidata
+avisonic (taiwan)	wikidata
+avtech corp.	wikidata
+avtech corporation	wikidata
+aw lab	nsi-world
+awake living	wikidata
+awake living limited	wikidata
+awake living ltd.	wikidata
+axa insurance	wikidata
+axa insurance company	wikidata
+b&q	nsi-world
+ba&sh	nsi-world
+bafang dumpling	nsi
+banana republic	nsi-world
+banco bilbao vizcaya argentaria	nsi-world
+banco santander	nsi-world
+bang & olufsen	nsi-world
+bangkok bank	nsi-world
+bank of baroda	nsi-world
+bank of china	nsi-world
+bank of india	nsi-world
+bank of kaohsiung	nsi
+bank of kaohsiung co., ltd	wikidata
+bank of panshin	nsi
+bank of taipei	wikidata
+bank of taiwan	nsi
+bank sinopac	nsi
+bank sinopac co., ltd.	wikidata
+banque nationale de paris	wikidata
+banyan tree	nsi-world
+baodao group	wikidata
+baoling fujin biotechnology co., ltd.	wikidata
+barista coffee	nsi
+baskin robbins	wikidata
+baskin-robbins	nsi
+bath & body works	nsi-world
+baume & mercier	nsi-world
+bb.q chicken	nsi-world
+bdff co., ltd.	wikidata
+behavior tech computer corp	wikidata
+behaviour tech computer corp	wikidata
+ben & jerry's	nsi-world
+ben's cookies	nsi-world
+bench.	nsi-world
+benq corporation	wikidata
+best denki (taiwan)	wikidata
+best denki taiwan	wikidata
+best hotels	nsi-world
+best western	nsi-world
+best western plus	nsi-world
+best western premier	nsi-world
+bethel computer consultant	wikidata
+bethel computer consultant co., ltd.	wikidata
+betty barclay	nsi-world
+bheart noodles	nsi
+bijou brigitte	nsi-world
+bimba y lola	nsi-world
+biolite, inc.	wikidata
+biostar microtech int'l corp	wikidata
+biostar microtech international	wikidata
+black red white	nsi-world
+bmg music taiwan inc.	wikidata
+bmw motorrad	nsi-world
+bnp paribas	nsi
+bnp paribas s.a.	wikidata
+bobbi brown	nsi-world
+body glove	nsi-world
+body organ biomedical (taiwan)	wikidata
+boehringer ingelheim (taiwan)	wikidata
+boggi milano	nsi-world
+books kinokuniya	nsi
+bora pharmaceutical co., ltd.	wikidata
+bora pharmaceuticals	wikidata
+bos live test 1774793466280	wikidata
+bosch car service	nsi-world
+boston consulting group	nsi-world
+bottega veneta	nsi-world
+boulangeries paul sas	wikidata
+bova (taiwan)	wikidata
+brandy melville	nsi-world
+brilliant animation studios	wikidata
+brilliant animation studios ltd.	wikidata
+broadcasting corporation of china	wikidata
+brooks brothers	nsi-world
+brunello cucinelli	nsi-world
+budget rent a car	nsi-world
+bungbungame inc.	wikidata
+bungbungame incorporated	wikidata
+burger king	nsi
+burger king corporation	wikidata
+burton's ice cream shop	wikidata
+business next	wikidata
+business next media	wikidata
+bw premier collection	nsi-world
+bw signature collection	nsi-world
+c!ty'super	nsi
+c&a	nsi-world
+c-media	wikidata
+caesar park	nsi
+caesar park hotels & resorts	nsi
+cafe coffee day	nsi-world
+cafe!n	wikidata
+caffe bene	nsi
+cake (cakeresume)	wikidata
+calibre global	wikidata
+calibre shenma	wikidata
+call it spring	nsi-world
+calvin klein	nsi-world
+canada goose	nsi-world
+cankun 3c	wikidata
+cankun industrial co., ltd	wikidata
+canna cabana	nsi-world
+capital bus	wikidata
+car quality automotive	wikidata
+car quality automotive co., ltd.	wikidata
+carhartt work in progress	nsi-world
+carl's jr.	nsi-world
+carplus auto leasing	wikidata
+carplus auto leasing corporation	wikidata
+carrefour express	nsi-world
+carrefour market	nsi-world
+carrefour market (taiwan)	wikidata
+carrefour taiwan	wikidata
+carrier entettainment agency co., ltd.	wikidata
+carter's	nsi-world
+cartridge world	nsi-world
+cashbox partyworld	nsi
+cashboxparty.com	wikidata
+catcher technology	wikidata
+cathay bank	nsi
+cathay century insurance	nsi
+cathay century insurance co., ltd.	wikidata
+cathay financial holding	wikidata
+cathay financial holdings co., ltd.	wikidata
+cathay real estate	wikidata
+cathay real estate development co., ltd.	wikidata
+cathay securities	wikidata
+cathay securities corporation	wikidata
+cathay securities investment trust	wikidata
+cathay united bank	nsi
+cayenne entertainment technology	wikidata
+cayenne entertainment technology co., ltd.	wikidata
+cc gallery	wikidata
+ccp metal print studio	wikidata
+ccp metal print studio ltd.	wikidata
+ccp.com.tw	wikidata
+central bank of china	wikidata
+central bank of taiwan	wikidata
+central bank of the republic of china	wikidata
+central re	wikidata
+central reinsurance corporation	wikidata
+central trust of china	wikidata
+central union oil corp.	wikidata
+central union oil corporation	wikidata
+century 21	nsi
+century 21 real estate	wikidata
+century 21 real estate llc	wikidata
+century asia cinemas	nsi
+century development corporation	wikidata
+century21 real estate of japan ltd.	wikidata
+ceta explorers co., ltd.	wikidata
+ceta explorers co., ltd. (taiwan)	wikidata
+chainsea information integration co., ltd.	wikidata
+chaintech computer co.	wikidata
+chaintech technology	wikidata
+chang chun group	wikidata
+chang hwa bank	nsi
+chang hwa commercial bank	wikidata
+chang hwa commercial bank, ltd.	wikidata
+chang jin food co., ltd.	wikidata
+changchun group	wikidata
+changshou cigarettes	wikidata
+charder electronic	wikidata
+charder electronic co., ltd.	wikidata
+charder electronic co., ltd. (taiwan)	wikidata
+chateau d'ax	nsi
+cheng chung book store	wikidata
+cheng chung online bookstore	wikidata
+cheng uei precision industry	wikidata
+chi mei communication systems (taiwan)	wikidata
+chia hsin cement	wikidata
+chiahui power corporation	wikidata
+chicha san chen	nsi
+chicony electronics	wikidata
+chieftec industrial co., ltd.	wikidata
+chien tu hot pot	nsi
+chien yen hot pot	wikidata
+chien yen shabu shabu	nsi
+chih hang car rental	nsi
+chili's	nsi-world
+chili's grill & bar	nsi-world
+chimei corporation	wikidata
+chimei innolux corporation	wikidata
+chin hua jiao	wikidata
+chin kuang fu house	wikidata
+china air	wikidata
+china airlines	wikidata
+china construction bank	nsi-world
+china electric	wikidata
+china fermentation industry	wikidata
+china fermentation industry co., ltd.	wikidata
+china life insurance	nsi
+china metal products co., ltd.	wikidata
+china motor corporation	wikidata
+china petrochemical development corporation (taiwan)	wikidata
+china post office	wikidata
+china shipbuilding corporation	wikidata
+china steel	wikidata
+china steel corporation	wikidata
+china television	wikidata
+china television company, ltd.	wikidata
+china times group	wikidata
+china times publishing	wikidata
+china times publishing co.	wikidata
+china times publishing company	wikidata
+china tv	wikidata
+chinatrust commercial bank	wikidata
+chinatrust financial holding	wikidata
+chinese petroleum corporation	wikidata
+chinese post office	wikidata
+ching shin	nsi
+ching yang railway machinery	wikidata
+ching yang railway machinery co., ltd.	wikidata
+ching-shin	wikidata
+ching-shin fu-chuan	wikidata
+chinpaosan ltd. company	wikidata
+chipbond technology corporation	wikidata
+chipmos technologies	wikidata
+chipotle mexican grill	nsi-world
+chou chin industrial	wikidata
+chow sang sang group	wikidata
+chow tai fook	nsi
+chow tai fook jewellery company limited	wikidata
+chow tai fook jewellery group	wikidata
+chroma ate	wikidata
+chun shui tang	nsi
+chun shui tang cultral tea house	wikidata
+chun yun electronics	wikidata
+chung hsiang biscuit	wikidata
+chung hsiang foods	wikidata
+chung kuo insurance	nsi
+chung mei	wikidata
+chung mei pharmaceutical co., ltd.	wikidata
+chung tair	wikidata
+chung tair ltd.	wikidata
+chung tair water	wikidata
+chunghwa picture tubes	wikidata
+chunghwa post	nsi
+chunghwa post co., ltd.	wikidata
+chunghwa telecom	nsi
+chungli bus	wikidata
+circle k	nsi-world
+citizenm hotels	wikidata
+city super	wikidata
+claire's	nsi-world
+claudie pierlot	nsi-world
+cleanaway company limited	wikidata
+club med	nsi-world
+club wyndham	nsi-world
+cmc j space	wikidata
+cmc magnetics	wikidata
+cmcnet.com.tw	wikidata
+cmp group	wikidata
+coca-cola	nsi-world
+coco fresh tea & juice	nsi
+coco ichibanya	nsi
+coffee republic	nsi-world
+coffee time	nsi-world
+coffeeshop company	nsi-world
+cola tour	nsi
+cold stone creamery	nsi-world
+coldwell banker	nsi-world
+cole haan	nsi-world
+colin's	nsi-world
+columbia sportswear	nsi-world
+comfort suites	nsi-world
+commonwealth bank	nsi-world
+compal electronics	wikidata
+compal electronics, inc.	wikidata
+compucase enterprise	wikidata
+computer and game software rating regulation	wikidata
+computer software rating regulations	wikidata
+conselho tutelar	nsi-world
+continental engineering corporation	wikidata
+cooked deli	wikidata
+cooler master	wikidata
+cooler master co., ltd	wikidata
+cooler master co., ltd.	wikidata
+coretronic corporation (hsin-chu)	wikidata
+corporate language network co., ltd.	wikidata
+cosmos bank	wikidata
+costa drive thru	nsi-world
+costco food court	nsi
+costco gasoline	nsi
+costco wholesale	wikidata
+cota bank	wikidata
+cota commercial bank	nsi
+cotti coffee	nsi-world
+cotton on	nsi-world
+cotton on body	nsi-world
+cotton on kids	nsi-world
+courtyard by marriott	nsi-world
+covestro (taiwan)	wikidata
+cpc corporation	wikidata
+cpc corporation, taiwan	nsi
+creation food	wikidata
+crescendo lab	wikidata
+crescendo lab co., ltd.	wikidata
+crowne plaza	nsi-world
+csbc corporation, taiwan	wikidata
+ctbc bank	nsi
+ctbc bank co., ltd.	wikidata
+ctbc financial holding	wikidata
+ctbc holding	wikidata
+ctbc real estate	nsi
+ctbc securities	wikidata
+ctbc securities co., ltd.	wikidata
+ctbc sports entertainment co., ltd.	wikidata
+ctbc venture capital co., ltd.	wikidata
+cuckoo's nest studio	wikidata
+cuckoos nest studio	wikidata
+cuckoos nest studios	wikidata
+cuckoos' nest studio	wikidata
+culture convenience club	wikidata
+curio collection	nsi-world
+curio collection by hilton	nsi-world
+cushman & wakefield	nsi-world
+cyberlink corp.	wikidata
+d-link	wikidata
+daiken bio	wikidata
+daiken biomedical	wikidata
+daiken biomedical co., ltd.	wikidata
+dairy queen	nsi-world
+dan dan burger	wikidata
+dandan hamburger	nsi
+dapro teppanyaki	nsi
+darfon electronics	wikidata
+darfon electronics corp.  (taoyuan)	wikidata
+das welt auto	wikidata
+das weltauto	nsi
+data di	wikidata
+data-di	wikidata
+data-di solutions	wikidata
+datex systems	wikidata
+datong company	wikidata
+dayung's	nsi
+dbs bank	nsi
+dbs bank limited	wikidata
+dbs bank taiwan	nsi
+decathlon europe	wikidata
+decathlon group	wikidata
+deepwaters digital support	wikidata
+delta (taiwan)	wikidata
+delta electronics	wikidata
+delta electronics, inc.	wikidata
+deltamac (taiwan) co., ltd.	wikidata
+denny's	nsi-world
+der life	nsi
+design hotels	nsi-world
+destination by hyatt	nsi-world
+destination hotels & resorts	nsi-world
+deutsche bank	nsi-world
+dfi home furnishings taiwan	wikidata
+dfi home furnishings taiwan limited	wikidata
+dfi inc.	wikidata
+dia market	nsi-world
+diamond flower inc.	wikidata
+diamond resorts	nsi-world
+din tai fung	nsi
+din tai fung co., ltd.	wikidata
+ding tea	nsi
+dinh van	nsi-world
+diptyque'	nsi-world
+distri club medical	nsi-world
+dm&p electronics	wikidata
+dmp electronics	wikidata
+dmp electronics inc.	wikidata
+dodo pizza	nsi-world
+dolce & gabbana	nsi-world
+dollar car rental	nsi-world
+domi earth	wikidata
+domino's	nsi
+domino's pizza	wikidata
+domino's pizza, inc.	wikidata
+don don donki	nsi
+don quijote	wikidata
+don quijote co., ltd.	wikidata
+donutes coffee	nsi
+doubletree by hilton	nsi-world
+dr. martens	nsi-world
+dr. washing	nsi
+dreamers coffee	wikidata
+dreamers coffee roasters	wikidata
+dress barn	nsi-world
+ds automobiles	nsi-world
+dtk computer	wikidata
+dulux paints	nsi-world
+dunkin'	nsi-world
+dynasty aerotech international corp.	wikidata
+e ink (taiwan)	wikidata
+e ink holdings	wikidata
+e-life mall	nsi
+e-life mall corporation	wikidata
+e-ten	wikidata
+e-ten information systems co., ltd.	wikidata
+e.leclerc	nsi-world
+e.sun commercial bank	nsi
+e.sun financial	wikidata
+e.sun financial holding co., ltd.	wikidata
+e.sun financial holding company	wikidata
+e.sun life insurance	wikidata
+e.sun life insurance co., ltd.	wikidata
+e.sun securities co., ltd	wikidata
+ea dumpling	wikidata
+eagle music production co., ltd.	wikidata
+eastern media international	wikidata
+eastern realty	nsi
+eastern realty co. ltd.	wikidata
+eastern realty company limited	wikidata
+easy way station	wikidata
+easy way station co., ltd.	wikidata
+easycard investment holdings co., ltd.	wikidata
+eaton (taiwan)	wikidata
+echo electronics corporation	wikidata
+economics and political media	wikidata
+economics and political media limited	wikidata
+efficient pharma management (taiwan)	wikidata
+eisai (taiwan)	wikidata
+el&n	nsi-world
+elephant white cultural enterprise co., ltd.	wikidata
+elephant white culture enterprise co., ltd.	wikidata
+elisabetta franchi	nsi-world
+elitegroup computer systems	wikidata
+elixiron immunotherapeutics (taiwan)	wikidata
+emerald pacific airlines	wikidata
+emon underwear	wikidata
+emperor cinemas	wikidata
+emporio armani	nsi-world
+ene technology	wikidata
+enermax technology	wikidata
+enjoy records co inc.	wikidata
+enterprise rent-a-car	nsi-world
+entie bank	wikidata
+entie commercial bank	nsi
+entie commercial bank, ltd.	wikidata
+enza home	nsi-world
+episil precision	wikidata
+epmedia.info	wikidata
+era real estate	nsi-world
+era television	wikidata
+ernst & young	nsi-world
+es teler 77	nsi-world
+eslite bookstore	nsi
+eslite spectrum	wikidata
+eslite.com	wikidata
+eslitecorp.com	wikidata
+esso express	nsi-world
+eti pets	nsi
+etolies game	wikidata
+etron technology, inc.	wikidata
+eu yan sang	nsi
+eva air	wikidata
+eva airways	wikidata
+ever green	wikidata
+ever green ever young	nsi
+ever master industrial corporation	wikidata
+ever power ipp co. ltd.	wikidata
+ever power ipp co., ltd.	wikidata
+ever power ipp company	wikidata
+ever valor industrial corporation	wikidata
+evergreen airline services corp.	wikidata
+evergreen aviation technologies	wikidata
+evergreen development corporation	wikidata
+evergreen heavy industrial corporation	wikidata
+evergreen international hotels	nsi-world
+evergreen sky catering	wikidata
+evergreen steel corporation	wikidata
+everlight electronics	wikidata
+evoflow taiwan	wikidata
+evoflow technologies	wikidata
+executive residency	nsi-world
+executive residency by best western	nsi-world
+extreme pizza	nsi-world
+eye smart	nsi
+eztravel co., ltd.	wikidata
+fair friend enterprise	wikidata
+fair friend enterprise co., ltd.	wikidata
+family mart	wikidata
+far eastern department stores	wikidata
+far eastern international bank	nsi
+far eastern international bank co., ltd.	wikidata
+far eastern new century	wikidata
+far eastone	wikidata
+far eastone telecommunications	wikidata
+far eastone/fet	wikidata
+faraday technology	wikidata
+fashion market	nsi-world
+fat daddy american fried chicken	nsi
+feastogether group	wikidata
+fedex ship center	nsi-world
+feng chun e-commerce co., ltd	wikidata
+fiat professional	nsi-world
+fifty lan	wikidata
+figaro's pizza	nsi-world
+fireaway pizza	nsi-world
+first bank	wikidata
+first commercial bank	nsi
+first financial holding	wikidata
+first financial holding co., ltd.	wikidata
+first international computer	wikidata
+first international computer, inc.	wikidata
+first international telecom	wikidata
+first stop	nsi-world
+fish 180	nsi
+fisker inc.	nsi-world
+fitness factory	nsi
+fj veggie	nsi
+flight centre	nsi-world
+florida bakery	nsi
+flysheet info-aggregate services	wikidata
+flysheet info-aggregate services co., ltd.	wikidata
+focaltech systems (taiwan)	wikidata
+fong yi group	wikidata
+fontrip technology co., ltd.	wikidata
+food basics	nsi-world
+foot locker	nsi-world
+foot solutions	nsi-world
+foresee pharma	wikidata
+foresee pharmaceuticals	wikidata
+foresee pharmaceuticals co., ltd.	wikidata
+foresee pharmaceuticals co., ltd. (taiwan)	wikidata
+forever 21	nsi-world
+forgamers inc.	wikidata
+formosa advanced technologies	wikidata
+formosa basketball development corp.	wikidata
+formosa chang	nsi
+formosa digital times	wikidata
+formosa oilseed processing co.	wikidata
+formosa oilseed processing co., ltd.	wikidata
+formosa optical	wikidata
+formosa petrochemical	wikidata
+formosa petrochemical corporation	nsi
+formosa sumco technology corporation	wikidata
+formosa taffeta co., ltd.	wikidata
+formosa times	wikidata
+formosa watch	wikidata
+formosan rubber group inc	wikidata
+four points by sheraton	nsi-world
+four seasons	nsi-world
+foxconn technology	wikidata
+foxconn technology co ltd	wikidata
+foxlink group	wikidata
+foxnum technology (taiwan)	wikidata
+foxtron vehicle technologies co., ltd.	wikidata
+fred astaire dance studios	nsi-world
+french axa group	wikidata
+french connection	nsi-world
+fsp group	wikidata
+fsp technology	wikidata
+fubon financial holding co.	wikidata
+fubon financial holding co., ltd.	wikidata
+fubon financial holding venture capital co., ltd	wikidata
+fubon securities	wikidata
+fubon sports & entertainment co., ltd.	wikidata
+fuh hwa securities investment trust co., ltd.	wikidata
+fukuta electric & machinery co., ltd.	wikidata
+fullon hotels	nsi
+fullon hotels & resorts	nsi
+fun lead change co., ltd	wikidata
+funcom supermarket	nsi
+funcrowd inc.	wikidata
+funtech entertainment corporation	wikidata
+future lab	wikidata
+fwusow ind. corp.	wikidata
+fwusow industry	wikidata
+fwusow industry corp.	wikidata
+fwusow industry corporation	wikidata
+g&e biotechnology	wikidata
+g&e herbal biotech	wikidata
+g&e herbal biotech co., ltd.	wikidata
+g&e herbal biotechnology	wikidata
+g&e herbal biotechnology co., ltd.	wikidata
+g&e herbal biotechnology co., ltd. (taiwan)	wikidata
+g&e herbal biotechnology company limited	wikidata
+g-star raw	nsi-world
+g.skill	wikidata
+g.skill international enterprise co., ltd.	wikidata
+g.u.	wikidata
+game software rating management regulations	wikidata
+game software rating regulations	wikidata
+ganso food	wikidata
+gap body	nsi-world
+gap kids	nsi-world
+garanti bbva	nsi-world
+garner hotels	nsi-world
+garner hotels by ihg	nsi-world
+gedersen co.	wikidata
+gee coffee	wikidata
+genesys logic	wikidata
+genghis khan fitness club	nsi
+genmont biotech (taiwan)	wikidata
+genovate biotechnology	wikidata
+genovate biotechnology co., ltd.	wikidata
+genovate biotechnology co., ltd. (taiwan)	wikidata
+geosat aerospace & technology	wikidata
+geosat.com.tw	wikidata
+gerry weber	nsi-world
+getac holdings corporation	wikidata
+getac technology	wikidata
+giant bicycles	wikidata
+giant manufacturing co. ltd.	wikidata
+gigabyte technology	wikidata
+gigamedia limited	wikidata
+gigastorage corporation	wikidata
+gik tin tsai	wikidata
+gim-gong-fug	wikidata
+giok tin chai	wikidata
+giorgio armani	nsi-world
+gjun english	nsi
+gjun information	wikidata
+glo best western	nsi-world
+global mall	wikidata
+global village organization	nsi
+globalwafers co. ltd.	wikidata
+gloria jean's	nsi-world
+gloria jean's coffees	nsi-world
+gloria material technology corp.	wikidata
+gloria material technology corporation	wikidata
+gogoro inc.	wikidata
+gold apollo co., ltd.	wikidata
+gold seight	nsi
+golden biotech (taiwan)	wikidata
+golden biotechnology corp	wikidata
+golden goose	nsi-world
+golden star entertainment	wikidata
+golden star entertainment co., ltd.	wikidata
+golden tulip	nsi-world
+goldsun building materials	wikidata
+gong cha	nsi
+good morning macc	nsi
+goodwill foods	wikidata
+got you design	wikidata
+gotcha fresh tea	wikidata
+grand hyatt	nsi-world
+grand line	nsi-world
+grape king (taiwan)	wikidata
+grape king bio	wikidata
+gre tai securities market	wikidata
+great home realty	wikidata
+great talent tech	wikidata
+great tree	wikidata
+great tree (company)	wikidata
+great tree pharmacy	nsi
+great tree pharmacy (company)	wikidata
+great tree pharmacy co., ltd.	wikidata
+great wall motor	nsi-world
+greatek electronics	wikidata
+green motion	nsi-world
+green world hotels co., ltd.	wikidata
+gsfg food safety consulting co., ltd.	wikidata
+gtalent.	wikidata
+guess accessories	nsi-world
+gull multimedia international co., ltd.	wikidata
+guo musical instrument co.	wikidata
+guo musical instrument company	wikidata
+gyoza no ohsho	nsi
+gyu-kaku	nsi
+h&b housing	nsi
+h&m	nsi-world
+h&m home	nsi-world
+h10 hotels	nsi-world
+hachiyo tea	nsi
+hackett london	nsi-world
+hai di lao	wikidata
+haidilao group	wikidata
+haidilao hot pot	nsi
+hama-sushi	nsi
+hama-sushi co., ltd.	wikidata
+hampton by hilton	nsi-world
+hands inc.	wikidata
+hannspree, inc.	wikidata
+hannstar display corporation	wikidata
+happy lemon	nsi
+happy socks	nsi-world
+hard off taiwan inc.	wikidata
+hard rock cafe	nsi-world
+hard rock hotel	nsi-world
+hard rock hotels & resorts	nsi-world
+hardee's	nsi-world
+harley-davidson	nsi-world
+harman kardon	nsi-world
+hc photonics corp.	wikidata
+hct logistics	wikidata
+he cha lou	wikidata
+health & life (taiwan)	wikidata
+heartbot ai	wikidata
+heartbot ai inc.	wikidata
+heartbot ai incorporated	wikidata
+hechalou tea	nsi
+hello health group	wikidata
+hello health group pte. ltd.	wikidata
+helly hansen	nsi-world
+herman miller	nsi-world
+heysong corporation	wikidata
+hi parking	nsi
+hi-life	nsi
+hi-life international	wikidata
+highwealth construction	wikidata
+highwealth construction corp	wikidata
+highwealth.com.tw	wikidata
+hilife.com.tw	wikidata
+hilton garden inn	nsi-world
+hilton grand vacations	nsi-world
+hino motors	nsi-world
+hitron technologies	wikidata
+hitron technologies inc.	wikidata
+hive ventures	wikidata
+hiwin technologies	wikidata
+hiwin technologies (taiwan)	wikidata
+ho-ping power company	wikidata
+hocheng corporation	wikidata
+hokkaido ramen santouka	nsi
+holiday company	wikidata
+holiday inn	nsi-world
+holiday inn express	nsi-world
+holiday inn express & suites	nsi-world
+holiday ktv	nsi
+hollister co.	nsi-world
+holtek semiconductor	wikidata
+home fashion nitori	wikidata
+hong guang animation	wikidata
+hong guang cartoon company	wikidata
+hong ya	wikidata
+hong ya hambuger	nsi
+horng ruey jen sandwich	wikidata
+hoshino coffee	nsi
+hotai leasing	nsi
+hotai leasing corporation	wikidata
+hotai motor	wikidata
+hotai motors	wikidata
+hotcool technology	wikidata
+hotel indigo	nsi-world
+hotel royal	nsi
+hotel royal group	wikidata
+hotel sunroute	nsi
+house of hair	nsi-world
+house of hoops	nsi-world
+house of hoops by foot locker	nsi-world
+how-ing	wikidata
+how-ing technology	wikidata
+how-ing technology inspection engineering	wikidata
+howard johnson	nsi-world
+howard johnson by wyndham	nsi-world
+howsense intelligent	wikidata
+hsbc bank	wikidata
+hsbc bank (taiwan) limited	wikidata
+hsbc bank taiwan	nsi
+hsbc taiwan	wikidata
+hsien ji paper	wikidata
+hsien ji paper co., ltd.	wikidata
+hsin chan lien co., ltd.	wikidata
+hsin chu trans	wikidata
+hsin tao power corporation	wikidata
+hsin tung yang	wikidata
+hsinchu trans	wikidata
+htc corporation	wikidata
+hua nan bank	wikidata
+hua nan commercial bank	nsi
+hua nan commercial bank, ltd.	wikidata
+hua nan financial holdings	wikidata
+hua nan financial holdings co., ltd.	wikidata
+huabang dianzi	wikidata
+hualien transportation bus	wikidata
+hugo boss	nsi-world
+hui lau shan	nsi
+hung kuo group	wikidata
+hung rui chen sandwich	wikidata
+hungtu alishan international development	wikidata
+hunya foods	wikidata
+hush puppies	nsi-world
+hwatai bank	wikidata
+hwatai commercial bank	nsi
+hyatt centric	nsi-world
+hyatt house	nsi-world
+hyatt place	nsi-world
+hyatt regency	nsi-world
+i chih shivan enterprise co.,ltd.	wikidata
+i jy sheng	wikidata
+i jy sheng food co., ltd.	wikidata
+i-mei	wikidata
+i-mei foods	wikidata
+i-sheng electric wire & cable	wikidata
+ibf financial holdings	wikidata
+ibis budget	nsi-world
+ibis styles	nsi-world
+ic plus	wikidata
+icash pay	wikidata
+ichia technologies	wikidata
+ichibanya co., ltd.	wikidata
+icop technology	wikidata
+icop technology inc.	wikidata
+iei integration corp.	wikidata
+ig hero	wikidata
+ikea taiwan	wikidata
+imo car wash	nsi-world
+impact hub	nsi-world
+in89 cinemax	nsi
+independent order of odd fellows	nsi-world
+indian motorcycle	nsi-world
+indra sistemas, s.a.	nsi-world
+ink press magazine co., ltd.	wikidata
+inner visual	wikidata
+inner8 visual	wikidata
+innolux corporation	wikidata
+innolux corporation (miao-li county)	wikidata
+insta-burger king	wikidata
+instant brands	wikidata
+instant brands emea	wikidata
+instant brands inc	wikidata
+instant brands uk	wikidata
+instant homes	wikidata
+insyde software	wikidata
+insyde software co., ltd	wikidata
+intech biopharm	wikidata
+intech biopharm corporation	wikidata
+intech biopharm ltd.	wikidata
+intech biopharm ltd. (taiwan)	wikidata
+intel (taiwan)	wikidata
+intel corporation	wikidata
+international bills finance corp	wikidata
+international bills finance corporation	wikidata
+international trust machines corporation	wikidata
+interserv international inc	wikidata
+intimissimi uomo	nsi-world
+ipevo inc.	wikidata
+irentcar.com.tw	wikidata
+irh press	wikidata
+irh press co.,ltd.	wikidata
+iws rent a car	nsi
+iws rent-a-car co., ltd.	wikidata
+j&d sports & entertainment co., ltd.	wikidata
+j&g fried chicken	nsi
+j-fun corp.	wikidata
+j.m. weston	nsi-world
+j.s.	wikidata
+jack & jones	nsi-world
+jaeger-lecoultre	nsi-world
+japan aviation electronics industry (taiwan)	wikidata
+japan medical co., ltd.	wikidata
+jason craft	wikidata
+jason craft corp.	wikidata
+jason craft corporation	wikidata
+jason's entertainment co., ltd.	wikidata
+jdv by hyatt	nsi-world
+jen chu dan	wikidata
+jengjong spareribs cereal cooked	wikidata
+jet signal industries co.	wikidata
+jewel cafe	nsi
+jhih ling culture	wikidata
+jhih ling wun hua	wikidata
+jhih ling wunhua	wikidata
+jhih-ling culture	wikidata
+jhih-ling wunhua	wikidata
+jhihling wunhua	wikidata
+jhu jian suan cai yu	nsi
+jhujian shabu	nsi
+jia wen cing	nsi
+jih shin enamel co., ltd.	wikidata
+jih sun financial holding	wikidata
+jih sun financial holding co., ltd.	wikidata
+jih sun securities	wikidata
+jih sun securities co., ltd.	wikidata
+jil sander	nsi-world
+jima recording tape co., ltd.	wikidata
+jimmy choo	nsi-world
+jin guang fu mansion	wikidata
+jin guangfu da ai	wikidata
+jin guangfu gongguan	wikidata
+jin guangfu ken hao	wikidata
+jin guangfu mansion	wikidata
+jin yuh tarng	wikidata
+jin yuh tarng stationery	nsi
+jingguangfu house	wikidata
+jinguangfu land reclamation company	wikidata
+jins holdings	wikidata
+jl design	wikidata
+jo malone	nsi-world
+jo&joe	nsi-world
+joe & the juice	nsi-world
+john deere	nsi-world
+john reed fitness	nsi-world
+johnny rockets	nsi-world
+johnson fitness & wellness	nsi
+johnson health tech	wikidata
+joie de vivre hospitality	nsi-world
+joy education	wikidata
+joy english	nsi
+joytech computer	wikidata
+joytech computer co., ltd	wikidata
+jp medical	nsi
+jp.medical	wikidata
+jre business development taiwan	wikidata
+jre business development taiwan, inc.	wikidata
+jrefu hotel management & consulting	wikidata
+jrefu hotel management & consulting co., ltd.	wikidata
+jts microphones	wikidata
+ju fu fashion development corp.	wikidata
+ju fu fashion development corporation	wikidata
+jujia technology	wikidata
+june house	wikidata
+june house group	wikidata
+june house hospitality	wikidata
+jungiery star office	wikidata
+just cuts	nsi
+just over the top	nsi-world
+jw marriott	nsi-world
+jyulin mei & mei	nsi
+k bike	nsi
+k-bike	nsi
+kadokawa taiwan	wikidata
+kadokawa taiwan corporation	wikidata
+kalyan jewellers	nsi-world
+kang hsuan educational publishing group	wikidata
+kang xuan	wikidata
+kao!inc.	wikidata
+kaohsiung opto-electronics	wikidata
+kaolun industrial corporation	wikidata
+karl lagerfeld	nsi-world
+kebab turki baba rafi	nsi-world
+kebuke tea	wikidata
+kebuke tea co.	wikidata
+kebuke tea company	wikidata
+kee tai properties	wikidata
+kee tai properties co ltd	wikidata
+kee tai properties co. ltd.	wikidata
+keller williams realty	nsi-world
+kelly services	nsi-world
+kerry t.join	wikidata
+kerry tj logistics	wikidata
+kfc restaurant	wikidata
+kgi bank	wikidata
+kgi commercial bank	nsi
+kgi commercial bank co., ltd.	wikidata
+kgi financial holding	wikidata
+kgi life insurance	wikidata
+kgi life insurance co., ltd.	wikidata
+kgi life insurance company	wikidata
+kgi securities	wikidata
+kgi securities co., ltd.	wikidata
+kids foot locker	nsi-world
+kiehl's	nsi-world
+kiko milano	nsi-world
+kim-kong-fuk	wikidata
+kimen public bicycle	wikidata
+kimo.com	wikidata
+kimo.com corp.	wikidata
+kimo.com.tw	wikidata
+king yuan electronics	wikidata
+king's sports co. ltd.	wikidata
+king's town bank	nsi
+king's town bank co., ltd.	wikidata
+kingconn technology	wikidata
+kingconn technology co., ltd.	wikidata
+kings blessed investment.	wikidata
+kingstone books	wikidata
+kingstone bookstore	nsi
+kingwaytek technology co.,ltd.	wikidata
+kinik (taiwan)	wikidata
+kinmen distillery	wikidata
+kinokuniya company, ltd.	wikidata
+kinsus interconnect technology	wikidata
+kinsus interconnect technology corp.	wikidata
+knight frank	nsi-world
+knsh.com.tw	wikidata
+kobayashi optical	nsi
+kobayashi optical co., ltd	wikidata
+kodak express	nsi-world
+koenigsegg ab	wikidata
+koenigsegg automotive	wikidata
+koenigsegg automotive ab	wikidata
+kolin inc.	wikidata
+komeda coffee	wikidata
+komeda coffee shop	nsi
+komeda's coffee shop	wikidata
+kong yen foods	wikidata
+krispy kreme	nsi-world
+kua bo dance theatre	wikidata
+kuai kuai	wikidata
+kuang nan fashion shop	nsi
+kuang-hua bus company	wikidata
+kumon (international)	nsi-world
+kumon learning center	wikidata
+kung fu tea	nsi-world
+kuo kuang power	wikidata
+kuo kuang power co	wikidata
+kuo yuan ye foods	wikidata
+kuo yuan ye foods co., ltd.	wikidata
+kuozui motors	wikidata
+kura corporation	wikidata
+kura sushi	nsi
+kura sushi asia	wikidata
+kura sushi asia co., ltd.	wikidata
+kura sushi, inc.	wikidata
+kurazushi ajia	wikidata
+kusmi tea	nsi-world
+kwang yang motor	wikidata
+kye systems corp.	wikidata
+kymco motor	nsi
+l'occitane	nsi-world
+la curacao	nsi-world
+la martina	nsi-world
+la new	nsi
+la new international	wikidata
+la vie en rose	nsi-world
+lager interactive inc.	wikidata
+land bank of taiwan	nsi
+land rover	nsi-world
+langham hotels & resorts	nsi-world
+lanner inc.	wikidata
+lao xie zhen	wikidata
+largan precision	wikidata
+largitdata inc.	wikidata
+laya burger	nsi
+lc waikiki	nsi-world
+le coq sportif	nsi-world
+le creuset	nsi-world
+le pain quotidien	nsi-world
+le phare	wikidata
+leadtek research	wikidata
+lee cooper	nsi-world
+leefang grou	wikidata
+leezen company ltd.	wikidata
+lei chi technology	wikidata
+leofoo development	wikidata
+leofoo development co.ltd.	wikidata
+leofoo tourism	wikidata
+leofoo tourism group	wikidata
+leotek electronics llc	wikidata
+leroy merlin	nsi-world
+levi's	nsi-world
+li hsin orchid	wikidata
+li hsin orchids	wikidata
+lian li	wikidata
+lian li industrial	wikidata
+lian-li.com lian li industrial co., ltd. is a taiwanese computer case and accessories manufacturer.	wikidata
+liang she han buy food	nsi
+lifesmart taiwan	wikidata
+liftment taiwan limited	wikidata
+ligne roset	nsi-world
+lihsin orchids	wikidata
+line financial taiwan	wikidata
+line financial taiwan limited	wikidata
+line pay taiwan	wikidata
+line pay taiwan limited	wikidata
+lingsen precision industries	wikidata
+lion travel	nsi
+lion travel service	wikidata
+lioneers sports & entertainment co., ltd.	wikidata
+lions clubs international	nsi-world
+lips corporation	wikidata
+lite-on	wikidata
+lite-on technology	wikidata
+lite-on technology corp.	wikidata
+litemove technology	wikidata
+litemove technology co., ltd.	wikidata
+little caesars	nsi-world
+little free library	nsi-world
+little free pantry	nsi-world
+little newton	wikidata
+little newton science education company ltd.	wikidata
+liu jo	nsi-world
+liu, shan-men ltd.	wikidata
+lj hooker	nsi-world
+lobsang corporation	wikidata
+long john silver's	nsi-world
+loro piana	nsi-world
+lotes co. l.t.d	wikidata
+louis vuitton	nsi-world
+louisa coffee	nsi
+loving hut	nsi-world
+loving kindness animal hospital	nsi
+lt technology ltd.	wikidata
+lucid motors	nsi-world
+luckin coffee	nsi-world
+luisa spagnoli	nsi-world
+luminescence technology corp	wikidata
+lumtec (taiwan)	wikidata
+lungyen group	wikidata
+lungyengroup.com.tw	wikidata
+luxgen motor co., ltd.	wikidata
+lynk & co	nsi-world
+m&s outlet	nsi-world
+m&s simply food	nsi-world
+mac cosmetics	nsi-world
+macca's	wikidata
+machi machi	nsi-world
+macronix international	wikidata
+madame coco	nsi-world
+mag innovision	wikidata
+mag technology co.	wikidata
+magu tea house	wikidata
+mahindra & mahindra	nsi-world
+mai hung bao	wikidata
+mai-liao power corporation	wikidata
+mail boxes etc.	nsi-world
+maison margiela	nsi-world
+malin+goetz	nsi-world
+mandarin oriental	wikidata
+mandarin oriental hotel	nsi
+mandarin oriental hotel group	wikidata
+mapex drums	wikidata
+marble slab creamery	nsi-world
+marc cain	nsi-world
+marc jacobs	nsi-world
+marc o'polo	nsi-world
+marina rinaldi	nsi-world
+market basket	nsi-world
+marks & spencer	nsi-world
+marriott vacation club	nsi-world
+martinizing dry cleaning	nsi-world
+marugame seimen	nsi
+marugame udon	wikidata
+marukame udon	wikidata
+massimo dutti	nsi-world
+materials science service	wikidata
+matsumoto kiyoshi	nsi
+matsumotokiyoshi (taiwan)	wikidata
+matsumotokiyoshi (taiwan) limited	wikidata
+matsuya foods	wikidata
+matsuya foods co.	wikidata
+matsuya foods co., ltd.	wikidata
+matsuya foods company, limited	wikidata
+matsuya foods company, limited.	wikidata
+matsuyafoods holdings	wikidata
+max mara	nsi-world
+max&co.	nsi-world
+may-god human resources co., ltd.	wikidata
+maywufa (taiwan)	wikidata
+mcarthurglen designer outlet	nsi-world
+mcdonald's	nsi
+mcdonald's playplace	nsi-world
+mcdonald's restaurant	wikidata
+mckinsey & company	nsi-world
+mech smile inc.	wikidata
+media drive dorian entertainment co., ltd.	wikidata
+mediatek inc.	wikidata
+medigen vaccine biologics	wikidata
+medigen vaccine biologics corporation	wikidata
+meet fresh	nsi
+mega bank	wikidata
+mega financial holding	wikidata
+mega icbc	wikidata
+mega international commercial bank	nsi
+mega international commercial bank co., ltd.	wikidata
+mega px mart	wikidata
+mega pxmart	nsi
+mega shopping world	wikidata
+megaful co., ltd,.	wikidata
+megaful co., ltd.	wikidata
+megahome corporation	wikidata
+megane ichiba	nsi
+megane top	wikidata
+meininger hotels	nsi-world
+melonbooks (taiwan)	wikidata
+melonbooks inc.	wikidata
+mercedes-benz	nsi-world
+mercedes-benz trucks	nsi-world
+mercuries & associates holding, ltd.	wikidata
+mercuries food	nsi
+mercuries food chain	wikidata
+mercuries group	wikidata
+mercuries life	wikidata
+mercuries life insurance inc.	wikidata
+merle norman	nsi
+merle norman cosmetic studio	wikidata
+merle norman cosmetics	nsi
+metal print studio	wikidata
+metro oasis	nsi
+metro taipei	wikidata
+miacucina italian restaurant	wikidata
+miacucina kitchen	wikidata
+michael kors	nsi-world
+mickey d's	wikidata
+micro-star international	wikidata
+micron technology	wikidata
+micron technology inc.	wikidata
+microtest corporation	wikidata
+millennium hotels & resorts	nsi-world
+mimi water	wikidata
+minben broadcasting company	wikidata
+minben radio station	wikidata
+minds printing	wikidata
+minds printing integration co., ltd.	wikidata
+ming chia mei	wikidata
+ming pen broadcasting company	wikidata
+ming pen radio stations	wikidata
+mio technology corporation	wikidata
+miopane bagel	wikidata
+miopane bakery	wikidata
+mipro electronics	wikidata
+mirabelle jewelry	wikidata
+miranew cinemas	nsi
+mirror fiction	wikidata
+mirrorfiction.com	wikidata
+miss energy	nsi
+mission bbq	nsi-world
+mister donut	nsi
+mister minit	nsi-world
+mitac technology	wikidata
+mizo games	wikidata
+mo-mo paradise	nsi
+mobil mart	nsi-world
+mode marie	wikidata
+modern healthcare corp.	wikidata
+mollie used books	wikidata
+mongtec precision	wikidata
+mongtec precision inc.	wikidata
+monster biotechnology co., ltd.	wikidata
+morgan stanley	nsi-world
+mos burger	nsi
+mos food services	wikidata
+motech solar	wikidata
+mozilla taiwan	wikidata
+mr. mark	nsi
+mr. sub	nsi-world
+mr. wish	nsi
+mr. wish.	wikidata
+msgg creative	wikidata
+msgg studio	wikidata
+msi/funtoro	wikidata
+msscorps co., ltd.	wikidata
+mstar semiconductor	wikidata
+multinational corporation, specializing on medical products	wikidata
+music nation wingman limited	wikidata
+music nation wingman ltd.	wikidata
+mustek systems	wikidata
+my best	wikidata
+my formosa	wikidata
+my gym	nsi-world
+my gym children's fitness center	nsi-world
+my warm day	nsi
+my warm day cafe & brunch	nsi
+my-best	wikidata
+my-best.com	wikidata
+my-formosa.com	wikidata
+mybest, inc.	wikidata
+myungrang hotdog	nsi
+namchow group	wikidata
+nan liu enterprise company limited	wikidata
+nan ya printed circuit board corporation	wikidata
+nana's green tea	nsi
+nankang rubber tire	wikidata
+nanya technology	wikidata
+nap tea	nsi
+nap tea co., ltd.	wikidata
+napoli fried chicken	wikidata
+napoli pizza	nsi
+national car rental	nsi-world
+national petroleum corporation	wikidata
+national veterinary hospital	nsi
+natur house	nsi-world
+nature republic	nsi-world
+natuzzi italia	nsi-world
+navy federal credit union	nsi-world
+net fashion development corporation	wikidata
+net-chinese co., ltd.	wikidata
+new balance	nsi-world
+new kailung gear	wikidata
+new taipei metro corporation	wikidata
+new yorker	nsi-world
+nextorage corporation	wikidata
+nike clearance store	nsi-world
+nike factory store	nsi-world
+nintendo of taiwan	wikidata
+nintendo taiwan	wikidata
+nio house	nsi-world
+nio power	nsi-world
+nio power charger	nsi-world
+nio power destination	nsi-world
+nio power swap	nsi-world
+nio space	nsi-world
+nitori co., ltd	wikidata
+nitori co., ltd.	wikidata
+nitori home	nsi
+nkl, new kailung gear co., ltd., nkl gear group	wikidata
+nobel books	wikidata
+nobel bookstore	nsi
+noble family steak house	wikidata
+noble steak	nsi
+noise & signal	wikidata
+noise and signal	wikidata
+norman finn	wikidata
+north sails	nsi-world
+northeast sour cabbage hot pot	wikidata
+novatek microelectronics	wikidata
+novatek microelectronics corp.	wikidata
+novus glass	nsi-world
+nueip technology co., ltd.	wikidata
+numeracy lab	wikidata
+nupacific associated enterprises inc.	wikidata
+nurlmch inc.	wikidata
+nuvoton technology	wikidata
+nz.carousell.com	wikidata
+o'neill	nsi-world
+o'pay	wikidata
+o-bank	wikidata
+obi pharma, inc.	wikidata
+ocean technologies co., ltd.	wikidata
+odd fellows hall	nsi-world
+off-white	nsi-world
+office depot	nsi-world
+official bookcrossing zone (obcz)	nsi-world
+ok mart	nsi
+okmart.com.tw	wikidata
+okuma fishing tackle co., ltd.	wikidata
+old chang kee	nsi-world
+old navy	nsi-world
+oldtown white coffee	nsi-world
+olive garden	nsi-world
+oliver peoples	nsi-world
+on semiconductor (taiwan)	wikidata
+oneness biotech	wikidata
+oneness biotech co., ltd.	wikidata
+oneness biotech co., ltd. (taiwan)	wikidata
+oneup network corp.	wikidata
+oneup network corporation	wikidata
+onezo tapioca	nsi
+onezo tea	wikidata
+oops! jealous	wikidata
+ootoya holdings	wikidata
+open mobile kommunikations	wikidata
+orangeapple coding academy	wikidata
+orient europharma	wikidata
+orient europharma co., ltd.	wikidata
+orient europharma co., ltd. (taiwan)	wikidata
+orient semiconductor eletronics	wikidata
+osaka ohsho	nsi
+oshkosh b'gosh	nsi-world
+outback steakhouse	nsi-world
+owndays nine	wikidata
+pacific heavy machinery corp	wikidata
+palit microsystems	wikidata
+palit microsystems, ltd.	wikidata
+pan pacific	nsi-world
+panda express	nsi-world
+panion & bf biotech inc.	wikidata
+panion & bf biotech inc. (taiwan)	wikidata
+panion and bf biotech	wikidata
+papa john's	nsi-world
+parcel pending	nsi-world
+park hyatt	nsi-world
+park inn	nsi-world
+park plaza	nsi-world
+park plaza hotels	nsi-world
+patagonia, inc.	wikidata
+patek philippe	nsi-world
+pauian archiland	wikidata
+paul bakery	wikidata
+paul coffee shop	wikidata
+paul smith	nsi-world
+payless shoesource	nsi-world
+pchome ebay	wikidata
+pchome online	wikidata
+pchome.com.tw	wikidata
+pelicana chicken	nsi-world
+pendleton woolen mills	nsi-world
+pepe jeans	nsi-world
+pepper lunch	nsi-world
+petit casino	nsi-world
+petrol ofisi	nsi-world
+pets mall fish	nsi
+phalanx biotech group	wikidata
+phanteks  electronics	wikidata
+phanteks  electronics co., ltd	wikidata
+phanteks taiwan	wikidata
+phanteks taiwan inc.	wikidata
+pharmaengine, inc.	wikidata
+pharmaengine, inc. (taiwan)	wikidata
+pharmaessentia corp.	wikidata
+pharmaessentia corporation	wikidata
+pharmaessentia corporation (taiwan)	wikidata
+phison electronics corp.	wikidata
+phison electronics corporation	wikidata
+phonic corporation	wikidata
+photofast co. ltd.	wikidata
+pierre cardin	nsi-world
+pili international multimedia	wikidata
+ping xin book publishing house	wikidata
+ping xin publishing house	wikidata
+pingxin book publishing house	wikidata
+pingxin publisher	wikidata
+pingxin publishing	wikidata
+pingxin publishing house	wikidata
+pingxin studio	wikidata
+pinsin publisher	wikidata
+pinsin publishing	wikidata
+pinsin studio	wikidata
+pita pit	nsi-world
+pizza hut	nsi
+pizza hut delivery	nsi-world
+pizza hut express	nsi-world
+pizza hut mobile app	wikidata
+pizza hut, inc.	wikidata
+pizza nova	nsi-world
+pklotcorp inc	wikidata
+point s	nsi-world
+polaris securitites	wikidata
+pollo campero	nsi-world
+pollo tropical	nsi-world
+polo ralph lauren	nsi-world
+poltrona frau	nsi-world
+polygram records ltd. (taiwan)	wikidata
+polygram records, taiwan	wikidata
+pom d'api	nsi-world
+ponderosa steakhouse	nsi
+pony rent a car	nsi
+poofone technology	wikidata
+pop mart	nsi
+pop radio	wikidata
+pop radio co., ltd.	wikidata
+popeyes louisiana kitchen	nsi-world
+porsche design	nsi-world
+potato corner	nsi-world
+pottery barn	nsi-world
+pottery barn kids	nsi-world
+pou chen corporation	wikidata
+power quotient international	wikidata
+powerchip semiconductor	wikidata
+powerchip semiconductor manufacturing corporation	wikidata
+powertech technology	wikidata
+poya international	wikidata
+preen power	wikidata
+preen power inc.	wikidata
+preserve brunch	wikidata
+preserve kitchen	wikidata
+presicarre corp.	wikidata
+presicarre corporation	wikidata
+president chain store corporation	wikidata
+primax electronics	wikidata
+prince motor	wikidata
+princesse tam.tam	nsi-world
+pristine communications	wikidata
+procomp informatics co ltd.	wikidata
+procomp informatics ltd.	wikidata
+procomp informatics, ltd.	wikidata
+prologium technology co., ltd.	wikidata
+promos technologies (taiwan)	wikidata
+prosperity plaza	nsi
+pull & bear	nsi-world
+puma outlet	nsi-world
+punt roma	nsi-world
+pupa milano	nsi-world
+puyong archiland	wikidata
+px mart	wikidata
+px mart co., ltd.	wikidata
+pxpay plus co., ltd.	wikidata
+q burger	wikidata
+qb house	nsi-world
+qnap systems	wikidata
+qnity electronics	wikidata
+qnity electronics, inc.	wikidata
+qps taiwan	wikidata
+qps taiwan (taiwan)	wikidata
+quality/design/innovation	wikidata
+quanta computer	wikidata
+quanta computer, inc.	wikidata
+quanta group	wikidata
+quantum entertainment	wikidata
+r.m.williams	nsi-world
+rabbit rabbit	wikidata
+rabbit rabbit co., ltd.	wikidata
+radisson blu	nsi-world
+radisson collection	nsi-world
+radisson red	nsi-world
+radium life tech co., ltd.	wikidata
+ralink technology, corp.	wikidata
+ramada by wyndham	nsi-world
+ramen santoka	wikidata
+ramen santouka	wikidata
+range rover	nsi-world
+rapha clubhouses	wikidata
+raydium semiconductor (taiwan)	wikidata
+re/max	nsi-world
+realtek semiconductor corp.	wikidata
+red candle games	wikidata
+red candle games co., ltd.	wikidata
+red lobster	nsi-world
+regatta great outdoors	nsi-world
+reins international	wikidata
+renault trucks	nsi-world
+republic of china armoured vehicle development center	wikidata
+republic of china post	wikidata
+residence inn	nsi-world
+residence inn by marriott	nsi-world
+reusebupo auction company limited	wikidata
+reve books	wikidata
+reve books co. (pinsin publishing)	wikidata
+reve books co., ltd.	wikidata
+riconn precision technology	wikidata
+riconn precision technology co., ltd.	wikidata
+rightway tech, rightway technology, rightway odm	wikidata
+riu paris	nsi-world
+robert bosch taiwan	wikidata
+robert bosch taiwan co., ltd.	wikidata
+roberto cavalli	nsi-world
+roc post	wikidata
+roche bobois	nsi-world
+roger dubuis	nsi-world
+rolls-royce	nsi-world
+romantik hotel	nsi-world
+romantik hotels & restaurants	nsi-world
+romantik restaurant	nsi-world
+rose bakeshop	nsi-world
+rosewood hotels & resorts	nsi-world
+royal host	nsi
+rt-mart	wikidata
+ruby tuesday	nsi-world
+rueilin mei & mei	nsi
+rung chen sih	wikidata
+rung chen sih co., ltd.	wikidata
+rw news	wikidata
+rwnews.tw	wikidata
+ryohin keikaku	wikidata
+ryohin keikaku co., ltd.	wikidata
+s.c. integrated marketing communication	wikidata
+s.c. integrated marketing communication co., ltd.	wikidata
+safeway fuel station	nsi-world
+saint algue	nsi-world
+saint laurent	nsi-world
+saizeriya co,. ltd.	wikidata
+salvatore ferragamo	nsi-world
+sampo corporation	wikidata
+san gu mao lu	nsi
+san ma	wikidata
+san want hotels	nsi
+sangean electronics, inc.	wikidata
+sangyean flooring	wikidata
+santa cruz	nsi
+santander group	nsi-world
+santron electronis co. ltd.	wikidata
+sanyang industry	wikidata
+sanyo electric (taiwan)	wikidata
+saravanaa bhavan	nsi-world
+sas (san antonio shoemakers)	nsi-world
+scandinavian health ltd.	wikidata
+school of rock	nsi
+scivision biotech	wikidata
+scivision biotech inc.	wikidata
+scivision biotech inc. (taiwan)	wikidata
+scotch & soda	nsi-world
+sea shipping	wikidata
+seattle's best coffee	nsi-world
+second cup	nsi-world
+senao international	wikidata
+senao international co., ltd.	wikidata
+senao networks	wikidata
+shabu shabu on-yasai	nsi
+shake shack	nsi-world
+shakey's	nsi-world
+shane english school	nsi
+shanghai commercial and savings bank	nsi
+shanxi industrial equipment installation group (taiwan)	wikidata
+shanyue development co.,ltd.	wikidata
+sharesmile biotech	wikidata
+sharesmile biotech co., ltd.	wikidata
+shawn fun co., ltd	wikidata
+shell express	nsi-world
+shell recharge	nsi-world
+shell select	nsi-world
+shell shop	nsi-world
+shengbo palace	nsi
+sheraton hotels and resorts	wikidata
+sherwin-williams	nsi-world
+shi erguo	nsi
+shiatzy chen	wikidata
+shiaw shiaw shiaw international co., ltd.	wikidata
+shihlin electric	wikidata
+shihlin paper	wikidata
+shihlin paper co., ltd.	wikidata
+shin kong cinemas	nsi
+shin kong commercial bank	nsi
+shin kong commercial bank co., ltd.	wikidata
+shin kong financial holding	wikidata
+shin kong financial holding co., ltd.	wikidata
+shin kong insurance	wikidata
+shin kong international securities	wikidata
+shin kong mitsukoshi	wikidata
+shin kong mitsukoshi department store	wikidata
+shin kong security company	wikidata
+shining group	wikidata
+shinkong insurance co., ltd.	wikidata
+shopee express	wikidata
+shopee xpress	wikidata
+showba department store co., ltd	wikidata
+showtime cinemas	nsi
+shun chen bakery	nsi
+shuttle inc.	wikidata
+sigurd microelectronics	wikidata
+silicon integrated systems	wikidata
+silicon motion	wikidata
+silicon power	wikidata
+siliconware precision industries	wikidata
+simple mart	nsi
+simpson biotech company (taiwan)	wikidata
+sin can lian gu fen you sian gong sih	wikidata
+sin can lian gufen yousian gongsih	wikidata
+sino-american silicon products (taiwan)	wikidata
+sinopac financial holdings	wikidata
+sinopac financial holdings company limited	wikidata
+sinopac securities	wikidata
+sinyi realty	nsi
+sinyi realty inc.	wikidata
+sitronix technology (taiwan)	wikidata
+six senses	nsi-world
+sk5s apps	wikidata
+sk5s projects	wikidata
+sk5s studio	wikidata
+snap fitness	nsi
+soft power co,. ltd.	wikidata
+soltek computer inc.	wikidata
+somnics (taiwan)	wikidata
+sony (taiwan)	wikidata
+sony centre	nsi-world
+sony music (taiwan)	wikidata
+sony music entertainment (taiwan)	wikidata
+sony music entertainment taiwan	wikidata
+south china insurance	nsi
+south east travel	nsi
+south east travel service	wikidata
+southeast cement	wikidata
+southeast cement corporation	wikidata
+spar express	nsi-world
+spark by hilton	nsi-world
+sparkle computer	wikidata
+sparkle computer co., ltd.	wikidata
+speed queen	nsi-world
+sports authority	nsi-world
+sports direct	nsi-world
+spring publishing	wikidata
+spring publishing group	wikidata
+spx express	nsi
+st. regis	nsi-world
+sta travel	nsi-world
+standard bank	nsi-world
+standard chartered	nsi-world
+standard chartered taiwan	nsi
+stanley black and decker (taiwan)	wikidata
+stanley works	wikidata
+star buck power	wikidata
+star buck power corporation	wikidata
+star energy power	wikidata
+star energy power corporation	wikidata
+star mart	nsi-world
+starbucks coffee	wikidata
+starbucks coffee company	wikidata
+startup island taiwan	wikidata
+state bank of india	nsi-world
+state bank of india (global)	nsi-world
+station service e.leclerc	nsi-world
+stella mccartney	nsi-world
+stem cell technology (taiwan)	wikidata
+stepping stone bookstore	nsi
+steps, inc.	wikidata
+stop cafe	nsi-world
+storm media group	wikidata
+storm.mg	wikidata
+studio 6	nsi-world
+sua xe	nsi-world
+sun ba power corporation	wikidata
+sun want hotels	wikidata
+sun want hotels group	wikidata
+suncomm technology	wikidata
+sundongbao beef steak	nsi
+sunglass hut	nsi-world
+sunny bank	wikidata
+sunny commercial bank	nsi
+sunnybank.com.tw	wikidata
+sunplus technology	wikidata
+sunroute hotel chain	wikidata
+sunroute hotels	wikidata
+super c	nsi-world
+sushi express	nsi
+sushi express co., ltd.	wikidata
+sushi take out	nsi
+swensen's	nsi
+swiss-belhotel	nsi-world
+swiss-belinn	nsi-world
+sym motors	nsi
+sym sanyang industry co., ltd.	wikidata
+synology inc.	wikidata
+synta technology corporation of taiwan	wikidata
+systex corporation	wikidata
+t star	wikidata
+t'cement	wikidata
+t-mobile	nsi-world
+t-mobile international	nsi-world
+t-time	wikidata
+t-time technology	wikidata
+t-time technology co., ltd.	wikidata
+t4 tea for u	nsi-world
+t4 tea house	nsi-world
+ta shing yacht building	wikidata
+tachiau electronics	wikidata
+tag heuer	nsi-world
+tai po teppanyaki	wikidata
+tai-hwa pottery	wikidata
+taian insurance	nsi
+taian insurance company, ltd.	wikidata
+taichung bank	nsi
+taichung commercial bank	wikidata
+taichung commercial bank co., ltd.	wikidata
+taichung mass rapid transit	wikidata
+taichung mass rapid transit corporation	wikidata
+taichung mass rapid transit system co.	wikidata
+taichung metro corporation	wikidata
+taigen biotechnology (taiwan)	wikidata
+taihe mao	wikidata
+tainan enterprises	wikidata
+tainan enterprises co., ltd.	wikidata
+tainan tan-tsu-mien seafood restaurant	wikidata
+taipei agricultural products marketing corporation	wikidata
+taipei city government	nsi
+taipei exchange	wikidata
+taipei financial center corporation	wikidata
+taipei fubon bank	nsi
+taipei pop radio	wikidata
+taipei popradio	wikidata
+taipei rapid transit corporation	wikidata
+taipei star bank	nsi
+taipei star bank co., ltd.	wikidata
+taishin financial holding co., ltd.	wikidata
+taishin international bank	nsi
+taishin securities	wikidata
+taishin securities co., ltd	wikidata
+taishin sports entertainment co., ltd.	wikidata
+taisugar gas station	wikidata
+taisun enterprise	wikidata
+taiwan ai labs	wikidata
+taiwan air cargo terminals limited	wikidata
+taiwan aircraft maintenance and engineering co., ltd.	wikidata
+taiwan aircraft maintenance and engineering company	wikidata
+taiwan airport service co., ltd.	wikidata
+taiwan arts & culture television	wikidata
+taiwan asset management corporation	wikidata
+taiwan brain trust	wikidata
+taiwan braunsing ingelheim co., ltd.	wikidata
+taiwan broadcasting company	wikidata
+taiwan business bank	nsi
+taiwan car ferry	wikidata
+taiwan car ferry co., ltd.	wikidata
+taiwan carbon asset co., ltd.	wikidata
+taiwan cement corporation	wikidata
+taiwan chemi-con corporation	wikidata
+taiwan cogeneration	wikidata
+taiwan cogeneration corporation	wikidata
+taiwan cooperative bank	nsi
+taiwan cooperative financial holding co., ltd.	wikidata
+taiwan dageda	wikidata
+taiwan depository & clearing corporation	wikidata
+taiwan familymart	wikidata
+taiwan familymart co. ltd.	wikidata
+taiwan fertilizer	wikidata
+taiwan fire & marine insurance	nsi
+taiwan first biotechnology corp.	wikidata
+taiwan fixed network	wikidata
+taiwan fresh supermarket	wikidata
+taiwan fresh supermarket corporation	wikidata
+taiwan fujita hotels	wikidata
+taiwan fujita hotels inc.	wikidata
+taiwan futures exchange	wikidata
+taiwan game software ratings	wikidata
+taiwan golden bee	wikidata
+taiwan high speed rail corporation	wikidata
+taiwan international ports corporation	wikidata
+taiwan kolin co., ltd	wikidata
+taiwan life	wikidata
+taiwan life insurance	nsi
+taiwan life insurance co., ltd.	wikidata
+taiwan liposome company	wikidata
+taiwan liposome company, ltd.	wikidata
+taiwan liposome company, ltd. (taiwan)	wikidata
+taiwan lottery	nsi
+taiwan machine manufacturing corporation	wikidata
+taiwan mitsubishi elevator	wikidata
+taiwan mobile	nsi
+taiwan mobile co., ltd.	wikidata
+taiwan motor transport co., ltd.	wikidata
+taiwan navigation	wikidata
+taiwan navigation co., ltd.	wikidata
+taiwan paiho	wikidata
+taiwan post	wikidata
+taiwan rakuten ichiba	wikidata
+taiwan ratings	wikidata
+taiwan ratings corporation	wikidata
+taiwan realty estate	nsi
+taiwan secom	wikidata
+taiwan semiconductor	wikidata
+taiwan semiconductor co., ltd.	wikidata
+taiwan semiconductor manufacturing co., ltd. (hsinchu)	wikidata
+taiwan star telecom	wikidata
+taiwan sugar corporation	wikidata
+taiwan sun flower cotton product	wikidata
+taiwan tanabe seiyaku co., ltd.	wikidata
+taiwan tea corporation	wikidata
+taiwan tobacco and liquor corporation	wikidata
+taiwanese mini croissant brand	wikidata
+taj hotels	nsi-world
+tally weijl	nsi-world
+tamshui bus company	wikidata
+tang eng iron works	wikidata
+tang eng iron works co., ltd.	wikidata
+tao-tao tea	nsi
+taoyuan international airport services co., ltd.	wikidata
+taoyuan international airport services limited	wikidata
+tapestry collection	nsi
+tapestry collection by hilton	nsi
+taroko co., ltd.	wikidata
+tartine et chocolat	nsi-world
+tatung 3c	nsi
+tatung company	wikidata
+tatung consumer products	wikidata
+tatung consumer products (taiwan)	wikidata
+tatung consumer products (taiwan) co., ltd.	wikidata
+tatung rice cooker	wikidata
+tatung rice cookers	wikidata
+tcc group holdings	wikidata
+tci (taiwan)	wikidata
+tea & magic hand	nsi
+tea-workstation	nsi
+team group inc.	wikidata
+technews inc.	wikidata
+technews.tw	wikidata
+teco electric and machinery	wikidata
+ted baker	nsi-world
+teishoku 8	nsi
+tekcore co. ltd.	wikidata
+tekom technologies	wikidata
+tekram technology co., ltd.	wikidata
+tektro technology corp.	wikidata
+television broadcasts satellite	wikidata
+telewire tech	wikidata
+telewire technology	wikidata
+telewire technology co., ltd	wikidata
+telewire technology co., ltd.	wikidata
+ten ren's tea	wikidata
+tenren's tea	nsi
+tensor tech	wikidata
+tern bicycles	wikidata
+tern bikes	wikidata
+tesco express	nsi-world
+test rite group	wikidata
+test rite international co., ltd.	wikidata
+testrite group	wikidata
+tgi fridays	nsi-world
+thai town	nsi
+the alley	wikidata
+the athlete's foot	nsi-world
+the bank of taiwan	wikidata
+the body shop	nsi-world
+the bread	wikidata
+the bread co., ltd	wikidata
+the chicken rice shop	nsi-world
+the coffee bean & tea leaf	nsi-world
+the hoxton	nsi-world
+the langham	nsi-world
+the little gym	nsi-world
+the luxury collection	nsi-world
+the north face	nsi-world
+the paul green school of rock music	wikidata
+the regent store	wikidata
+the ritz-carlton	nsi-world
+the shanghai commercial & savings bank, ltd.	wikidata
+the storm media	wikidata
+the walking company	nsi-world
+the westin	nsi-world
+thefreen inc.	wikidata
+thermaltake technology	wikidata
+thom browne	nsi-world
+thomas cook	nsi-world
+thomas sabo	nsi-world
+thunder power	wikidata
+tianmei media co. ltd.	wikidata
+ticketmaster entertainment	wikidata
+ticketmaster entertainment, llc	wikidata
+tiffany & co.	nsi-world
+tiffany & company	nsi-world
+tiger mart	nsi-world
+tiger sugar	nsi
+tim ho wan	nsi
+tim hortons	nsi-world
+tin tin drugstore	nsi
+tkk fried chicken	nsi
+tlc biopharmaceuticals, inc.	wikidata
+tlc biosciences	wikidata
+tod's	nsi-world
+tokyu hands	wikidata
+tokyu hands inc.	wikidata
+tom ford	nsi-world
+tom tailor	nsi-world
+tom's world	nsi
+tommy hilfiger	nsi-world
+tommy hilfiger kids	nsi-world
+tong hsing	wikidata
+toni & guy	nsi-world
+tonlin plaza	wikidata
+tony roma's	nsi-world
+toot'n totum	nsi-world
+toplus global co., ltd.	wikidata
+tory burch	nsi-world
+toyota jidosha kabushiki kaisha	wikidata
+toyota jidosha kabushiki kaisha (toyota)	wikidata
+toys "r" us asia	wikidata
+toys r us	nsi
+tp tea	nsi
+tpex.org.tw	wikidata
+tpisoftware corporation	wikidata
+tpop entertainment	wikidata
+trademark collection	nsi-world
+trademark collection by wyndham	nsi-world
+transcend information	wikidata
+transcend information, inc.	wikidata
+transglobe life	nsi
+transglobe life insurance inc.	wikidata
+transworld television production company	wikidata
+trendforce corp.	wikidata
+tribute portfolio	nsi-world
+truc truc	wikidata
+trustbridge international	wikidata
+tryp by wyndham	nsi-world
+ts financial holding	wikidata
+ts financial holding co., ltd.	wikidata
+ts financial holdings	wikidata
+tsang yu	wikidata
+tsang yu industrial	wikidata
+tsang yu industrial co., ltd.	wikidata
+tsannkuen 3c	nsi
+tsg hawks baseball co., ltd.	wikidata
+ttfb restaurant group	wikidata
+turkish airlines	nsi-world
+tvbs media inc.	wikidata
+tvking.com.tw	wikidata
+twg tea	nsi-world
+twgiga computer co., ltd.	wikidata
+tyan business unit, mitac computing technology	wikidata
+tyan computer	wikidata
+u-takaraya	wikidata
+u-trust	nsi
+u.s. polo assn.	nsi-world
+ueshima coffee house	nsi
+ueshima coffee lounge	wikidata
+ueshima coffee ten	wikidata
+ug tea	wikidata
+ulead systems	wikidata
+ulead systems, inc.	wikidata
+ultimate enterprise	wikidata
+unbound collection	nsi-world
+uncle tetsu's cheesecake	nsi-world
+under armour	nsi-world
+under armour youth	nsi-world
+uni-president	wikidata
+uni-president department store	wikidata
+uni-president enterprises	wikidata
+uni-president enterprises corporation	wikidata
+uni-president hankyu department store	wikidata
+uni-president wellbeing life	wikidata
+uni-president wellbeing life corp.	wikidata
+uni-prosperity	nsi
+uni-prosperity lifestyle	wikidata
+uni-prosperity lifestyle corp.	wikidata
+uni-ustyle department store	wikidata
+unication co., ltd.	wikidata
+union bank of taiwan	nsi
+union bank of taiwan co., ltd.	wikidata
+union finance & leasing (int'l) corp.	wikidata
+union rental car	nsi
+unique green	wikidata
+united biomedical, inc., asia	wikidata
+united colors of benetton	nsi-world
+united daily news group	wikidata
+united microelectronics corporation	wikidata
+united orthopedic	wikidata
+united orthopedic (taiwan)	wikidata
+united orthopedic corporation	wikidata
+universal abit	wikidata
+universal ec	wikidata
+universal trim supply (taiwan)	wikidata
+urban outfitters	nsi-world
+userjoy technology	wikidata
+vacheron constantin	nsi-world
+van heusen	nsi-world
+vanessa bruno	nsi-world
+vanguard international semiconductor corporation	wikidata
+vast fame	wikidata
+vast fame co. ltd.	wikidata
+ve wong	wikidata
+ve wong corporation	wikidata
+ve wong fermentation industry	wikidata
+ve wong fermentation industry co., ltd.	wikidata
+vectorite biomedical (taiwan)	wikidata
+veristat inc.	wikidata
+vero moda	nsi-world
+very thai	nsi
+very thai restaurant	nsi
+via technologies	wikidata
+via technologies, inc.	wikidata
+vib best western	nsi-world
+vibo telecom	wikidata
+victor rackets industrial corp.	wikidata
+victor taichung	wikidata
+victor taichung machinery works | victor taichung machinery works co., ltd. | taichung machinery works co., ltd.	wikidata
+victoria's secret	nsi-world
+vidar-sms co., ltd.	wikidata
+vie show cinemas	nsi
+villeroy & boch	nsi-world
+vinted go	nsi-world
+virgin music chinese	wikidata
+virgin music chinese, emi group hk ltd., taiwan branch	wikidata
+vision express	nsi-world
+vitalon foods	wikidata
+voice of taipei	wikidata
+void vector co., ltd.	wikidata
+volkswagen commercial vehicles	nsi-world
+volvo trucks	nsi-world
+w hotels	nsi-world
+wafer works	wikidata
+wafer works corporation	wikidata
+wall street english	nsi-world
+walton advanced engineering	wikidata
+walton chaintech corporation	wikidata
+wan ja shan	wikidata
+wan pao development co., ltd.	wikidata
+wang animation studios	wikidata
+wang film	wikidata
+wang film animation	wikidata
+wang film animation studio	wikidata
+wang film prod., co.	wikidata
+wang film production co.	wikidata
+wang film production co., ltd.	wikidata
+wang film productions	wikidata
+wang film productions co. ltd.	wikidata
+wang film productions co., ltd.	wikidata
+wang film productions company	wikidata
+wang film productions company, ltd.	wikidata
+wang film productions, inc.	wikidata
+wang film studios	wikidata
+wang films	wikidata
+wangfilm animation studio	wikidata
+want want	wikidata
+want want china times media group	wikidata
+wash (totalenergies)	nsi-world
+wash me	nsi-world
+washoku sato	nsi
+watchout, co.	wikidata
+waterland securities co., ltd.	wikidata
+waterlands financial holdings	wikidata
+watson's personal care stores	wikidata
+wayback burgers	nsi-world
+weekend max mara	nsi-world
+wei-chuan	wikidata
+wei-chuan food corporation	wikidata
+wellcome (taiwan)	wikidata
+wendy's	nsi-world
+west elm	nsi-world
+western union	nsi-world
+wild bean cafe	nsi-world
+wild lotus design	wikidata
+wild lotus interior design enterprise co., ltd.	wikidata
+winball sport culture and education co., ltd.	wikidata
+winking entertainment	wikidata
+wnc corporation	wikidata
+women'secret	nsi-world
+wonderland nurserygoods (taiwan)	wikidata
+world duty free	nsi-world
+world gym	nsi
+wowprime group	wikidata
+wowprime.com	wikidata
+wushi lan	wikidata
+wushiland boba	wikidata
+ww studio	nsi-world
+wyndham garden	nsi-world
+wyndham grand	nsi-world
+wyndham hotels & resorts	nsi-world
+x-legend	wikidata
+x-legend entertainment	wikidata
+xgi technology	wikidata
+xgi technology inc.	wikidata
+xiao bei bei huo	wikidata
+xin can lian gu fen you sian gong si	wikidata
+xincanlian co., ltd.	wikidata
+xing fu tang	nsi
+yahoo kimo	wikidata
+yahoo! kimo	wikidata
+yahoo! taiwan	wikidata
+yakiniku smile	nsi
+yakult co., ltd. taiwan	wikidata
+yamaha motor	nsi
+yamaha motor taiwan	wikidata
+yamaha music lessons	wikidata
+yamaha music school	nsi
+yamazaki baking	nsi
+yang ming	wikidata
+yang ming marine transport corporation	wikidata
+yankee candle	nsi-world
+yankey engineering co., ltd.	wikidata
+yankey sports & entertainment co., ltd.	wikidata
+yao xi media entertainment	wikidata
+yenhui co.	wikidata
+yes chain	wikidata
+yes chain pharmacy	wikidata
+yes chain taiwan	wikidata
+yes health	wikidata
+yes health co., ltd.	wikidata
+yfy group	wikidata
+yi fang tea	nsi
+yin ke literary and life magazine publishing co., ltd.	wikidata
+yj bio	wikidata
+yong-chun-cheng	wikidata
+yong-chun-cheng enterprise	wikidata
+yong-chun-cheng enterprise co., ltd.	wikidata
+yonghe soy milk	nsi
+youbike 2.0	nsi
+youhua group	wikidata
+your majesty	wikidata
+your majesty (brand)	wikidata
+yousong broadcasting	wikidata
+yousong chuanbo	wikidata
+yttek technology	wikidata
+yttek technology corp	wikidata
+yu chen chai	wikidata
+yu jen jai	wikidata
+yu jhen jhai	wikidata
+yu jun biotechnology	wikidata
+yu zhen zhai	wikidata
+yuan cherng industry co., ltd.	wikidata
+yuan-liou	wikidata
+yuan-liou publishing	wikidata
+yuanta commercial bank	nsi
+yuanta financial holding	wikidata
+yuanta financial holding co., ltd.	wikidata
+yuanta securities	wikidata
+yuantuo technology	wikidata
+yuantuo technology co., ltd.	wikidata
+yulon motor	wikidata
+yung ching	nsi
+yung ching rehouse	wikidata
+yung shin pharmaceutical	wikidata
+yung shin pharmaceutical industrial (taiwan)	wikidata
+yves rocher	nsi
+zara home	nsi-world
+zenstech limited	wikidata
+zero latency vr	nsi-world
+zhen ding technology (taiwan)	wikidata
+zhen yu hardware	wikidata
+zhengzhong ribs rice	wikidata
+zhi ling wen hua	wikidata
+zhi ling wenhua	wikidata
+zhiling culture	wikidata
+zhiling wenhua	wikidata
+zhoushi electronic enterprise co., ltd.	wikidata
+zyxel communications	wikidata
+zyxel networks	wikidata

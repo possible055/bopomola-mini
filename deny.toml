@@ -1,0 +1,70 @@
+# Strict Rust supply-chain security policy enforced by `cargo-deny`.
+# Covers Windows x64 and 32-bit WOW64 targets shipped by BopoMola Mini.
+
+[graph]
+targets = [
+    "x86_64-pc-windows-msvc",
+    "i686-pc-windows-msvc",
+]
+all-features = true
+
+[output]
+feature-depth = 1
+
+[advisories]
+# Vulnerability advisories are always denied. Also block yanked crates and
+# fail on unmaintained/unsound dependencies in the resolved graph.
+yanked = "deny"
+ignore = []
+
+[licenses]
+# Explicit allow-list compatible with this Apache-2.0 repository and its
+# Slint royalty-free UI dependency. Copyleft-only licenses (e.g. GPL/AGPL)
+# remain rejected.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "ISC",
+    "LicenseRef-Slint-Royalty-free-2.0",
+    "MIT",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.8
+exceptions = []
+
+[licenses.private]
+# Workspace crates all set `publish = false` and are covered by root LICENSE.
+ignore = true
+
+[bans]
+# Forbid `*` wildcard version requirements and flag duplicate crate versions.
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+workspace-default-features = "allow"
+external-default-features = "allow"
+allow = []
+allow-workspace = false
+deny = []
+skip = []
+skip-tree = []
+
+[sources]
+# Restrict all third-party crates strictly to crates.io; reject unknown
+# registries and arbitrary git dependencies.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
+
+[sources.allow-org]
+github = []
+gitlab = []
+bitbucket = []

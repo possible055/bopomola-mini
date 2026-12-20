@@ -1,0 +1,7 @@
+bigram.sjlm	e3fb60561ea0c9a1908e8c4fc2cd8c28c36ffacd015ba45c17223a046148eb5a	通語	SJ-LM-7-9.7M
+classes.sjc	4c1071f2d6fb609c47724ddb1aace69f9b458c2cc69026ea9fe4d4b749a8ff43	辨類	SJ-WC-6-512C
+kn.sjkn	880ee87c6cbedf4097a8f73540de335a5bfe6abb48413513a83e7f75254e985a	承接	SJ-KN-2-397K
+trigram.sjt3	eb42bc3cfae7b1fc8bafef8726f2927ac75ac9d81db5005f2972570d323d147d	連文	SJ-CX-3-7.7M
+trigram-chat.sjt3	d7f992acad76adcc828043d8e5c7423503cc10954147e2c9b6fe014362137fd7	連文	SJ-CX-3-950K
+tinylm.sjtl	ee109fb284cbd5fea8db825752fec5b8a08deb6541d772dc682091e2c99c70d4	會意	SJ-SR-10-31M
+colloquial.sjlm	81c2470d3956ee3a2c9377d7b8bc317739c1fe5b0c4793c29d6228a848fec8c4	常談	SJ-CL-2-69K

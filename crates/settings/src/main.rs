@@ -1,0 +1,544 @@
+//! `bopomola-mini-settings.exe`: Slint settings UI backed by `bopomola-config::RegistryStore`.
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+
+mod actions;
+mod clear_offline;
+mod helpers;
+mod pipe;
+mod shuangpin_store;
+
+use bopomola_config::{
+    RegistryStore, SettingKey, Settings, SettingsStore, FUZZY_ALL_MASK, HALF_PUNCT_ALL_MASK, HALF_PUNCT_ITEMS,
+};
+use bopomola_protocol::ids::IDS;
+use slint::{ModelRc, SharedString, VecModel};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+slint::include_modules!();
+
+fn main() {
+    use bopomola_winutil::{guard, token};
+    use windows::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
+
+    guard::install_hook();
+
+    // SAFETY: plain constant flag call.
+    unsafe {
+        let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
+
+    let Some(me) = token::process_facts() else {
+        std::process::exit(2);
+    };
+    let is_service = token::is_service_account(&me.user);
+    if !helpers::self_check_ok(
+        me.integrity,
+        me.app_container.is_some(),
+        me.restricted,
+        me.elevated,
+        me.session,
+        is_service,
+        token::has_package(),
+    ) {
+        std::process::exit(2);
+    }
+    let Some(sid) = token::sid_string(&me.user) else {
+        std::process::exit(2);
+    };
+
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    let Some(mode) = helpers::parse_cli_mode(&args) else {
+        std::process::exit(3);
+    };
+
+    match mode {
+        helpers::CliMode::ClearLearning => {
+            let _mutex = acquire_mutex(&helpers::clear_learning_mutex_name(&sid, me.session));
+            if _mutex.is_none() {
+                return;
+            }
+            run_clear_learning_dialog();
+        }
+        helpers::CliMode::Gui => {
+            let _mutex = acquire_mutex(&helpers::mutex_name(&sid, me.session));
+            if _mutex.is_none() {
+                return;
+            }
+            if run_gui().is_err() {
+                std::process::exit(1);
+            }
+        }
+    }
+}
+
+struct MutexGuard(windows::Win32::Foundation::HANDLE);
+
+impl Drop for MutexGuard {
+    fn drop(&mut self) {
+        // SAFETY: owned mutex handle closed once.
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+fn find_settings_hwnd() -> Option<windows::Win32::Foundation::HWND> {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+
+    let title: Vec<u16> = helpers::window_title().encode_utf16().chain([0]).collect();
+    // SAFETY: NUL-terminated window title string.
+    unsafe { FindWindowW(None, PCWSTR(title.as_ptr())) }.ok().filter(|h| !h.is_invalid())
+}
+
+fn acquire_mutex(name: &str) -> Option<MutexGuard> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::CreateMutexW;
+    use windows::Win32::UI::WindowsAndMessaging::{SetForegroundWindow, ShowWindow, SW_RESTORE};
+
+    let w: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    // SAFETY: NUL-terminated mutex name.
+    let h = unsafe { CreateMutexW(None, false, PCWSTR(w.as_ptr())) }.ok()?;
+    // SAFETY: checking error right after `CreateMutexW`.
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(h);
+        }
+        if let Some(hwnd) = find_settings_hwnd() {
+            // SAFETY: valid top-level HWND returned by `FindWindowW`.
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+                let _ = SetForegroundWindow(hwnd);
+            }
+        }
+        return None;
+    }
+    Some(MutexGuard(h))
+}
+
+fn run_clear_learning_dialog() {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONWARNING, MB_YESNO,
+    };
+
+    let title: Vec<u16> = helpers::window_title().encode_utf16().chain([0]).collect();
+    let prompt: Vec<u16> = "確定要清除所有選字記憶嗎？此操作無法復原。".encode_utf16().chain([0]).collect();
+    // SAFETY: NUL-terminated strings.
+    let choice =
+        unsafe { MessageBoxW(None, PCWSTR(prompt.as_ptr()), PCWSTR(title.as_ptr()), MB_YESNO | MB_ICONWARNING) };
+    if choice != IDYES {
+        return;
+    }
+    let res = actions::clear_learning();
+    let icon = if res.is_ok() { MB_ICONINFORMATION } else { MB_ICONERROR };
+    let msg: Vec<u16> = res.message().encode_utf16().chain([0]).collect();
+    // SAFETY: NUL-terminated strings.
+    unsafe {
+        let _ = MessageBoxW(None, PCWSTR(msg.as_ptr()), PCWSTR(title.as_ptr()), icon);
+    }
+}
+
+fn pick_shuangpin_file() -> Option<String> {
+    use windows::core::PWSTR;
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
+
+    let owner = find_settings_hwnd();
+    // SAFETY: standard STA COM file-open dialog; all pointers released cleanly.
+    unsafe {
+        let init_ok = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+        let path = (|| {
+            let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+            dlg.Show(owner).ok()?;
+            let item = dlg.GetResult().ok()?;
+            let raw: PWSTR = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+            let text = raw.to_string().ok();
+            CoTaskMemFree(Some(raw.0.cast()));
+            text
+        })();
+        if init_ok {
+            CoUninitialize();
+        }
+        path
+    }
+}
+
+fn run_import_shuangpin(weak: &slint::Weak<SettingsWindow>, store: &dyn SettingsStore) {
+    let Some(path) = pick_shuangpin_file() else {
+        if let Some(w) = weak.upgrade() {
+            apply_settings_to_ui(&w, &store.load());
+        }
+        return;
+    };
+    let msg = match actions::import_shuangpin_path(&path) {
+        Ok(ok) => ok,
+        Err(err) => err,
+    };
+    if let Some(w) = weak.upgrade() {
+        apply_settings_to_ui(&w, &store.load());
+        refresh_shuangpin_ui(&w);
+        w.set_status_bar(SharedString::from(msg));
+    }
+}
+
+fn spawn_refresh_memory_status(weak: slint::Weak<SettingsWindow>, busy: Arc<AtomicBool>) {
+    if busy.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        return;
+    }
+    if let Some(w) = weak.upgrade() {
+        w.set_learning_busy(true);
+        w.set_memory_status(SharedString::from("選字記憶狀態：檢查中…"));
+    }
+    let busy_ui = Arc::clone(&busy);
+    std::thread::spawn(move || {
+        let status = actions::fetch_memory_status();
+        if slint::invoke_from_event_loop(move || {
+            busy_ui.store(false, Ordering::Release);
+            if let Some(w) = weak.upgrade() {
+                w.set_memory_status(SharedString::from(status));
+                w.set_learning_busy(false);
+            }
+        })
+        .is_err()
+        {
+            busy.store(false, Ordering::Release);
+        }
+    });
+}
+
+fn run_gui() -> Result<(), slint::PlatformError> {
+    let store: Arc<dyn SettingsStore> = Arc::new(RegistryStore::new(IDS.settings_key));
+    let win = SettingsWindow::new()?;
+
+    apply_settings_to_ui(&win, &store.load());
+    refresh_shuangpin_ui(&win);
+    refresh_app_profiles_ui(&win, store.as_ref());
+
+    let ipc_busy = Arc::new(AtomicBool::new(false));
+    spawn_refresh_memory_status(win.as_weak(), Arc::clone(&ipc_busy));
+
+    let w_watch = win.as_weak();
+    let s_watch = Arc::clone(&store);
+    let _watch_handle = store.watch(Box::new(move || {
+        let w = w_watch.clone();
+        let s = Arc::clone(&s_watch);
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(win) = w.upgrade() {
+                apply_settings_to_ui(&win, &s.load());
+                refresh_shuangpin_ui(&win);
+                refresh_app_profiles_ui(&win, s.as_ref());
+            }
+        });
+    }));
+
+    let s_int = Arc::clone(&store);
+    let w_int = win.as_weak();
+    win.on_set_int(move |key, val| {
+        let mapped = match key.as_str() {
+            "layout" => Some((SettingKey::Layout, val as u32)),
+            "shuangpin_scheme" => {
+                if val == 2 && !w_int.upgrade().is_some_and(|w| w.get_shuangpin_custom_installed()) {
+                    run_import_shuangpin(&w_int, s_int.as_ref());
+                    return;
+                }
+                Some((SettingKey::ShuangpinScheme, val as u32))
+            }
+            "key_scheme" => Some((SettingKey::KeyScheme, val as u32)),
+            "punct_layout" => {
+                let code = match val {
+                    0 => 0,
+                    1 => 1,
+                    _ => 3,
+                };
+                Some((SettingKey::PunctLayout, code))
+            }
+            "space_behavior" => Some((SettingKey::SpaceBehavior, val as u32)),
+            "shift_side" => Some((SettingKey::ShiftSide, val as u32)),
+            "rerank_level" => Some((SettingKey::RerankLevel, val as u32)),
+            "profile_mode" => Some((SettingKey::ProfileMode, val as u32)),
+            "candidate_size" => Some((SettingKey::CandidateSize, val as u32)),
+            "asset_mode" => Some((SettingKey::AssetMode, val as u32)),
+            _ => None,
+        };
+        if let Some((sk, v)) = mapped {
+            let write_res = s_int.write(sk, v);
+            if let Some(w) = w_int.upgrade() {
+                match write_res {
+                    Ok(()) => w.set_status_bar(SharedString::from("已儲存設定。")),
+                    Err(_) => {
+                        apply_settings_to_ui(&w, &s_int.load());
+                        w.set_status_bar(SharedString::from("儲存設定失敗。"));
+                    }
+                }
+            }
+        }
+    });
+
+    let s_bool = Arc::clone(&store);
+    let w_bool = win.as_weak();
+    win.on_set_bool(move |key, val| {
+        let sk = match key.as_str() {
+            "shift_enter_commit_only" => Some(SettingKey::ShiftEnterCommitOnly),
+            "ctrl_punct" => Some(SettingKey::CtrlPunct),
+            "half_punct" => Some(SettingKey::HalfPunct),
+            "english" => Some(SettingKey::English),
+            "english_raw_preedit" => Some(SettingKey::EnglishRawPreedit),
+            "english_reversal_guard" => Some(SettingKey::EnglishReversalGuard),
+            "english_key_order" => Some(SettingKey::EnglishKeyOrder),
+            "english_overwrite" => Some(SettingKey::EnglishOverwrite),
+            "shift_toggle" => Some(SettingKey::ShiftToggle),
+            "cjk_spacing" => Some(SettingKey::CjkSpacing),
+            "simplified_output" => Some(SettingKey::SimplifiedOutput),
+            "prediction" => Some(SettingKey::Prediction),
+            "browser_first_syllable" => Some(SettingKey::BrowserFirstSyllable),
+            "abbreviation" => Some(SettingKey::Abbreviation),
+            "demote_sensitive" => Some(SettingKey::DemoteSensitive),
+            "rerank" => Some(SettingKey::Rerank),
+            "tone3_sandhi" => Some(SettingKey::Tone3Sandhi),
+            "pack_acg" => Some(SettingKey::PackAcg),
+            "pack_quotes" => Some(SettingKey::PackQuotes),
+            "pack_it" => Some(SettingKey::PackIt),
+            "pack_meme" => Some(SettingKey::PackMeme),
+            "pack_beauty" => Some(SettingKey::PackBeauty),
+            "pack_medical" => Some(SettingKey::PackMedical),
+            "pack_legal" => Some(SettingKey::PackLegal),
+            "pack_astro" => Some(SettingKey::PackAstro),
+            "pack_acgmeme" => Some(SettingKey::PackAcgmeme),
+            "candidate_vertical" => Some(SettingKey::CandidateVertical),
+            "candidate_forward" => Some(SettingKey::CandidateForward),
+            "mode_hint" => Some(SettingKey::ModeHint),
+            _ => None,
+        };
+        if let Some(sk) = sk {
+            let write_res = s_bool.write(sk, u32::from(val));
+            if let Some(w) = w_bool.upgrade() {
+                match write_res {
+                    Ok(()) => w.set_status_bar(SharedString::from("已儲存設定。")),
+                    Err(_) => {
+                        apply_settings_to_ui(&w, &s_bool.load());
+                        w.set_status_bar(SharedString::from("儲存設定失敗。"));
+                    }
+                }
+            }
+        }
+    });
+
+    let s_hp = Arc::clone(&store);
+    let w_hp = win.as_weak();
+    win.on_toggle_half_punct_bit(move |bit, checked| {
+        if !(0..27).contains(&bit) {
+            return;
+        }
+        let bit_mask = 1u32 << (bit as u32);
+        let cur = s_hp.load().half_punct_mask;
+        let next = if checked { cur | bit_mask } else { cur & !bit_mask } & HALF_PUNCT_ALL_MASK;
+        let write_res = s_hp.write(SettingKey::HalfPunctMask, next);
+        if let Some(w) = w_hp.upgrade() {
+            match write_res {
+                Ok(()) => {
+                    w.set_half_punct_items(build_half_punct_model(next));
+                    w.set_status_bar(SharedString::from("已儲存設定。"));
+                }
+                Err(_) => {
+                    apply_settings_to_ui(&w, &s_hp.load());
+                    w.set_status_bar(SharedString::from("儲存設定失敗。"));
+                }
+            }
+        }
+    });
+
+    let s_fz = Arc::clone(&store);
+    let w_fz = win.as_weak();
+    win.on_toggle_fuzzy_bit(move |bit, checked| {
+        if !(0..6).contains(&bit) {
+            return;
+        }
+        let bit_mask = 1u32 << (bit as u32);
+        let cur = s_fz.load().fuzzy_flags;
+        let next = if checked { cur | bit_mask } else { cur & !bit_mask } & FUZZY_ALL_MASK;
+        let write_res = s_fz.write(SettingKey::FuzzyFlags, next);
+        if let Some(w) = w_fz.upgrade() {
+            match write_res {
+                Ok(()) => w.set_status_bar(SharedString::from("已儲存設定。")),
+                Err(_) => {
+                    apply_settings_to_ui(&w, &s_fz.load());
+                    w.set_status_bar(SharedString::from("儲存設定失敗。"));
+                }
+            }
+        }
+    });
+
+    let s_set_app = Arc::clone(&store);
+    let w_set_app = win.as_weak();
+    win.on_set_app_profile(move |exe, mode_idx| {
+        let res = actions::update_app_profile(s_set_app.as_ref(), exe.as_str(), mode_idx);
+        let ok = res.is_ok();
+        if let Some(w) = w_set_app.upgrade() {
+            refresh_app_profiles_ui(&w, s_set_app.as_ref());
+            match res {
+                Ok(()) => w.set_status_bar(SharedString::from("已更新應用程式設定。")),
+                Err(msg) => w.set_status_bar(SharedString::from(msg)),
+            }
+        }
+        ok
+    });
+
+    let s_rm_app = Arc::clone(&store);
+    let w_rm_app = win.as_weak();
+    win.on_remove_app_profile(move |exe| {
+        let res = actions::update_app_profile(s_rm_app.as_ref(), exe.as_str(), -1);
+        if let Some(w) = w_rm_app.upgrade() {
+            refresh_app_profiles_ui(&w, s_rm_app.as_ref());
+            match res {
+                Ok(()) => w.set_status_bar(SharedString::from("已移除應用程式設定。")),
+                Err(msg) => w.set_status_bar(SharedString::from(msg)),
+            }
+        }
+    });
+
+    let s_imp = Arc::clone(&store);
+    let w_imp = win.as_weak();
+    win.on_import_shuangpin(move || {
+        run_import_shuangpin(&w_imp, s_imp.as_ref());
+    });
+
+    let s_rst = Arc::clone(&store);
+    let w_rst = win.as_weak();
+    win.on_reset_shuangpin(move || {
+        let msg = actions::reset_shuangpin();
+        if let Some(w) = w_rst.upgrade() {
+            apply_settings_to_ui(&w, &s_rst.load());
+            refresh_shuangpin_ui(&w);
+            w.set_status_bar(SharedString::from(msg));
+        }
+    });
+
+    let w_mem = win.as_weak();
+    let busy_mem = Arc::clone(&ipc_busy);
+    win.on_refresh_memory_status(move || {
+        spawn_refresh_memory_status(w_mem.clone(), Arc::clone(&busy_mem));
+    });
+
+    let w_clr = win.as_weak();
+    let busy_clr = Arc::clone(&ipc_busy);
+    win.on_clear_learning(move || {
+        if busy_clr.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            return;
+        }
+        if let Some(w) = w_clr.upgrade() {
+            w.set_learning_busy(true);
+            w.set_action_feedback(SharedString::from("正在清除選字記憶…"));
+        }
+        let weak = w_clr.clone();
+        let busy_t = Arc::clone(&busy_clr);
+        let busy_ui = Arc::clone(&busy_clr);
+        std::thread::spawn(move || {
+            let res = actions::clear_learning();
+            let status = actions::fetch_memory_status();
+            let msg = res.message();
+            if slint::invoke_from_event_loop(move || {
+                busy_ui.store(false, Ordering::Release);
+                if let Some(w) = weak.upgrade() {
+                    w.set_action_feedback(SharedString::from(msg));
+                    w.set_memory_status(SharedString::from(status));
+                    w.set_learning_busy(false);
+                }
+            })
+            .is_err()
+            {
+                busy_t.store(false, Ordering::Release);
+            }
+        });
+    });
+
+    win.run()
+}
+
+fn build_half_punct_model(mask: u32) -> ModelRc<HalfPunctItem> {
+    let items: Vec<HalfPunctItem> = HALF_PUNCT_ITEMS
+        .iter()
+        .map(|&(bit, label)| HalfPunctItem {
+            bit: i32::from(bit),
+            label: SharedString::from(label),
+            checked: (mask & (1u32 << bit)) != 0,
+        })
+        .collect();
+    ModelRc::new(VecModel::from(items))
+}
+
+fn refresh_shuangpin_ui(win: &SettingsWindow) {
+    let (installed, label) = actions::installed_shuangpin_state();
+    win.set_shuangpin_custom_installed(installed);
+    win.set_shuangpin_status(SharedString::from(label));
+}
+
+fn apply_settings_to_ui(win: &SettingsWindow, s: &Settings) {
+    win.set_layout_idx(i32::from(s.layout));
+    win.set_shuangpin_scheme_idx(i32::from(s.shuangpin_scheme));
+    win.set_key_scheme_idx(i32::from(s.key_scheme));
+    win.set_punct_layout_idx(match s.punct_layout {
+        1 => 1,
+        3 => 2,
+        _ => 0,
+    });
+    win.set_space_behavior_idx(i32::from(s.space_behavior));
+    win.set_shift_enter_commit_only(s.shift_enter_commit_only);
+    win.set_ctrl_punct(s.ctrl_punct);
+    win.set_half_punct(s.half_punct);
+    win.set_half_punct_items(build_half_punct_model(s.half_punct_mask));
+    win.set_english(s.english);
+    win.set_english_raw_preedit(s.english_raw_preedit);
+    win.set_english_reversal_guard(s.english_reversal_guard);
+    win.set_english_key_order(s.english_key_order);
+    win.set_english_overwrite(s.english_overwrite);
+    win.set_shift_toggle(s.shift_toggle);
+    win.set_shift_side_idx(i32::from(s.shift_side));
+    win.set_cjk_spacing(s.cjk_spacing);
+    win.set_simplified_output(s.simplified_output);
+    win.set_asset_mode_idx(i32::from(s.asset_mode));
+
+    win.set_prediction(s.prediction);
+    win.set_browser_first_syllable(s.browser_first_syllable);
+    win.set_abbreviation(s.abbreviation);
+    win.set_demote_sensitive(s.demote_sensitive);
+    win.set_rerank(s.rerank);
+    win.set_rerank_level_idx(i32::from(s.rerank_level));
+    win.set_tone3_sandhi(s.tone3_sandhi);
+    win.set_fuzzy_en_eng((s.fuzzy_flags & (1 << 0)) != 0);
+    win.set_fuzzy_zh_z((s.fuzzy_flags & (1 << 1)) != 0);
+    win.set_fuzzy_ch_c((s.fuzzy_flags & (1 << 2)) != 0);
+    win.set_fuzzy_sh_s((s.fuzzy_flags & (1 << 3)) != 0);
+    win.set_fuzzy_adjacent((s.fuzzy_flags & (1 << 4)) != 0);
+    win.set_fuzzy_one_sym((s.fuzzy_flags & (1 << 5)) != 0);
+    win.set_profile_mode_idx(i32::from(s.profile_mode));
+    win.set_pack_acg(s.pack_acg);
+    win.set_pack_quotes(s.pack_quotes);
+    win.set_pack_it(s.pack_it);
+    win.set_pack_meme(s.pack_meme);
+    win.set_pack_beauty(s.pack_beauty);
+    win.set_pack_medical(s.pack_medical);
+    win.set_pack_legal(s.pack_legal);
+    win.set_pack_astro(s.pack_astro);
+    win.set_pack_acgmeme(s.pack_acgmeme);
+
+    win.set_candidate_vertical(s.candidate_vertical);
+    win.set_candidate_forward(s.candidate_forward);
+    win.set_candidate_size_idx(i32::from(s.candidate_size));
+    win.set_mode_hint(s.mode_hint);
+}
+
+fn refresh_app_profiles_ui(win: &SettingsWindow, store: &dyn SettingsStore) {
+    let entries: Vec<AppProfileEntry> = actions::format_app_profiles(store)
+        .into_iter()
+        .map(|(exe, mode)| AppProfileEntry {
+            exe: SharedString::from(exe),
+            mode_label: SharedString::from(if mode == 0 { "聊天" } else { "書面" }),
+        })
+        .collect();
+    win.set_app_profiles(ModelRc::new(VecModel::from(entries)));
+}

@@ -1,0 +1,280 @@
+use bopomola_engine::api::{
+    Assets, BuildConfig, CandidateConfig, EnglishConfig, KeyConfig, LiveConfig, PunctConfig, ToleranceConfig,
+};
+use bopomola_engine::engine::{AssetMode, Engine, Key, KeyKind, Layout, PACK_ACG, PACK_IT};
+use bopomola_engine::flypy::ShuangpinScheme;
+use bopomola_engine::lm::Profile;
+use bopomola_engine::tinylm::RerankLevel;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()
+}
+
+fn lm_dir() -> PathBuf {
+    root().join("data/lm")
+}
+
+fn lex_dir() -> PathBuf {
+    root().join("data/lexicon")
+}
+
+fn packs_dir() -> PathBuf {
+    root().join("data/packs")
+}
+
+fn temp_dir(tag: &str) -> PathBuf {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "bopomola-models-{tag}-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn type_keys(e: &mut Engine, keys: &str) {
+    for ch in keys.chars() {
+        let k = if ch == ' ' { Key::new(KeyKind::Space) } else { Key::ch(ch, 0) };
+        e.key(k).unwrap();
+    }
+}
+
+fn load_full_engine(mode: AssetMode) -> Engine {
+    let mut e = Engine::new_with_mode(&lex_dir(), Layout::Standard, None, mode).unwrap();
+    e.load_lm(&lm_dir().join("bigram.sjlm")).unwrap();
+    e.load_tinylm(&lm_dir().join("tinylm.sjtl")).unwrap();
+    e.load_colloquial(&lm_dir().join("colloquial.sjlm")).unwrap();
+    e
+}
+
+#[test]
+fn memory_first_and_speed_first_produce_identical_decode_rerank_and_prediction() {
+    let mut mem = load_full_engine(AssetMode::MemoryFirst);
+    let mut spd = load_full_engine(AssetMode::SpeedFirst);
+
+    for e in [&mut mem, &mut spd] {
+        e.set_prediction(true).unwrap();
+        e.set_pred_async(true);
+        e.set_pred_model(true);
+    }
+
+    // 今天天氣真好: ru0 1p0 w0 ru4 5p0 cl3
+    let script = "ru0 1p0 w0 ru4 5p0 cl3";
+    let (mut last_mem, mut last_spd) = (String::new(), String::new());
+    for ch in script.chars() {
+        let k = if ch == ' ' { Key::new(KeyKind::Space) } else { Key::ch(ch, 0) };
+        let om = mem.key(k).unwrap();
+        let os = spd.key(k).unwrap();
+        assert_eq!(om.preedit, os.preedit);
+        assert_eq!(om.candidates, os.candidates);
+        last_mem = om.preedit;
+        last_spd = os.preedit;
+
+        if let (Some(jm), Some(js)) = (mem.take_rerank_job(), spd.take_rerank_job()) {
+            let rm = jm.run();
+            let rs = js.run();
+            let am = mem.apply_rerank(rm).unwrap().unwrap();
+            let as_ = spd.apply_rerank(rs).unwrap().unwrap();
+            assert_eq!(am.preedit, as_.preedit);
+            last_mem = am.preedit;
+            last_spd = as_.preedit;
+        }
+        if let (Some(pm), Some(ps)) = (mem.take_pred_job(), spd.take_pred_job()) {
+            let rm = pm.run();
+            let rs = ps.run();
+            assert_eq!(rm.model_scored(), rs.model_scored());
+            let am = mem.apply_pred_job(rm).unwrap().unwrap();
+            let as_ = spd.apply_pred_job(rs).unwrap().unwrap();
+            assert_eq!(am.candidates, as_.candidates);
+        }
+    }
+    assert_eq!(last_mem, last_spd);
+}
+
+#[test]
+fn assets_load_install_dir_and_rerank_stale_generation() {
+    let r = root();
+    let assets = Assets::load(&r, AssetMode::MemoryFirst).unwrap();
+    assert_eq!(assets.install_dir(), r.as_path());
+
+    let live = LiveConfig {
+        keys: KeyConfig { key_scheme: 0, space_behavior: 0, ctrl_punct: false },
+        punct: PunctConfig { punct_layout: 0, half_punct_mask: 0 },
+        candidates: CandidateConfig { vertical: false, forward: false, prediction: true, abbreviation: false },
+        english: EnglishConfig {
+            enabled: false,
+            reversal_guard: true,
+            key_order: true,
+            overwrite: false,
+            raw_preedit: false,
+        },
+        tolerance: ToleranceConfig { fuzzy: 0, tone3_sandhi: true },
+        shuangpin: ShuangpinScheme::builtin(0).unwrap(),
+        rerank: Some(RerankLevel::Standard),
+        demote_sensitive: true,
+        profile: Profile::Chat,
+    };
+    let mut e = Engine::from_assets(&assets, &BuildConfig::new(Layout::Standard, 0), &live).unwrap();
+
+    type_keys(&mut e, "su3cl3");
+    let first_job = e.take_rerank_job();
+
+    // Advance composition so any earlier job becomes stale.
+    type_keys(&mut e, "w0 ");
+    if let Some(stale_job) = first_job {
+        let res = stale_job.run();
+        assert!(e.apply_rerank(res).unwrap().is_none(), "stale rerank job must be ignored");
+    }
+
+    if let Some(fresh_job) = e.take_rerank_job() {
+        let res = fresh_job.run();
+        assert!(e.apply_rerank(res).unwrap().is_some(), "current rerank job must apply");
+    }
+}
+
+#[test]
+fn binary_indexes_mmap_matches_text_build() {
+    let dir = temp_dir("mmap-equiv");
+    let copy_lex = dir.join("lexicon");
+    let copy_lm = dir.join("lm");
+    fs::create_dir_all(&copy_lex).unwrap();
+    fs::create_dir_all(&copy_lm).unwrap();
+
+    for entry in fs::read_dir(lex_dir()).unwrap() {
+        let p = entry.unwrap().path();
+        if p.is_file() {
+            let name = p.file_name().unwrap();
+            if name != "lexicon-core.sjlx" && name != "predidx-core.sjpi" {
+                fs::copy(&p, copy_lex.join(name)).unwrap();
+            }
+        }
+    }
+    for entry in fs::read_dir(lm_dir()).unwrap() {
+        let p = entry.unwrap().path();
+        if p.is_file() {
+            let name = p.file_name().unwrap();
+            if name != "bigram.sjli" {
+                fs::copy(&p, copy_lm.join(name)).unwrap();
+            }
+        }
+    }
+
+    // Build text-backed engine first.
+    let mut text_e = Engine::new(&copy_lex, Layout::Standard).unwrap();
+    text_e.load_lm(&copy_lm.join("bigram.sjlm")).unwrap();
+    assert_eq!(text_e.lexicon_source(), "text");
+
+    // Now build binary indexes into the copied directories and verify mmap loads cleanly with identical output.
+    let sjlx_bytes = bopomola_engine::lexbin::build_image(&copy_lex).unwrap();
+    bopomola_engine::lexbin::write_atomic(&copy_lex.join("lexicon-core.sjlx"), &sjlx_bytes).unwrap();
+    let sjpi_bytes = bopomola_engine::predidx::build_image(&copy_lex, &copy_lm.join("bigram.sjlm")).unwrap();
+    bopomola_engine::lexbin::write_atomic(&copy_lex.join("predidx-core.sjpi"), &sjpi_bytes).unwrap();
+    let sjli_bytes = bopomola_engine::lmidx::build_image(&copy_lm.join("bigram.sjlm")).unwrap();
+    bopomola_engine::lexbin::write_atomic(&copy_lm.join("bigram.sjli"), &sjli_bytes).unwrap();
+
+    let mut mmap_e = Engine::new(&copy_lex, Layout::Standard).unwrap();
+    mmap_e.load_lm(&copy_lm.join("bigram.sjlm")).unwrap();
+    assert_eq!(mmap_e.lexicon_source(), "mmap");
+    assert_eq!(mmap_e.predidx_source(), "mmap");
+    assert_eq!(mmap_e.lmidx_source(), "mmap");
+
+    for ch in "su3cl3".chars() {
+        let ot = text_e.key(Key::ch(ch, 0)).unwrap();
+        let om = mmap_e.key(Key::ch(ch, 0)).unwrap();
+        assert_eq!(ot.preedit, om.preedit);
+        assert_eq!(ot.candidates, om.candidates);
+    }
+
+    drop(mmap_e);
+    drop(text_e);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn auto_english_table_loads_from_data_folder_and_handles_missing_or_bad() {
+    let shipped = fs::read_to_string(lex_dir().join("english.tsv")).unwrap();
+    assert!(shipped.len() <= 6_000_000);
+
+    let dir = temp_dir("auto-english");
+    for entry in fs::read_dir(lex_dir()).unwrap() {
+        let p = entry.unwrap().path();
+        if p.is_file() && p.file_name().unwrap() != "english.tsv" {
+            fs::copy(&p, dir.join(p.file_name().unwrap())).unwrap();
+        }
+    }
+
+    let build = |d: &Path| {
+        let mut e = Engine::new(d, Layout::Standard).unwrap();
+        e.load_lm(&lm_dir().join("bigram.sjlm")).unwrap();
+        e.set_english(true).unwrap();
+        e.set_english_overwrite(false).unwrap();
+        e
+    };
+
+    assert!(!build(&dir).auto_table_loaded(), "absent english.tsv leaves table unloaded");
+
+    fs::write(dir.join("english.tsv"), "T\t10\nN\t1\nE\tOK\t1\n").unwrap();
+    assert!(!build(&dir).auto_table_loaded(), "malformed english.tsv fails softly without error");
+
+    fs::copy(lex_dir().join("english.tsv"), dir.join("english.tsv")).unwrap();
+    let e = build(&dir);
+    assert!(e.auto_table_loaded());
+    let shared = e.share().unwrap();
+    let e2 = Engine::new_shared(&shared, Layout::Standard, None).unwrap();
+    assert!(e2.auto_table_loaded(), "shared engine preserves auto-english table");
+
+    drop(e2);
+    drop(shared);
+    drop(e);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn packs_layer_and_rerank_protect_load_cleanly() {
+    let pdir = packs_dir();
+    let mut e = Engine::new_with_packs(&lex_dir(), Layout::Standard, Some((&pdir, PACK_ACG | PACK_IT))).unwrap();
+    e.load_lm(&lm_dir().join("bigram.sjlm")).unwrap();
+    e.load_tinylm(&lm_dir().join("tinylm.sjtl")).unwrap();
+
+    // Invalid pack bit is rejected.
+    assert!(Engine::new_with_packs(&lex_dir(), Layout::Standard, Some((&pdir, 1u32 << 31))).is_err());
+
+    // Compose a sentence and verify rerank job succeeds with packs & rerank-protect active.
+    type_keys(&mut e, "su3cl3");
+    if let Some(job) = e.take_rerank_job() {
+        let res = job.run();
+        assert!(e.apply_rerank(res).unwrap().is_some());
+    }
+}
+
+#[test]
+fn pinyin_decode_and_abbreviation_prediction_with_lm() {
+    let mut py = Engine::new(&lex_dir(), Layout::Pinyin).unwrap();
+    py.load_lm(&lm_dir().join("bigram.sjlm")).unwrap();
+    let mut last = None;
+    for ch in "nihao".chars() {
+        last = Some(py.key(Key::ch(ch, 0)).unwrap());
+    }
+    let snap = last.unwrap();
+    assert!(snap.candidates.iter().any(|c| c == "你好"));
+    let out = py.key(Key::new(KeyKind::Enter)).unwrap();
+    assert!(out.handled);
+    assert!(!out.commit.is_empty());
+
+    let mut abbr = Engine::new(&lex_dir(), Layout::Standard).unwrap();
+    abbr.load_lm(&lm_dir().join("bigram.sjlm")).unwrap();
+    abbr.set_prediction(true).unwrap();
+    abbr.set_abbreviation(true).unwrap();
+    let o1 = abbr.key(Key::ch('s', 0)).unwrap();
+    let o2 = abbr.key(Key::ch('c', 0)).unwrap();
+    assert!(o1.handled && o2.handled);
+    assert_eq!(o2.preedit, "ㄋㄏ");
+    assert!(!o2.candidates.is_empty());
+    let after = abbr.set_abbreviation(false).unwrap();
+    assert!(after.preedit.is_empty());
+}

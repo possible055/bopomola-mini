@@ -1,0 +1,294 @@
+THIRD-PARTY SOFTWARE AND DATA NOTICES
+=====================================
+
+BopoMola Mini is licensed under the Apache License, Version 2.0 (see the root
+`LICENSE` file). This document sets forth copyright notices, modification
+disclosures, and verbatim license texts for third-party software and data
+components incorporated into or distributed with BopoMola Mini.
+
+Additional license and attribution documents in this directory:
+- `data.md`: Complete license and attribution inventory for lexicons, word
+  packs, conversion tables, language models, and assets.
+- `Slint-Royalty-free-2.0.md`: Slint Royalty-free License v2.0 for the Settings
+  application (`bopomola-mini-settings.exe`).
+- `MOE-dict-revised-terms.txt` and `MOE-dict-concised-terms.txt`: Mandatory
+  verbatim public license notices for Ministry of Education (R.O.C.)
+  dictionaries.
+
+================================================================================
+1. BopoMola (Upstream Project)
+================================================================================
+
+Source:  https://github.com/Nanako0129/BopoMola (upstream commit def4424a)
+License: Apache-2.0 (see root `LICENSE`)
+
+BopoMola Mini is an unofficial, trimmed Windows (x64 and 32-bit WOW64)
+derivative of BopoMola. It is not affiliated with or endorsed by the upstream
+authors.
+
+Summary of modifications (per Apache-2.0 Section 4(b)):
+- Assigned an independent application identity (distinct COM/TSF GUIDs,
+  registry key `HKCU\Software\BopoMolaMini`, data directory
+  `%LOCALAPPDATA%\BopoMolaMini`, and binary names) for side-by-side operation.
+- Replaced the WinUI 3 / Windows App SDK settings application with a Rust/Slint
+  settings application (`crates/settings`).
+- Removed macOS, Linux, Windows ARM64, auto-updater, diagnostic logging, C ABI,
+  and WiX MSI installer components.
+- Adjusted default input behaviors (e.g., pre-tone exact lowercase English
+  candidate selection, preserved English letter casing, Enter commit on
+  incomplete syllables, and rerank-stability hysteresis).
+
+================================================================================
+2. BopoMola-pinyin
+================================================================================
+
+Source:  https://github.com/alstonhsiao/BopoMola-pinyin
+Notice:  Copyright (c) 2026 Alston Hsiao
+License: Apache-2.0 (see root `LICENSE`)
+
+The toneless continuous Hanyu Pinyin frontend and pattern decoder in BopoMola
+Mini (`crates/engine/src/language/pattern.rs`,
+`crates/engine/src/language/pinyin/*`, `crates/engine/src/engine/pinyin/*`,
+`crates/engine/src/engine/composition/pattern.rs`, pattern decoding in
+`crates/engine/src/lm/`, and `Learner::by_first` / `matching_readings` in
+`crates/engine/src/learn/`) are adapted from `alstonhsiao/BopoMola-pinyin`.
+
+Summary of modifications (per Apache-2.0 Section 4(b)):
+- Integrated the frontend as `Layout::Pinyin` (`layout = 3`).
+- Adapted TinyLM reranking to the asynchronous `rerank_take` / `rerank_apply`
+  background worker pipeline.
+- Unified Mac (`key_scheme == 0`) and Windows MS (`key_scheme == 1`)
+  punctuation handling and key-consumption invariants with `Layout::Flypy`.
+- Reorganized module paths for the BopoMola Mini Windows-only workspace.
+
+================================================================================
+3. OpenCC (Open Chinese Convert)
+================================================================================
+
+Source:  https://github.com/BYVoid/OpenCC (release ver.1.4.2)
+Files:   `data/opencc/TSCharacters.txt`, `data/opencc/TSPhrases.txt`
+         (SHA-256 digests recorded in `data/opencc/SHA256SUMS`)
+License: Apache-2.0 (see root `LICENSE`)
+
+The Traditional-to-Simplified Chinese dictionary tables from OpenCC `ver.1.4.2`
+are redistributed unmodified. Attribution: OpenCC contributors.
+
+================================================================================
+4. McBopomofo
+================================================================================
+
+Source:  https://github.com/openvanilla/McBopomofo (version 3.1.1)
+Files:   `data/lexicon/mcbpmf-data.txt`, `data/lexicon/sandhi-add.tsv`, and
+         punctuation layout 1 in `crates/engine/src/engine/zhuyin/punctuation.rs`
+License: MIT (phrase data historically derived from `libtabe` `tsi.src`, BSD)
+
+MIT License
+
+Copyright (c) 2011-2026 Mengjuei Hsieh et al.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+================================================================================
+5. ESDB / SCOWL (English Speller Database)
+================================================================================
+
+Source:  https://github.com/en-wl/wordlist (release rel-2026.02.25; size 80 or
+         smaller, American spellings)
+Files:   Word entries incorporated into `data/lexicon/english.tsv`
+Notice:  First section of the release Copyright file, reproduced verbatim:
+
+Copyright 2000-2026 by Kevin Atkinson
+
+Permission to use, copy, modify, distribute, and sell any part of SCOWLv2, or
+word lists created from it, is hereby granted without fee, provided that the
+above copyright notice appears in all copies and that both the above
+copyright notice and this notice appear in supporting documentation.  Kevin
+Atkinson makes no representations about the suitability of this database for
+any purpose.  It is provided "as is" without express or implied warranty.
+
+SCOWL is derived from many sources, most of which are in the Public Domain.
+Data from the Corpus of Contemporary American English (COCA) was also used.
+
+All data from COCA comes from 3-gram data that is not freely available;
+however, the usage is within the rights given by the NDA that was signed when
+purchasing the data.  More information on COCA is available at
+https://www.english-corpora.org/coca/.
+
+The primary source of words for SCOWL comes from 12dicts and ENABLE2K.  Both
+are in the Public Domain, but Alan Beale <biljir@pobox.com> deserves special
+credit as he is the author of 12dicts and a major contributor to ENABLE2K.  In
+addition, he gave me an incredible amount of feedback and created a number of
+special lists in order to help improve the overall quality of SCOWL.
+
+================================================================================
+6. name-suggestion-index (NSI)
+================================================================================
+
+Source:  https://github.com/osmlab/name-suggestion-index
+         (commit ac22bfd445b729b567070c1b0900be6d0c6ef924)
+Files:   Brand names incorporated into `data/lexicon/names-add.tsv`,
+         `data/lexicon/english.tsv`, `data/english-brands.txt`, and
+         `data/english-extra.txt` (compiled into `bopomola-engine`)
+License: BSD-3-Clause (copied verbatim from `LICENSE.md` at the pinned commit)
+
+## BSD 3-Clause
+
+Copyright 2026, name-suggestion-index contributors
+
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+================================================================================
+7. GitHub Linguist
+================================================================================
+
+Source:  https://github.com/github-linguist/linguist
+         (`lib/linguist/languages.yml` at commit
+         a222cb962aa0ee107021a2a5f612e37b2dca8383)
+Files:   Programming language names incorporated into
+         `data/english-programming.txt` and `data/lexicon/english.tsv`
+License: MIT
+
+Copyright (c) 2017 GitHub, Inc.
+
+Permission is hereby granted, free of charge, to any person
+obtaining a copy of this software and associated documentation
+files (the "Software"), to deal in the Software without
+restriction, including without limitation the rights to use,
+copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.
+
+================================================================================
+8. Homebrew
+================================================================================
+
+Source:  https://github.com/Homebrew/homebrew-core
+         (`formulae.brew.sh/api/formula.json`, fetched 2026-12-06)
+Files:   Formula names incorporated into `data/english-programming.txt` and
+         `data/lexicon/english.tsv`
+License: BSD-2-Clause
+
+BSD 2-Clause License
+
+Copyright (c) 2009-present, Homebrew contributors
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+
+* Redistributions in binary form must reproduce the above copyright notice,
+  this list of conditions and the following disclaimer in the documentation
+  and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+================================================================================
+9. Google Books Ngram Dataset
+================================================================================
+
+Source:  https://storage.googleapis.com/books/ngrams/books/datasetsv2.html
+         (English 1-grams, version 20120701)
+Notice:  Copyright Google Inc.
+License: Creative Commons Attribution 3.0 Unported (CC-BY-3.0)
+         https://creativecommons.org/licenses/by/3.0/
+
+Used solely during upstream dataset construction to rank ESDB words by print
+frequency for `data/lexicon/english.tsv`; no Ngram frequency counts appear in
+any file distributed with this software.
+
+Citation:
+Jean-Baptiste Michel, Yuan Kui Shen, Aviva Presser Aiden, Adrian Veres,
+Matthew K. Gray, The Google Books Team, Joseph P. Pickett, Dale Hoiberg,
+Dan Clancy, Peter Norvig, Jon Orwant, Steven Pinker, Martin A. Nowak, and
+Erez Lieberman Aiden, "Quantitative Analysis of Culture Using Millions of
+Digitized Books," Science 331(6014):176-182 (2011).
+
+================================================================================
+10. libchewing-data
+================================================================================
+
+Source:  https://codeberg.org/chewing/libchewing-data
+         (`misc/symbols.dat`, commit f02d98c29aff9e0c471becad15b665d53aedcc77,
+         SHA-256 eda621cced1aaf94563a2ec974f61a70e95e31c1577205290cb587bbd1e72b5e)
+File:    `data/lexicon/chewing-symbols.dat` (unmodified)
+License: Creative Commons Attribution 4.0 International (CC-BY-4.0)
+         https://creativecommons.org/licenses/by/4.0/
+
+Attribution: Chewing project contributors (`libchewing-data`).
+
+================================================================================
+11. Slint UI Toolkit
+================================================================================
+
+Source:  https://slint.dev/ (SixtyFPS GmbH)
+Used in: `bopomola-mini-settings.exe` (`crates/settings`)
+License: LicenseRef-Slint-Royalty-free-2.0 (full text in
+         `LICENSES/Slint-Royalty-free-2.0.md`)
+
+Attribution per Section 2(a) of the license is provided by the `AboutSlint`
+widget displayed on the About page of the Settings application.
+
+================================================================================
+12. Statically Linked Rust Dependencies
+================================================================================
+
+Distributed Windows binaries (`bopomola-mini-host.exe`,
+`bopomola-mini-settings.exe`, `bopomola_mini_tip.dll`, and
+`bopomola_mini_tip32.dll`) statically link the Rust standard library and
+third-party crates pinned in `Cargo.lock` (including `windows`, `windows-core`,
+`windows-sys`, `slint`, and their transitive dependencies).
+
+All crate licenses are restricted by `deny.toml` to the following allow-list:
+`0BSD`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `BSL-1.0`, `CC0-1.0`,
+`ISC`, `LicenseRef-Slint-Royalty-free-2.0`, `MIT`, `Unicode-3.0`, `Unlicense`,
+and `Zlib`. The exact resolved crate-to-license inventory can be generated from
+the source tree using `cargo deny list`.

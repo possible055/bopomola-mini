@@ -1,0 +1,544 @@
+use crate::com::service::keyboard::pending::*;
+use crate::input::keys::{self, Key, Mods};
+use crate::link::client::{PeekPending, ReapResult, Reply};
+use crate::link::poll::RowAction;
+use bopomola_protocol::{ClientConfig, Out};
+
+fn rule21_out() -> Out {
+    Out {
+        config_gen: 1,
+        ran: true,
+        core_error: false,
+        took_over: false,
+        handled: false,
+        pending: false,
+        pred_pending: false,
+        commit: vec![0x300C],
+        preedit: Vec::new(),
+        cursor_utf16: 0,
+        candidate_selected: -1,
+        candidate_first: 0,
+        candidate_total: 0,
+        candidate_vertical: 0,
+        candidate_columns: 0,
+        english_run_utf16_start: 0,
+        english_run_utf16_len: 0,
+        active_span_utf16_start: 0,
+        active_span_utf16_len: 0,
+        unfinished_span_utf16_start: 0,
+        unfinished_span_utf16_len: 0,
+        candidates: Vec::new(),
+    }
+}
+
+#[test]
+fn passthrough_commit_char_inserts_only_on_composing_rule21_printable_ascii() {
+    let out = rule21_out();
+    let plain = Mods::default();
+    let shift = Mods { shift: true, ..plain };
+    let caps = Mods { caps: true, ..plain };
+    let caps_shift = Mods { caps: true, shift: true, ..plain };
+
+    assert_eq!(passthrough_commit_char(true, &out, 0x32, shift), Some('@'));
+    assert_eq!(passthrough_commit_char(true, &out, 0x33, shift), Some('#'));
+    assert_eq!(passthrough_commit_char(true, &out, 0xBD, shift), Some('_'));
+    assert_eq!(passthrough_commit_char(true, &out, 0x41, shift), Some('A'));
+    assert_eq!(passthrough_commit_char(true, &out, 0x35, plain), Some('5'));
+    assert_eq!(passthrough_commit_char(true, &out, 0x36, plain), Some('6'));
+
+    let rule1_non_empty = Out { commit: Vec::new(), preedit: vec![0x4F60], ..out.clone() };
+    assert_eq!(passthrough_commit_char(true, &rule1_non_empty, 0x41, caps), None);
+    assert_eq!(passthrough_commit_char(true, &rule1_non_empty, 0x20, caps), None);
+    let took_over_empty = Out { took_over: true, commit: Vec::new(), ..out.clone() };
+    assert_eq!(passthrough_commit_char(true, &took_over_empty, 0x41, caps), Some('A'));
+    assert_eq!(passthrough_commit_char(true, &took_over_empty, 0x41, caps_shift), Some('a'));
+    assert_eq!(passthrough_commit_char(true, &took_over_empty, 0x20, caps), Some(' '));
+
+    assert_eq!(passthrough_commit_char(false, &out, 0x32, shift), None);
+    assert_eq!(passthrough_commit_char(false, &out, 0x41, shift), None);
+
+    let handled = Out { handled: true, ..out.clone() };
+    assert_eq!(passthrough_commit_char(true, &handled, 0x32, shift), None);
+
+    let err = Out { core_error: true, ..out.clone() };
+    assert_eq!(passthrough_commit_char(true, &err, 0x32, shift), None);
+
+    let with_preedit = Out { preedit: vec![0x4F60], ..out.clone() };
+    assert_eq!(passthrough_commit_char(true, &with_preedit, 0x32, shift), None);
+
+    let with_cand = Out { candidate_selected: 0, ..out.clone() };
+    assert_eq!(passthrough_commit_char(true, &with_cand, 0x32, shift), None);
+
+    assert_eq!(passthrough_commit_char(true, &out, 0x41, Mods { ctrl: true, ..plain }), None);
+    assert_eq!(passthrough_commit_char(true, &out, 0x41, Mods { alt: true, ..plain }), None);
+    assert_eq!(passthrough_commit_char(true, &out, 0x41, Mods { win: true, ..plain }), None);
+
+    for vk in [0x0D, 0x1B, 0x25, 0x09, 0x08, 0x2E, 0x21, 0x70] {
+        assert_eq!(passthrough_commit_char(true, &out, vk, plain), None, "vk {vk:#x}");
+    }
+}
+
+#[test]
+fn pending_key_meta_drop_zeroes_all_fields() {
+    let mut slot =
+        std::mem::MaybeUninit::<PendingKeyMeta>::new(PendingKeyMeta { vk: 0x41, mods: 0b1011, composing_before: true });
+    let p = slot.as_mut_ptr();
+    // SAFETY: `p` points to initialized `PendingKeyMeta` inside `slot`, whose stack allocation stays live across read_volatile.
+    unsafe {
+        std::ptr::drop_in_place(p);
+        assert_eq!(std::ptr::read_volatile(std::ptr::addr_of!((*p).vk)), 0);
+        assert_eq!(std::ptr::read_volatile(std::ptr::addr_of!((*p).mods)), 0);
+        assert!(!std::ptr::read_volatile(std::ptr::addr_of!((*p).composing_before)));
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct TestShow {
+    candidates: Vec<Vec<u16>>,
+}
+
+struct MockTipPort {
+    meta: Option<PendingKeyMeta>,
+    has_comp: bool,
+    live_page_keys_open: bool,
+    live_sel_open: bool,
+    preedit: Vec<u16>,
+    inserted_ascii: Vec<char>,
+    end_stale_calls: u32,
+    end_apply_err_calls: u32,
+    release_calls: u32,
+    escape_calls: u32,
+    doc_apply_err: Option<u32>,
+    reap_result: ReapResult,
+    send_reply: Reply,
+    sent_keys: Vec<(Key, bool, bool, Vec<u16>)>,
+    read_left_calls: u32,
+    left_context_value: Vec<u16>,
+    ascii_on_cfg: bool,
+    kind_reset_calls: u32,
+    unhandled_passthroughs: Vec<u32>,
+    empty_escape_applied: bool,
+}
+
+impl MockTipPort {
+    fn new(meta: PendingKeyMeta) -> Self {
+        Self {
+            meta: Some(meta),
+            has_comp: true,
+            live_page_keys_open: false,
+            live_sel_open: false,
+            preedit: "他".encode_utf16().collect(),
+            inserted_ascii: Vec::new(),
+            end_stale_calls: 0,
+            end_apply_err_calls: 0,
+            release_calls: 0,
+            escape_calls: 0,
+            doc_apply_err: None,
+            reap_result: ReapResult::NoPending,
+            send_reply: Reply::Pass,
+            sent_keys: Vec::new(),
+            read_left_calls: 0,
+            left_context_value: "前文".encode_utf16().collect(),
+            ascii_on_cfg: true,
+            kind_reset_calls: 0,
+            unhandled_passthroughs: Vec::new(),
+            empty_escape_applied: false,
+        }
+    }
+
+    fn idle(meta: PendingKeyMeta) -> Self {
+        Self { has_comp: false, preedit: Vec::new(), ..Self::new(meta) }
+    }
+}
+
+impl PendingKeySessionPort<TestShow> for MockTipPort {
+    fn take_pending_meta(&mut self) -> Option<PendingKeyMeta> {
+        self.meta.take()
+    }
+    fn set_pending_meta(&mut self, meta: PendingKeyMeta) {
+        self.meta = Some(meta);
+    }
+    fn has_comp(&self) -> bool {
+        self.has_comp
+    }
+    fn live_page_keys_open(&self) -> bool {
+        self.live_page_keys_open
+    }
+    fn live_sel_open(&self) -> bool {
+        self.live_sel_open
+    }
+    fn reset_last_char_kind(&mut self) {
+        self.kind_reset_calls += 1;
+    }
+    fn end_stale_comp(&mut self) {
+        self.end_stale_calls += 1;
+        self.has_comp = false;
+        self.preedit.clear();
+    }
+    fn end_comp_on_apply_err(&mut self) {
+        self.end_apply_err_calls += 1;
+        self.has_comp = false;
+        self.preedit.clear();
+    }
+    fn release_host(&mut self) {
+        self.release_calls += 1;
+    }
+    fn doc_apply(&mut self, out: &Out) -> std::result::Result<(), u32> {
+        if let Some(hr) = self.doc_apply_err {
+            return Err(hr);
+        }
+        self.has_comp = !out.preedit.is_empty();
+        self.preedit = out.preedit.clone();
+        Ok(())
+    }
+    fn doc_apply_empty_escape(&mut self) -> bool {
+        self.empty_escape_applied = true;
+        self.has_comp = false;
+        self.preedit.clear();
+        true
+    }
+    fn insert_passthrough_ascii(&mut self, ch: char, _vk: u32, _mods: Mods) -> bool {
+        self.inserted_ascii.push(ch);
+        true
+    }
+    fn note_unhandled_passthrough(&mut self, vk: u32, _mods: Mods) {
+        self.unhandled_passthroughs.push(vk);
+    }
+    fn update_last_preedit(&mut self, _out: &Out) {}
+    fn capture_ui_action(&mut self, out: &Out) -> RowAction<TestShow> {
+        let show = (!out.candidates.is_empty()).then(|| TestShow { candidates: out.candidates.clone() });
+        crate::link::poll::row_action_for(out, show)
+    }
+    fn reap_pending_key(&mut self, _wait_ms: Option<u64>) -> ReapResult {
+        self.reap_result.clone()
+    }
+    fn escape_pending_key(&mut self) {
+        self.escape_calls += 1;
+    }
+    fn ascii_on_cfg(&self) -> bool {
+        self.ascii_on_cfg
+    }
+    fn allows_left_context_for(&self, k: Key) -> bool {
+        crate::input::leftctx::should_read_for_key(k)
+    }
+    fn sample_allow_learning(&mut self) -> bool {
+        true
+    }
+    fn read_left_context(&mut self) -> Vec<u16> {
+        self.read_left_calls += 1;
+        self.left_context_value.clone()
+    }
+    fn send_key(&mut self, k: Key, composing: bool, allow_learning: bool, left_context: Vec<u16>) -> Reply {
+        self.sent_keys.push((k, composing, allow_learning, left_context));
+        self.send_reply.clone()
+    }
+}
+
+fn out_with(pre: &str, commit: &str, cand_sel: i32, cand_vert: u8, cands: Vec<&str>) -> Out {
+    let preedit: Vec<u16> = pre.encode_utf16().collect();
+    let commit_u16: Vec<u16> = commit.encode_utf16().collect();
+    let candidates: Vec<Vec<u16>> = cands.into_iter().map(|s| s.encode_utf16().collect()).collect();
+    let len = candidates.len() as u32;
+    Out {
+        config_gen: 1,
+        ran: true,
+        core_error: false,
+        took_over: false,
+        handled: true,
+        pending: false,
+        pred_pending: false,
+        commit: commit_u16,
+        cursor_utf16: preedit.len() as u32,
+        preedit,
+        candidate_selected: cand_sel,
+        candidate_first: 0,
+        candidate_total: len,
+        candidate_vertical: cand_vert,
+        candidate_columns: 0,
+        english_run_utf16_start: 0,
+        english_run_utf16_len: 0,
+        active_span_utf16_start: 0,
+        active_span_utf16_len: 0,
+        unfinished_span_utf16_start: 0,
+        unfinished_span_utf16_len: 0,
+        candidates,
+    }
+}
+
+#[test]
+fn pending_key_row3_out_n_flips_page_keys_open_before_k1_rederivation() {
+    let mut port = MockTipPort::new(PendingKeyMeta { vk: 0x28, mods: 0, composing_before: true });
+    port.live_page_keys_open = false;
+    port.reap_result = ReapResult::Out(out_with("他", "", 0, 1, vec!["他", "她"]));
+    let k1_out = out_with("他", "", 1, 1, vec!["它", "塔"]);
+    port.send_reply = Reply::Out(k1_out);
+
+    let res = process_next_key_during_pending(&mut port, 0x22, Mods::default(), false);
+    assert!(matches!(res, NextKeyOutcome::Applied(_)));
+    assert_eq!(port.sent_keys.len(), 1);
+    assert_eq!(port.sent_keys[0].0.kind, 15, "PageDown re-derived from post-Out(N) page_keys_open=true");
+    assert!(port.sent_keys[0].1, "composing_after == true");
+}
+
+#[test]
+fn pending_key_row3_out_n_ends_comp_with_ascii_mode_true_and_false_rule21_and_left_ctx() {
+    let mut p_ascii = MockTipPort::new(PendingKeyMeta { vk: 0x0D, mods: 0, composing_before: true });
+    p_ascii.reap_result = ReapResult::Out(out_with("", "他", -1, 0, vec![]));
+    let res = process_next_key_during_pending(&mut p_ascii, 0x41, Mods::default(), true);
+    assert!(matches!(res, NextKeyOutcome::Applied(ref applied) if applied.eaten));
+    assert!(p_ascii.sent_keys.is_empty(), "ascii_mode && !composing_after must NOT send ClientMsg::Key");
+    assert_eq!(p_ascii.inserted_ascii, vec!['a']);
+
+    let mut p_zh = MockTipPort::new(PendingKeyMeta {
+        vk: 0x32,
+        mods: mods_to_bits(Mods { shift: true, ..Mods::default() }),
+        composing_before: true,
+    });
+    let mut out_n_rule21 = out_with("", "他", -1, 0, vec![]);
+    out_n_rule21.handled = false;
+    p_zh.reap_result = ReapResult::Out(out_n_rule21);
+    p_zh.send_reply = Reply::Out(out_with("ㄊ", "", -1, 0, vec![]));
+
+    let res2 = process_next_key_during_pending(&mut p_zh, 0x57, Mods::default(), false);
+    assert!(matches!(res2, NextKeyOutcome::Applied(_)));
+    assert_eq!(p_zh.inserted_ascii, vec!['@'], "Out(N) Rule 21 inserted '@' via N's PendingKeyMeta");
+    assert_eq!(p_zh.read_left_calls, 1, "K+1 read left_context at new composition start");
+    assert_eq!(p_zh.sent_keys.len(), 1);
+    assert!(!p_zh.sent_keys[0].1, "composing_after == false");
+    assert_eq!(p_zh.sent_keys[0].3, "前文".encode_utf16().collect::<Vec<u16>>());
+}
+
+#[test]
+fn pending_key_row3_out_n_ends_comp_k1_s0_unhandled_printable_ascii_uses_rule21() {
+    let mut p = MockTipPort::new(PendingKeyMeta { vk: 0x0D, mods: 0, composing_before: true });
+    p.reap_result = ReapResult::Out(out_with("", "他", -1, 0, vec![]));
+    let mut s0_unhandled = out_with("", "", -1, 0, vec![]);
+    s0_unhandled.handled = false;
+    p.send_reply = Reply::Out(s0_unhandled);
+
+    let res = process_next_key_during_pending(&mut p, 0xDB, Mods::default(), false);
+    assert!(matches!(res, NextKeyOutcome::Applied(ref applied) if applied.eaten));
+    assert_eq!(p.inserted_ascii, vec!['['], "Rule 21 inserts S0-unhandled printable ASCII claimed during PendingKey");
+}
+
+#[test]
+fn pending_key_row3_ascii_mode_non_printable_passes_through_and_resets_last_char_kind() {
+    let mut p = MockTipPort::new(PendingKeyMeta { vk: 0x0D, mods: 0, composing_before: true });
+    p.reap_result = ReapResult::Out(out_with("", "他", -1, 0, vec![]));
+    let res = process_next_key_during_pending(&mut p, 0x0D, Mods::default(), true);
+    assert!(matches!(res, NextKeyOutcome::Applied(ref applied) if applied.ran && !applied.eaten));
+    assert!(p.sent_keys.is_empty());
+    assert!(p.inserted_ascii.is_empty());
+    assert_eq!(p.unhandled_passthroughs, vec![0x0D]);
+}
+
+#[test]
+fn pending_key_row3_out_n_failure_aborts_k1_without_sending() {
+    let mut p1 = MockTipPort::new(PendingKeyMeta { vk: 0x41, mods: 0, composing_before: true });
+    p1.reap_result = ReapResult::Failed { timed_out_5s: true };
+    let res1 = process_next_key_during_pending(&mut p1, 0x42, Mods::default(), false);
+    assert!(matches!(res1, NextKeyOutcome::Aborted { eaten: true }));
+    assert!(p1.sent_keys.is_empty(), "K+1 must NOT be sent when Out(N) fails");
+    assert_eq!(p1.end_stale_calls, 1);
+    assert!(p1.meta.is_none());
+
+    let mut p2 = MockTipPort::new(PendingKeyMeta { vk: 0x41, mods: 0, composing_before: true });
+    p2.reap_result = ReapResult::Out(out_with("他", "", -1, 0, vec![]));
+    p2.doc_apply_err = Some(0x8000_4005);
+    let res2 = process_next_key_during_pending(&mut p2, 0x42, Mods::default(), false);
+    assert!(matches!(res2, NextKeyOutcome::Aborted { eaten: true }));
+    assert!(p2.sent_keys.is_empty(), "K+1 must NOT be sent when Out(N) doc::apply fails");
+    assert_eq!(p2.end_apply_err_calls, 1);
+    assert_eq!(p2.release_calls, 1);
+}
+
+#[test]
+fn pending_key_row3_out_n_succeeds_while_k1_times_out_still_publishes_out_n_ui() {
+    let mut port = MockTipPort::new(PendingKeyMeta { vk: 0x28, mods: 0, composing_before: true });
+    port.reap_result = ReapResult::Out(out_with("他", "", 0, 1, vec!["他", "她"]));
+    port.send_reply = Reply::Pending;
+
+    let res = process_next_key_during_pending(&mut port, 0x32, Mods::default(), false);
+    match res {
+        NextKeyOutcome::EnteredPendingWithUi(applied_n) => {
+            assert!(applied_n.page_keys_open && applied_n.sel_open);
+            assert!(matches!(applied_n.action, RowAction::Replace(Some(ref s)) if s.candidates.len() == 2));
+        }
+        _ => panic!("expected EnteredPendingWithUi with Out(N)'s UI"),
+    }
+    assert!(
+        port.meta.as_ref().is_some_and(|m| m.vk == 0x32 && m.composing_before),
+        "new PendingKeyMeta stored for K+1"
+    );
+}
+
+#[test]
+fn pending_key_row6_cand_action_discards_stale_click_waiting_and_ready_reap() {
+    assert_eq!(classify_cand_action_pending(PeekPending::None), CandPendingAction::Proceed);
+    assert_eq!(classify_cand_action_pending(PeekPending::Waiting), CandPendingAction::WaitingDiscard);
+    assert_eq!(classify_cand_action_pending(PeekPending::Ready), CandPendingAction::NeedReapSession);
+    assert_eq!(classify_cand_action_pending(PeekPending::Expired), CandPendingAction::NeedReapSession);
+    assert_eq!(classify_cand_action_pending(PeekPending::Broken), CandPendingAction::NeedReapSession);
+
+    let mut port = MockTipPort::new(PendingKeyMeta { vk: 0x31, mods: 0, composing_before: true });
+    port.reap_result = ReapResult::Out(out_with("她", "", 0, 1, vec!["她"]));
+    match process_pending_timer_reap(&mut port) {
+        TimerReapOutcome::Applied(a) => assert!(a.sel_open && a.page_keys_open),
+        _ => panic!("expected Applied"),
+    }
+    assert!(port.sent_keys.is_empty());
+    assert!(port.meta.is_none());
+}
+
+#[test]
+fn pending_key_row7_langbar_set_ascii_guard_blocks_before_flipping_ascii_dims() {
+    assert!(!should_ignore_langbar_ascii_toggle(true, false, false));
+    assert!(
+        should_ignore_langbar_ascii_toggle(true, false, true),
+        "PendingKey blocks SetAscii before toggle_ascii_dim"
+    );
+    assert!(should_ignore_langbar_ascii_toggle(false, false, false));
+    assert!(should_ignore_langbar_ascii_toggle(true, true, false));
+}
+
+#[test]
+fn pending_key_row4_esc_zero_io_local_escape_clears_preedit_and_underline() {
+    let mut port = MockTipPort::new(PendingKeyMeta { vk: 0x41, mods: 0, composing_before: true });
+    assert!(process_pending_escape(&mut port));
+    assert_eq!(port.escape_calls, 1);
+    assert!(port.empty_escape_applied);
+    assert!(!port.has_comp && port.preedit.is_empty());
+    assert!(port.meta.is_none());
+    assert_eq!(port.kind_reset_calls, 1);
+}
+
+#[test]
+fn pending_key_row5_5s_expiry_calls_end_stale() {
+    let mut port = MockTipPort::new(PendingKeyMeta { vk: 0x41, mods: 0, composing_before: true });
+    port.reap_result = ReapResult::Failed { timed_out_5s: true };
+    assert!(matches!(process_pending_timer_reap(&mut port), TimerReapOutcome::Failed));
+    assert_eq!(port.end_stale_calls, 1);
+    assert!(!port.has_comp && port.preedit.is_empty());
+    assert!(port.meta.is_none());
+}
+
+#[test]
+fn idle_pending_key_next_key_reap_opens_comp_and_sends_space_or_backspace() {
+    let mut port = MockTipPort::idle(PendingKeyMeta { vk: 0x53, mods: 0, composing_before: true });
+    port.reap_result = ReapResult::Out(out_with("ㄋ", "", -1, 0, vec![]));
+    port.send_reply = Reply::Out(out_with("呢", "", -1, 0, vec![]));
+
+    let res = process_next_key_during_pending(&mut port, 0x20, Mods::default(), false);
+    assert!(matches!(res, NextKeyOutcome::Applied(ref applied) if applied.eaten));
+    assert_eq!(port.sent_keys.len(), 1);
+    assert_eq!(port.sent_keys[0].0.kind, 2, "Space mapped to KIND_SPACE (2)");
+    assert!(port.sent_keys[0].1, "composing_after == true because Out(N) opened composition");
+    assert!(port.has_comp);
+    assert_eq!(port.preedit, "呢".encode_utf16().collect::<Vec<u16>>());
+    assert!(port.meta.is_none());
+
+    let mut port2 = MockTipPort::idle(PendingKeyMeta { vk: 0x53, mods: 0, composing_before: true });
+    port2.reap_result = ReapResult::Out(out_with("ㄋ", "", -1, 0, vec![]));
+    port2.send_reply = Reply::Out(out_with("", "", -1, 0, vec![]));
+    let res2 = process_next_key_during_pending(&mut port2, 0x08, Mods::default(), false);
+    assert!(matches!(res2, NextKeyOutcome::Applied(ref applied) if applied.eaten));
+    assert_eq!(port2.sent_keys[0].0.kind, 4, "Backspace mapped to KIND_BACKSPACE (4)");
+    assert!(port2.sent_keys[0].1);
+    assert!(!port2.has_comp);
+}
+
+#[test]
+fn idle_pending_key_deferred_reap_unhandled_empty_out_inserts_passthrough_ascii() {
+    let mut port = MockTipPort::idle(PendingKeyMeta {
+        vk: 0x41,
+        mods: mods_to_bits(Mods { shift: true, ..Mods::default() }),
+        composing_before: true,
+    });
+    let mut unhandled_empty = out_with("", "", -1, 0, vec![]);
+    unhandled_empty.handled = false;
+    port.reap_result = ReapResult::Out(unhandled_empty.clone());
+
+    match process_pending_timer_reap(&mut port) {
+        TimerReapOutcome::Applied(applied) => {
+            assert!(applied.eaten, "claimed idle PendingKey inserts passthrough ASCII and reports eaten=true")
+        }
+        _ => panic!("expected TimerReapOutcome::Applied"),
+    }
+    assert_eq!(port.inserted_ascii, vec!['A']);
+    assert!(!port.has_comp);
+    assert!(port.meta.is_none());
+
+    let mut port2 = MockTipPort::idle(PendingKeyMeta {
+        vk: 0x41,
+        mods: mods_to_bits(Mods { shift: true, ..Mods::default() }),
+        composing_before: true,
+    });
+    port2.reap_result = ReapResult::Out(unhandled_empty);
+    port2.send_reply = Reply::Out(out_with("ㄊ", "", -1, 0, vec![]));
+
+    let res2 = process_next_key_during_pending(&mut port2, 0x57, Mods::default(), false);
+    assert!(matches!(res2, NextKeyOutcome::Applied(_)));
+    assert_eq!(port2.inserted_ascii, vec!['A']);
+    assert_eq!(port2.read_left_calls, 1);
+    assert!(!port2.sent_keys[0].1, "composing_after == false");
+}
+
+#[test]
+fn idle_pending_key_esc_and_5s_expiry() {
+    let mut p_esc = MockTipPort::idle(PendingKeyMeta { vk: 0x53, mods: 0, composing_before: true });
+    assert!(process_pending_escape(&mut p_esc));
+    assert_eq!(p_esc.escape_calls, 1);
+    assert!(!p_esc.has_comp && p_esc.preedit.is_empty());
+    assert!(p_esc.meta.is_none());
+    assert_eq!(p_esc.kind_reset_calls, 1);
+
+    let mut p_exp = MockTipPort::idle(PendingKeyMeta { vk: 0x53, mods: 0, composing_before: true });
+    p_exp.reap_result = ReapResult::Failed { timed_out_5s: true };
+    assert!(matches!(process_pending_timer_reap(&mut p_exp), TimerReapOutcome::Failed));
+    assert!(p_exp.meta.is_none());
+    assert!(!p_exp.has_comp);
+}
+
+#[test]
+fn shift_enter_commit_only_tip_preserves_cjk_spacing_and_interrupts_shift_tap() {
+    use crate::input::cjk_spacing::{self, LastCharKind};
+    use crate::input::shift_tap::{ShiftEnv, ShiftSide, ShiftTap};
+
+    let shift = Mods { shift: true, ..Mods::default() };
+    let shift_bits = mods_to_bits(shift);
+    let shift_enter_key = keys::map_key(0x0D, shift, false).expect("VK_RETURN maps to Key");
+    assert_eq!(shift_enter_key.kind, 3);
+    assert_eq!(shift_enter_key.modifiers, keys::MOD_SHIFT);
+    let cfg = ClientConfig::default();
+
+    assert!(keys::may_eat(&cfg, true, false, shift_enter_key));
+    assert!(!keys::may_eat(&cfg, false, false, shift_enter_key));
+
+    let mut out_handled = out_with("", "你", -1, 0, vec![]);
+    out_handled.handled = true;
+    assert_eq!(passthrough_commit_char(true, &out_handled, 0x0D, shift), None);
+    let (_, kind_after_commit) = cjk_spacing::apply(LastCharKind::Unknown, &out_handled.commit);
+    assert_eq!(kind_after_commit, LastCharKind::Han);
+
+    let make_meta = || PendingKeyMeta { vk: 0x0D, mods: shift_bits, composing_before: true };
+    let mut port_on = MockTipPort::new(make_meta());
+    let applied_on = apply_key_out_port(&mut port_on, make_meta(), &out_handled).expect("apply ok");
+    assert!(applied_on.eaten, "Shift+Enter commit-only must be eaten (no newline to app)");
+    assert!(port_on.unhandled_passthroughs.is_empty(), "handled=true must not call note_unhandled_passthrough");
+    assert_eq!(port_on.kind_reset_calls, 0);
+
+    let mut out_unhandled = out_with("", "你", -1, 0, vec![]);
+    out_unhandled.handled = false;
+    assert_eq!(passthrough_commit_char(true, &out_unhandled, 0x0D, shift), None);
+    let mut port_off = MockTipPort::new(make_meta());
+    let applied_off = apply_key_out_port(&mut port_off, make_meta(), &out_unhandled).expect("apply ok");
+    assert!(!applied_off.eaten);
+    assert_eq!(port_off.unhandled_passthroughs, vec![0x0D]);
+    assert_eq!(cjk_spacing::passthrough_next_kind(0x0D, shift), LastCharKind::Unknown);
+
+    assert!(!crate::input::shift_tap::is_shift_vk(0x0D));
+    let mut tap = ShiftTap::default();
+    tap.on_shift_down(ShiftSide::Left, false, ShiftEnv { left_down: true, ..Default::default() }, 1_000);
+    tap.interrupt();
+    assert_eq!(tap.on_shift_up(ShiftSide::Left, ShiftEnv::default(), 1_050), None);
+}

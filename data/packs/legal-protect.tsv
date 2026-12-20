@@ -1,0 +1,2 @@
+# Rerank-protect table of the legal pack (docs/spec/lexicon-and-packs.md §2.12, §10); loaded only while the pack is on, same columns as
+# data/lexicon/rerank-protect.tsv: the pack's pinned words, which the semantic rerank may not take out of the n-gram's first choice.

@@ -1,0 +1,718 @@
+use crate::lm::{CappedLexicon, Lm};
+use crate::predict::index::core::{FirstBodyLeafMask, Hit, IndexCore};
+use crate::predict::index::storage::{buckets, Ent, EntsView, U32View, ENT_BYTES};
+use crate::predict::lpz::{LayerLpz, LEAF_MULTI, LEAF_NONE, NO_ENT};
+use crate::predict::{parse_syl, syl_in, Syl};
+use crate::{KeyIds, Lexicon, WordBuf};
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+/// The layer's part of the index: the readings whose entries the lexicon's layer holds (the core readings it replaces and its own), the same
+/// 24-byte entries, with `wix` in the one numbering over both parts.
+pub(in crate::predict) struct IndexLayer {
+    pub(in crate::predict) ents: Vec<Ent>,
+    /// The syllables only the layer has, from the lexicon's id `core.syls.len()` on.
+    pub(in crate::predict) syls: Vec<Option<Syl>>,
+    /// Layer reading number (text order among the layer's readings) -> the lexicon's reading index.
+    pub(in crate::predict) rd_to_lex: Vec<u32>,
+    /// Per layer reading number: how many core reading numbers sort before it (its place among the core's readings).
+    pub(in crate::predict) ins: Vec<u32>,
+    /// One bit per core reading number: the layer replaces that reading, so the core's entries of it are skipped.
+    pub(in crate::predict) dead: Vec<u64>,
+    /// The same per core entry (its position in the core part's `ents`): what a scan of a bucket tests, in the order it walks.
+    pub(in crate::predict) dead_ents: Vec<u64>,
+    /// H4: flattened prefix buckets (`(off, len)` slices into `by_prefix_pos`, replacing 361 separate `Vec<u32>` allocs).
+    pub(in crate::predict) by_prefix_keys: HashMap<Vec<char>, (u32, u32)>,
+    pub(in crate::predict) by_prefix_pos: Box<[u32]>,
+    pub(in crate::predict) toneless: HashSet<Vec<char>>,
+    /// The layer's part of the `lp_z` tables and by-word lookups.
+    pub(in crate::predict) lpz: LayerLpz,
+}
+
+impl IndexLayer {
+    #[inline]
+    fn bucket_slice(&self, prefix: &[char]) -> Option<&[u32]> {
+        let &(off, len) = self.by_prefix_keys.get(prefix)?;
+        self.by_prefix_pos.get(off as usize..off as usize + len as usize)
+    }
+
+    fn new(core: &IndexCore, capped: &CappedLexicon, lm: &Lm) -> IndexLayer {
+        let lex = &**capped.base();
+        let lv = lex.startup_view();
+        let (ncs, names) = (core.syls.len(), lex.syl_names());
+        let syls: Vec<Option<Syl>> = names[ncs..].iter().map(|s| parse_syl(s)).collect();
+        let syl = |s: u32| syl_in(&core.syls, &syls, s);
+        let by_text = |a: &KeyIds<'_>, b: &KeyIds<'_>| {
+            a.iter().map(|s| names[s as usize].as_str()).cmp(b.iter().map(|s| names[s as usize].as_str()))
+        };
+        let mut kept: Vec<usize> =
+            lex.layer_readings().filter(|&r| lv.key_of(r).iter().all(|s| syl(s).is_some())).collect();
+        kept.sort_by(|&a, &b| by_text(&lv.key_of(a), &lv.key_of(b)));
+        let n_core = core.rd_to_lex.len();
+        // Temporarily map `core.rd_to_lex` if file-backed so `gallop` never touches `BlockCache`.
+        let rd_view = core.rd_to_lex.startup_view();
+        let core_key = |i: usize| lv.reading_syl_ids(rd_view.get(i) as usize);
+        let (mut rd_to_lex, mut ents, mut ins, mut dead) =
+            (Vec::new(), Vec::new(), Vec::new(), vec![0u64; n_core.div_ceil(64)]);
+        let sv = lm.startup_view();
+        let mut lo = 0;
+        for (rank, &r) in kept.iter().enumerate() {
+            // Its place among the core's readings; a core reading with the same text is the one the layer replaces.
+            // The layer's readings are in text order, so each place is at or after the last one.
+            let k = lv.key_of(r);
+            lo = crate::gallop(lo, n_core, |i| by_text(&core_key(i), &k) == Ordering::Less);
+            if lo < n_core && by_text(&core_key(lo), &k) == Ordering::Equal {
+                dead[lo / 64] |= 1 << (lo % 64);
+            }
+            ins.push(lo as u32);
+            rd_to_lex.push(r as u32);
+            for e in capped.main_list_with_view(&lv, r, lm) {
+                let word = lv.str_at(e.off, e.len);
+                ents.push(Ent {
+                    lp: e.score,
+                    wid: sv.word_id(&word).unwrap_or(u32::MAX),
+                    wix: lv.find_wix(&word).expect("an entry's word"),
+                    rd: rank as u32,
+                    wlen: word.chars().count() as u32,
+                });
+            }
+        }
+        drop(rd_view);
+        drop(sv);
+        // Equal in score, word length and reading: the word's bytes decide (the `wix` of the layer's words is not in byte order against the core's).
+        ents.sort_by(|a, b| {
+            b.lp.partial_cmp(&a.lp)
+                .unwrap_or(Ordering::Equal)
+                .then(a.wlen.cmp(&b.wlen))
+                .then(a.rd.cmp(&b.rd))
+                .then_with(|| lv.word_by_wix(a.wix).cmp(&lv.word_by_wix(b.wix)))
+        });
+        ents.shrink_to_fit();
+        rd_to_lex.shrink_to_fit();
+        ins.shrink_to_fit();
+        let raw_by_prefix = buckets(&ents, |e| {
+            &lv.key_of(rd_to_lex[e.rd as usize] as usize)
+                .first()
+                .and_then(syl)
+                .expect("a listed reading has only zhuyin syllables")
+                .chars[..]
+        });
+        let total_pos: usize = raw_by_prefix.values().map(Vec::len).sum();
+        let mut by_prefix_pos = Vec::with_capacity(total_pos);
+        let mut by_prefix_keys: HashMap<Vec<char>, (u32, u32)> = HashMap::with_capacity(raw_by_prefix.len());
+        for (k, v) in raw_by_prefix {
+            let off = u32::try_from(by_prefix_pos.len()).expect("IndexLayer by_prefix_pos overflow");
+            let len = u32::try_from(v.len()).expect("IndexLayer by_prefix bucket overflow");
+            by_prefix_pos.extend_from_slice(&v);
+            by_prefix_keys.insert(k, (off, len));
+        }
+        by_prefix_keys.shrink_to_fit();
+        let by_prefix_pos = by_prefix_pos.into_boxed_slice();
+        let mut dead_ents = vec![0u64; core.ents.len().div_ceil(64)];
+        for (i, e) in core.ents.iter().enumerate() {
+            dead_ents[i / 64] |= (dead[e.rd as usize / 64] >> (e.rd % 64) & 1) << (i % 64);
+        }
+        let mut toneless: HashSet<Vec<char>> = syls.iter().flatten().map(|s| s.chars.clone()).collect();
+        toneless.shrink_to_fit();
+        let lpz = LayerLpz::build(core, &lv, &ents, &syls, &rd_to_lex, &dead_ents, lm);
+        drop(lv);
+        IndexLayer { ents, syls, rd_to_lex, ins, dead, dead_ents, by_prefix_keys, by_prefix_pos, toneless, lpz }
+    }
+}
+
+/// The prediction index of a capped lexicon: the shared core part, the layer's part, and the lexicon (the layered one) whose words and readings
+/// both parts read.
+pub struct Index {
+    pub(in crate::predict) core: Arc<IndexCore>,
+    pub(in crate::predict) layer: Option<IndexLayer>,
+    pub(in crate::predict) lex: Arc<Lexicon>,
+    /// The readings the zhuyin prediction list leaves out (`lm::PredExcl`, the capped core's); `tiered` skips them.
+    pub(in crate::predict) excl: Arc<crate::lm::PredExcl>,
+}
+
+/// The core part's fields are the index's own for a lexicon without a layer (the tests read them so).
+impl std::ops::Deref for Index {
+    type Target = IndexCore;
+    fn deref(&self) -> &IndexCore {
+        &self.core
+    }
+}
+
+/// Where an entry is: its position in its part's entries and whether the part is the layer's. 8 bytes where a `Hit` is 32: what a scan
+/// keeps of every word it lists (`tiered`), the entry being read again from its place where the order needs it.
+#[derive(Clone, Copy)]
+pub(in crate::predict) struct Pos(pub(in crate::predict) u32, pub(in crate::predict) bool);
+
+/// Entry positions of one part, in index order: a bucket's list, or every position.
+#[derive(Clone, Copy)]
+enum Positions<'i> {
+    List(U32View<'i>),
+    All(usize),
+}
+
+impl Positions<'_> {
+    #[inline]
+    fn len(&self) -> usize {
+        match self {
+            Positions::List(v) => v.len(),
+            Positions::All(n) => *n,
+        }
+    }
+    #[inline]
+    fn at(&self, k: usize) -> usize {
+        match self {
+            Positions::List(v) => v.at(k) as usize,
+            Positions::All(_) => k,
+        }
+    }
+}
+
+/// Streaming direct-read sliding window over `EntsView::Cached` for monotonically ascending
+/// bucket scans (`Merge`), stack-allocated (zero heap churn per query) and density-adaptive
+/// (32 KiB for dense buckets, 4 KiB for sparse buckets) so sequential scans avoid per-entry
+/// `BlockCache` locks and never evict hot model blocks.
+struct EntWindow {
+    start_idx: usize,
+    count: usize,
+    chunk_ents: usize,
+    buf: [u8; Self::MAX_ENTS * ENT_BYTES],
+}
+
+impl EntWindow {
+    const MAX_ENTS: usize = 1365; // 32,760 bytes (~32 KiB)
+    const SPARSE_ENTS: usize = 170; // 4,080 bytes (~4 KiB)
+
+    fn new(bucket_len: usize, total_ents: usize) -> Self {
+        let chunk_ents = if bucket_len.saturating_mul(64) >= total_ents { Self::MAX_ENTS } else { Self::SPARSE_ENTS };
+        Self { start_idx: 0, count: 0, chunk_ents, buf: [0u8; Self::MAX_ENTS * ENT_BYTES] }
+    }
+
+    #[inline]
+    fn get_cached(&self, i: usize) -> Option<Ent> {
+        if i >= self.start_idx && i - self.start_idx < self.count {
+            let p = (i - self.start_idx) * ENT_BYTES;
+            let chunk: &[u8; ENT_BYTES] = self.buf[p..p + ENT_BYTES].try_into().unwrap();
+            Some(Ent::from_le(chunk))
+        } else {
+            None
+        }
+    }
+
+    fn get_or_refill(&mut self, file: &crate::block_cache::BlockFile, base_off: usize, total: usize, i: usize) -> Ent {
+        if let Some(e) = self.get_cached(i) {
+            return e;
+        }
+        assert!(i < total, "entry index out of bounds");
+        let take = (total - i).min(self.chunk_ents);
+        let bytes = take * ENT_BYTES;
+        file.read_direct_exact_at(base_off + i * ENT_BYTES, &mut self.buf[..bytes]);
+        self.start_idx = i;
+        self.count = take;
+        let chunk: &[u8; ENT_BYTES] = self.buf[..ENT_BYTES].try_into().unwrap();
+        Ent::from_le(chunk)
+    }
+}
+
+/// Chunked cursor for sequential `Positions::List(U32View::Cached)` reads inside `Merge`.
+struct PosBuf {
+    start: usize,
+    len: usize,
+    buf: [u32; 1024],
+}
+
+impl PosBuf {
+    fn new() -> Self {
+        Self { start: 0, len: 0, buf: [0; 1024] }
+    }
+
+    #[inline]
+    fn at(&mut self, a: &Positions<'_>, k: usize, direct: bool) -> usize {
+        if let Positions::List(U32View::Cached { file, off, n }) = *a {
+            if k >= self.start && k - self.start < self.len {
+                return self.buf[k - self.start] as usize;
+            }
+            assert!(k < n, "u32 view index out of bounds");
+            let take = (n - k).min(1024);
+            let mut raw = [0u8; 1024 * 4];
+            if direct {
+                file.read_direct_exact_at(off + k * 4, &mut raw[..take * 4]);
+            } else {
+                file.read_exact_at(off + k * 4, &mut raw[..take * 4]);
+            }
+            for (dst, c) in self.buf[..take].iter_mut().zip(raw[..take * 4].chunks_exact(4)) {
+                *dst = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+            }
+            self.start = k;
+            self.len = take;
+            return self.buf[0] as usize;
+        }
+        a.at(k)
+    }
+}
+
+/// The entries of the two parts' position lists in index order: a merge of two sorted runs, the core's entries of a replaced reading left out.
+/// The layer's entries are few and the core's many, so the core's run before the layer's next entry is found by a galloping search and
+/// then handed out without a comparison.
+pub(in crate::predict) struct Merge<'i> {
+    idx: &'i Index,
+    /// The core's entries, its `rd_to_lex` and the lexicon's keys, each found once for the whole scan.
+    ents: EntsView<'i>,
+    rds: U32View<'i>,
+    keys: crate::Keys<'i>,
+    a: Positions<'i>,
+    b: Positions<'i>,
+    ai: usize,
+    bi: usize,
+    /// How many of the core's next entries come before the layer's next entry.
+    run: usize,
+    pub(in crate::predict) use_stream: bool,
+    pos_buf: PosBuf,
+    ent_win: EntWindow,
+}
+
+impl<'i> Iterator for Merge<'i> {
+    type Item = Hit;
+    #[inline]
+    fn next(&mut self) -> Option<Hit> {
+        self.next_pos().map(|p| self.hit_scan(p))
+    }
+}
+
+impl<'i> Merge<'i> {
+    fn new(idx: &'i Index, a: Positions<'i>, b: Positions<'i>) -> Merge<'i> {
+        let ents = idx.core.ents.view();
+        let use_stream = matches!(ents, EntsView::Cached { .. }) && a.len() > 32;
+        let ent_win = EntWindow::new(a.len(), ents.len());
+        Merge {
+            idx,
+            ents,
+            rds: idx.core.rd_to_lex.all(),
+            keys: idx.lex.keys(),
+            a,
+            b,
+            ai: 0,
+            bi: 0,
+            run: 0,
+            use_stream,
+            pos_buf: PosBuf::new(),
+            ent_win,
+        }
+    }
+
+    /// The entry at `p` during the sequential scan (refills the 32 KiB / 4 KiB direct-read window on `Cached`).
+    #[inline]
+    pub(in crate::predict) fn hit_scan(&mut self, p: Pos) -> Hit {
+        match (&self.idx.layer, p.1) {
+            (Some(l), true) => Hit(l.ents[p.0 as usize], true),
+            _ => {
+                if self.use_stream {
+                    if let EntsView::Cached { file, off, n } = self.ents {
+                        return Hit(self.ent_win.get_or_refill(file, off, n, p.0 as usize), false);
+                    }
+                }
+                Hit(self.ents.get(p.0 as usize), false)
+            }
+        }
+    }
+
+    /// The entry at `p` (checks the sliding window first, falling back to `EntsView::get` for post-scan sorts).
+    #[inline]
+    pub(in crate::predict) fn hit(&self, p: Pos) -> Hit {
+        match (&self.idx.layer, p.1) {
+            (Some(l), true) => Hit(l.ents[p.0 as usize], true),
+            _ => {
+                if let Some(e) = self.ent_win.get_cached(p.0 as usize) {
+                    return Hit(e, false);
+                }
+                Hit(self.ents.get(p.0 as usize), false)
+            }
+        }
+    }
+
+    /// The lexicon's index of the entry's reading (both parts keep the lexicon's numbering of a reading the layer took over).
+    #[inline]
+    fn lex_r(&self, h: &Hit) -> u32 {
+        match (&self.idx.layer, h.1) {
+            (Some(l), true) => l.rd_to_lex[h.0.rd as usize],
+            _ => self.rds.at(h.0.rd as usize),
+        }
+    }
+
+    /// The syllable ids of the entry's reading (`Index::hsyl_ids`).
+    #[inline]
+    pub(in crate::predict) fn syl_ids(&self, h: &Hit) -> KeyIds<'i> {
+        self.keys.key_of(self.lex_r(h) as usize)
+    }
+
+    /// Whether the zhuyin prediction list leaves the entry out (`lm::PredExcl`): one bit test for every word but the few with such a reading.
+    #[inline]
+    pub(in crate::predict) fn excluded(&self, h: &Hit) -> bool {
+        let x = &self.idx.excl;
+        x.has_word(h.0.wix) && x.contains(h.0.wix, self.lex_r(h))
+    }
+
+    /// The place of the next entry, in index order (`hit_scan` / `hit` reads the entry).
+    pub(in crate::predict) fn next_pos(&mut self) -> Option<Pos> {
+        let (idx, ents) = (self.idx, self.ents);
+        let Some(l) = &idx.layer else {
+            let k = self.ai;
+            self.ai += 1;
+            return (k < self.a.len()).then(|| Pos(self.pos_buf.at(&self.a, k, self.use_stream) as u32, false));
+        };
+        if self.use_stream {
+            // Streaming two-pointer merge: every element of `a` is visited sequentially through `pos_buf` +
+            // `ent_win`, avoiding galloping's random `BlockCache` probes across 13 MiB `ents` / 4.8 MiB `buckets`.
+            let n = self.a.len();
+            let m = self.b.len();
+            #[allow(clippy::never_loop)] // every path returns; the loop is upstream's shape
+            loop {
+                while self.ai < n {
+                    let i = self.pos_buf.at(&self.a, self.ai, true);
+                    if l.dead_ents[i / 64] >> (i % 64) & 1 == 0 {
+                        break;
+                    }
+                    self.ai += 1;
+                }
+                if self.ai >= n {
+                    if self.bi < m {
+                        let yi = self.b.at(self.bi);
+                        self.bi += 1;
+                        return Some(Pos(yi as u32, true));
+                    }
+                    return None;
+                }
+                let i = self.pos_buf.at(&self.a, self.ai, true);
+                if self.bi >= m {
+                    self.ai += 1;
+                    return Some(Pos(i as u32, false));
+                }
+                let yi = self.b.at(self.bi);
+                let y = l.ents[yi];
+                let x = self.hit_scan(Pos(i as u32, false)).0;
+                let core_before =
+                    y.lp.partial_cmp(&x.lp)
+                        .unwrap_or(Ordering::Equal)
+                        .then(x.wlen.cmp(&y.wlen))
+                        .then(if x.rd < l.ins[y.rd as usize] { Ordering::Less } else { Ordering::Greater })
+                        == Ordering::Less;
+                if core_before {
+                    self.ai += 1;
+                    return Some(Pos(i as u32, false));
+                }
+                self.bi += 1;
+                return Some(Pos(yi as u32, true));
+            }
+        }
+        loop {
+            if self.run == 0 {
+                let n = self.a.len();
+                if self.bi < self.b.len() {
+                    let yi = self.b.at(self.bi);
+                    let y = l.ents[yi];
+                    // The same order as inside a part; two entries of different parts never share a reading, so the reading decides before the word.
+                    let before = |k: usize| {
+                        let x = ents.get(self.a.at(k));
+                        y.lp.partial_cmp(&x.lp)
+                            .unwrap_or(Ordering::Equal)
+                            .then(x.wlen.cmp(&y.wlen))
+                            .then(if x.rd < l.ins[y.rd as usize] { Ordering::Less } else { Ordering::Greater })
+                            == Ordering::Less
+                    };
+                    // Gallop: `lo` is before the layer's entry, `hi` is not (or is the end); then a binary search between them.
+                    let mut end = self.ai;
+                    if end < n && before(end) {
+                        let (mut lo, mut hi, mut step) = (end, end + 1, 1);
+                        while hi < n && before(hi) {
+                            lo = hi;
+                            step *= 2;
+                            hi = (hi + step).min(n);
+                        }
+                        let (mut left, mut right) = (lo + 1, hi);
+                        while left < right {
+                            let mid = (left + right) / 2;
+                            if before(mid) {
+                                left = mid + 1
+                            } else {
+                                right = mid
+                            }
+                        }
+                        end = left;
+                    }
+                    self.run = end - self.ai;
+                    if self.run == 0 {
+                        self.bi += 1;
+                        return Some(Pos(yi as u32, true));
+                    }
+                } else if self.ai < n {
+                    self.run = n - self.ai;
+                } else {
+                    return None;
+                }
+            }
+            let i = self.pos_buf.at(&self.a, self.ai, self.use_stream);
+            self.ai += 1;
+            self.run -= 1;
+            if l.dead_ents[i / 64] >> (i % 64) & 1 == 0 {
+                return Some(Pos(i as u32, false));
+            }
+        }
+    }
+}
+
+impl Index {
+    /// The index of `lex`, built whole (its own core part; `CappedLexicon::predict_index` is the one that shares the core part).
+    pub fn new(lex: &CappedLexicon, lm: &Lm) -> Index {
+        Index::over(Arc::new(lex.index_core(lm)), lex, lm)
+    }
+
+    /// The index of `capped` over the core's part `core` (of the same capped core).
+    pub(crate) fn over(core: Arc<IndexCore>, capped: &CappedLexicon, lm: &Lm) -> Index {
+        let layer = capped.base().has_layer().then(|| IndexLayer::new(&core, capped, lm));
+        Index { core, layer, lex: capped.base().clone(), excl: capped.pred_excl().clone() }
+    }
+
+    /// Whether `chars` equals a syllable in `syls` once its tone is stripped (docs/spec/prediction.md §6).
+    pub fn has_toneless_syllable(&self, chars: &[char]) -> bool {
+        self.core.toneless.contains(chars) || self.layer.as_ref().is_some_and(|l| l.toneless.contains(chars))
+    }
+
+    #[inline]
+    pub(in crate::predict) fn syl(&self, s: u32) -> Option<&Syl> {
+        syl_in(&self.core.syls, self.layer.as_ref().map_or(&[], |l| &l.syls), s)
+    }
+
+    #[inline]
+    pub(crate) fn hword(&self, h: Hit) -> WordBuf<'_> {
+        self.lex.word_by_wix(h.0.wix)
+    }
+
+    /// The syllable ids of the entry's reading.
+    #[inline]
+    pub(in crate::predict) fn hsyl_ids(&self, h: Hit) -> KeyIds<'_> {
+        let r = match (&self.layer, h.1) {
+            (Some(l), true) => l.rd_to_lex[h.0.rd as usize],
+            _ => self.core.rd_to_lex.get(h.0.rd as usize),
+        };
+        self.lex.reading_syl_ids(r as usize)
+    }
+
+    /// The entry's reading as a sort key over both parts: the place among the core's readings first, a layer reading before the core reading
+    /// at its place.
+    #[inline]
+    pub(in crate::predict) fn rk(&self, h: Hit) -> u64 {
+        match (&self.layer, h.1) {
+            (Some(l), true) => (l.ins[h.0.rd as usize] as u64) << 32 | h.0.rd as u64,
+            _ => (h.0.rd as u64) << 32 | u32::MAX as u64,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn hlp(&self, h: Hit) -> f64 {
+        h.0.lp
+    }
+
+    #[inline]
+    pub(crate) fn hwlen(&self, h: Hit) -> usize {
+        h.0.wlen as usize
+    }
+
+    pub(crate) fn reading_names(&self, h: Hit) -> Vec<String> {
+        self.hsyl_ids(h).iter().map(|s| self.lex.syl_names()[s as usize].clone()).collect()
+    }
+
+    /// Precomputes a bitmask of `LpzCore` leaf indices whose syllable body matches sorted `allowed_bodies`.
+    /// Returns `None` when `LpzCore::fast` is off (e.g., small indices without fast prefix tables).
+    pub(crate) fn first_body_leaf_mask(
+        &self,
+        allowed_bodies: &[u32],
+        syl_body: impl Fn(usize) -> Option<u32>,
+    ) -> Option<FirstBodyLeafMask> {
+        let c = &self.core.lpz;
+        if !c.fast {
+            return None;
+        }
+        let mut words = vec![0u64; c.tabs.len().div_ceil(64)];
+        for (s, syl) in self.core.syls.iter().enumerate() {
+            let Some(syl) = syl.as_ref() else { continue };
+            if !syl_body(s).is_some_and(|b| allowed_bodies.binary_search(&b).is_ok()) {
+                continue;
+            }
+            if let Some(&leaf) = c.ids.get(&syl.chars) {
+                let i = leaf as usize;
+                words[i / 64] |= 1u64 << (i % 64);
+            }
+        }
+        Some(FirstBodyLeafMask { words })
+    }
+
+    /// Best live entry for `wid` whose character length is in `min_len..=max_len` and whose first syllable
+    /// body belongs to sorted `allowed_first_bodies` (when `Some`). Used by Flypy bigram completions.
+    pub(crate) fn best_wid_entry_matching(
+        &self,
+        wid: u32,
+        min_len: usize,
+        max_len: usize,
+        syl_body: impl Fn(usize) -> Option<u32>,
+        allowed_first_bodies: Option<&[u32]>,
+        leaf_mask: Option<&FirstBodyLeafMask>,
+    ) -> Option<Hit> {
+        let c = &self.core.lpz;
+        if !c.fast {
+            return None;
+        }
+        let matches = |h: Hit| -> bool {
+            let syls = self.hsyl_ids(h);
+            if syls.len() != h.0.wlen as usize {
+                return false;
+            }
+            match allowed_first_bodies {
+                Some(bodies) => {
+                    syls.first().and_then(|s| syl_body(s as usize)).is_some_and(|b| bodies.binary_search(&b).is_ok())
+                }
+                None => true,
+            }
+        };
+
+        let mut best: Option<Hit> = None;
+        if let Some(&v) = c.leaf_by_wid.get(wid as usize).filter(|&&v| v != LEAF_NONE) {
+            let skip_core = (v & LEAF_MULTI) == 0 && leaf_mask.is_some_and(|m| !m.contains(v));
+            if !skip_core {
+                let mut pos = c.pos_by_wid[wid as usize];
+                loop {
+                    let dead =
+                        self.layer.as_ref().is_some_and(|l| l.dead_ents[pos as usize / 64] >> (pos % 64) & 1 == 1);
+                    if !dead {
+                        let h = Hit(self.core.ents.get(pos as usize), false);
+                        let wlen = h.0.wlen as usize;
+                        if !(min_len..=max_len).contains(&wlen) {
+                            break;
+                        }
+                        if matches(h) {
+                            best = Some(h);
+                            break;
+                        }
+                    }
+                    if v & LEAF_MULTI == 0 {
+                        break;
+                    }
+                    match c.next(pos) {
+                        Some(n) => pos = n,
+                        None => break,
+                    }
+                }
+            }
+        }
+        if let Some(l) = self.layer.as_ref().filter(|l| l.lpz.has_wid(wid)) {
+            for i in l.lpz.of_wid(wid) {
+                let h = Hit(l.ents[i as usize], true);
+                let wlen = h.0.wlen as usize;
+                if !(min_len..=max_len).contains(&wlen) {
+                    break;
+                }
+                if matches(h) {
+                    if best.is_none_or(|b| h.0.lp > b.0.lp) {
+                        best = Some(h);
+                    }
+                    break;
+                }
+            }
+        }
+        best
+    }
+
+    /// Best live entry for `wid` in O(1) via `LpzCore::pos_by_wid` and `LayerLpz::of_wid` (0 B extra memory).
+    pub(crate) fn primary_wid_entry(&self, wid: u32) -> Option<(String, f64, Vec<String>)> {
+        let c = &self.core.lpz;
+        if !c.fast {
+            return None;
+        }
+        let mut best: Option<Hit> = None;
+        if let Some(&v) = c.leaf_by_wid.get(wid as usize).filter(|&&v| v != LEAF_NONE) {
+            let mut pos = c.pos_by_wid[wid as usize];
+            loop {
+                let dead = self.layer.as_ref().is_some_and(|l| l.dead_ents[pos as usize / 64] >> (pos % 64) & 1 == 1);
+                if !dead {
+                    best = Some(Hit(self.core.ents.get(pos as usize), false));
+                    break;
+                }
+                if v & LEAF_MULTI == 0 {
+                    break;
+                }
+                match c.next(pos) {
+                    Some(n) => pos = n,
+                    None => break,
+                }
+            }
+        }
+        if let Some(l) = self.layer.as_ref().filter(|l| l.lpz.has_wid(wid)) {
+            if let Some(i) = l.lpz.of_wid(wid).next() {
+                let h = Hit(l.ents[i as usize], true);
+                if best.is_none_or(|b| h.0.lp > b.0.lp) {
+                    best = Some(h);
+                }
+            }
+        }
+        best.map(|h| (self.hword(h).to_string(), h.0.lp, self.reading_names(h)))
+    }
+
+    /// Whether `word` has two or more distinct live readings in the index (0 B extra memory).
+    pub(crate) fn word_has_multiple_readings(&self, word: &str) -> bool {
+        let Some(wix) = self.lex.find_wix(word) else {
+            return false;
+        };
+        let mut first_rd: Option<u32> = None;
+        let mut seen_diff = |lex_rd: u32| -> bool {
+            match first_rd {
+                None => {
+                    first_rd = Some(lex_rd);
+                    false
+                }
+                Some(r) => r != lex_rd,
+            }
+        };
+        if let Some(&f) = self.core.lpz.first_by_wix.get(wix as usize).filter(|&&f| f != NO_ENT) {
+            let mut pos = f;
+            loop {
+                let dead = self.layer.as_ref().is_some_and(|l| l.dead_ents[pos as usize / 64] >> (pos % 64) & 1 == 1);
+                if !dead {
+                    let e = self.core.ents.get(pos as usize);
+                    if seen_diff(self.core.rd_to_lex.get(e.rd as usize)) {
+                        return true;
+                    }
+                }
+                match self.core.lpz.next(pos) {
+                    Some(n) => pos = n,
+                    None => break,
+                }
+            }
+        }
+        if let Some(l) = &self.layer {
+            for i in l.lpz.of_wix(wix) {
+                let e = l.ents[i as usize];
+                if seen_diff(l.rd_to_lex[e.rd as usize]) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// The entries of the bucket of `prefix`, in index order.
+    pub(in crate::predict) fn bucket<'i>(&'i self, prefix: &[char]) -> Option<Merge<'i>> {
+        let a = self.core.by_prefix.get(prefix);
+        let b = self.layer.as_ref().and_then(|l| l.bucket_slice(prefix)).map(U32View::Native);
+        let none = U32View::Native(&[]);
+        (a.is_some() || b.is_some())
+            .then(|| Merge::new(self, Positions::List(a.unwrap_or(none)), Positions::List(b.unwrap_or(none))))
+    }
+
+    /// Every entry, in index order.
+    pub(in crate::predict) fn all(&self) -> impl Iterator<Item = Hit> + '_ {
+        Merge::new(
+            self,
+            Positions::All(self.core.ents.len()),
+            Positions::All(self.layer.as_ref().map_or(0, |l| l.ents.len())),
+        )
+    }
+}

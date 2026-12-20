@@ -1,0 +1,19 @@
+[package]
+name = "bopomola-engine"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+bopomola-shuangpin = { path = "../shuangpin" }
+
+[target."cfg(windows)".dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_Security", "Win32_Security_Authorization"] }
+
+# Repeated style lints across upstream decoder/SIMD math kernels (no crate-wide category overrides).
+[lints.clippy]
+chunks_exact_to_as_chunks = "allow"
+type_complexity = "allow"

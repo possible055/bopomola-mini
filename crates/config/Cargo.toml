@@ -1,0 +1,17 @@
+[package]
+name = "bopomola-config"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+bopomola-protocol = { path = "../protocol" }
+
+[target.'cfg(windows)'.dependencies]
+windows-core = "0.62"
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+] }

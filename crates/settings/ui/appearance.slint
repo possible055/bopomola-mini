@@ -1,0 +1,47 @@
+import { ComboBox, Switch, ScrollView, VerticalBox, HorizontalBox } from "std-widgets.slint";
+
+export component AppearancePage inherits ScrollView {
+    in-out property <bool> candidate-vertical: true;
+    in-out property <bool> candidate-forward: false;
+    in-out property <int> candidate-size-idx: 0;
+    in-out property <bool> mode-hint: true;
+
+    callback set-int(string, int);
+    callback set-bool(string, bool);
+
+    VerticalBox {
+        spacing: 12px;
+        padding: 16px;
+        alignment: start;
+
+        Text { text: "外觀設定"; font-size: 18px; font-weight: 600; }
+
+        Switch {
+            text: "使用直式候選窗";
+            checked <=> root.candidate-vertical;
+            toggled => { root.set-bool("candidate_vertical", root.candidate-vertical); }
+        }
+
+        Switch {
+            text: "依游標向後選詞";
+            checked <=> root.candidate-forward;
+            toggled => { root.set-bool("candidate_forward", root.candidate-forward); }
+        }
+
+        HorizontalBox {
+            spacing: 12px;
+            Text { text: "候選窗字級大小"; width: 140px; vertical-alignment: center; }
+            ComboBox {
+                model: ["標準（100%）", "大（115%）", "特大（130%）"];
+                current-index <=> root.candidate-size-idx;
+                selected(_) => { root.set-int("candidate_size", root.candidate-size-idx); }
+            }
+        }
+
+        Switch {
+            text: "顯示輸入模式浮動提示（「中」／「英」／「簡」／「繁」）";
+            checked <=> root.mode-hint;
+            toggled => { root.set-bool("mode_hint", root.mode-hint); }
+        }
+    }
+}

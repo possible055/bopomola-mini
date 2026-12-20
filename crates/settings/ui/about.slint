@@ -1,0 +1,28 @@
+import { AboutSlint, ScrollView, VerticalBox } from "std-widgets.slint";
+
+export component AboutPage inherits ScrollView {
+    VerticalBox {
+        spacing: 14px;
+        padding: 16px;
+        alignment: start;
+
+        Text { text: "關於"; font-size: 18px; font-weight: 600; }
+
+        Text {
+            text: "善解 Mini 是依 BopoMola（善解輸入法）修改的非官方精簡版，與原作者無關。";
+            wrap: word-wrap;
+        }
+
+        Text {
+            text: "程式碼採 Apache-2.0 授權；資料與元件的授權全文在安裝資料夾的 LICENSES 內。";
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+
+        // Required by the Slint royalty-free license, section 2(a): keep this widget on a page the main menu leads to.
+        HorizontalLayout {
+            alignment: start;
+            AboutSlint { width: 200px; }
+        }
+    }
+}

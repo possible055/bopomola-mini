@@ -1,0 +1,95 @@
+[workspace]
+members = [
+    "crates/shuangpin",
+    "crates/protocol",
+    "crates/config",
+    "crates/winutil",
+    "crates/winres",
+    "crates/engine",
+    "crates/host",
+    "crates/tip",
+    "crates/settings",
+    "crates/devtool",
+]
+resolver = "2"
+
+# One feature set per Windows binding crate, whichever crates a build includes. With per-crate lists, every
+# `cargo build -p` / `cargo test -p` compiled its own copy (8 copies of `windows` measured on 2026-12-19).
+# Members still list the features they use; add a new one here as well, or `-p` builds get a
+# copy of their own again. The lists include what Slint's dependencies enable (`windows`: accesskit_windows, fontique,
+# i-slint-*; `windows-sys` 0.59: arboard), so builds with and without the settings app agree.
+[workspace.dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_OpenGL",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Environment",
+    "Win32_System_ErrorReporting",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Performance",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_TextServices",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_DataExchange",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
+    "Win32_UI_Shell",
+] }
+
+[profile.release]
+debug = false
+
+# dev and test share one set of artifacts: test inherits dev and sets nothing of its own. A test-only setting (it used to
+# be opt-level = 1) makes `cargo test` compile all ~560 dependencies a second time: +8.6 GB measured on 2026-12-19.
+# Debug builds keep debug assertions and overflow checks.
+
+# The engine and the eval tool are optimised in dev and test alike. Unoptimised, the per-key prediction scan made the
+# dev302 replays outgrow CI's 20-minute debug job (replay_standard_formal 79 s locally); opt-level 1 brings it to 9 s.
+# At opt-level 1 most locals are optimised away anyway, so the engine keeps line tables only (call stacks and line
+# numbers): its full debug info went into the PDB of each of its ~70 test binaries.
+[profile.dev.package.bopomola-engine]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package.bopomola-devtool]
+opt-level = 1
+
+# Dependencies (Slint, windows, ...) build without debug info. Our other crates keep full debug info.
+[profile.dev.package."*"]
+debug = false

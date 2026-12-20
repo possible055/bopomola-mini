@@ -1,0 +1,42 @@
+# Build / Distribution
+/build/
+/dist/
+target/
+
+# Testing / Coverage / Linter
+.pytest_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# IDE / Editor / AI agent
+.agent/
+.agents/
+.cursor/
+.claude/
+.codex/
+.devin/
+.gemini/
+.vscode/
+CLAUDE.md
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs / Env
+*.log
+.env
+
+# Code-signing certificates (contain the private key)
+*.pfx
+*.p12
+
+# Project workspaces, storage & artifacts
+.third_party
+/local/
+/eval/
+/data/lm/
+/data/lexicon/*.sj??
+/knowledge/
