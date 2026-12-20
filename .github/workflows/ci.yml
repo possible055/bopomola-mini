@@ -53,6 +53,12 @@ jobs:
         shell: pwsh
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      - name: Fetch and verify models
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/fetch-models.ps1
+
       - name: Test workspace crates
         shell: pwsh
         run: cargo test --locked -p bopomola-shuangpin -p bopomola-protocol -p bopomola-config -p bopomola-winutil -p bopomola-winres -p bopomola-host -p bopomola-settings -p bopomola-tip -- --test-threads=1

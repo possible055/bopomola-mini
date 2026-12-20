@@ -71,6 +71,19 @@ runs:
           throw 'BinSkim did not complete successfully'
         }
 
+        # Code scanning rejects results without message.text; BinSkim emits only a message ID and arguments.
+        foreach ($result in $run.results) {
+          if ($result.message.text) { continue }
+          $rule = $run.tool.driver.rules[$result.ruleIndex]
+          $template = $rule.messageStrings.($result.message.id).text
+          if ($rule.id -ne $result.ruleId -or -not $template) {
+            throw "Cannot resolve BinSkim message $($result.ruleId)/$($result.message.id)"
+          }
+          $text = $template -f @($result.message.arguments)
+          $result.message | Add-Member -NotePropertyName text -NotePropertyValue $text -Force
+        }
+        $sarif | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath 'binskim.sarif'
+
         $errors = @($run.results | Where-Object { $_.level -eq 'error' }).Count
         $warnings = @($run.results | Where-Object { ($_.level ?? 'warning') -eq 'warning' }).Count
         "BinSkim: $errors errors, $warnings warnings (advisory)." >> $env:GITHUB_STEP_SUMMARY
