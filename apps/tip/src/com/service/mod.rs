@@ -33,6 +33,7 @@ use windows::core::BOOL;
 #[cfg(not(test))]
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::System::Variant::VARIANT;
+#[cfg(not(test))]
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows::Win32::UI::TextServices::{
     ITfCompartmentEventSink, ITfCompartmentMgr, ITfCompositionSink, ITfContext, ITfDisplayAttributeProvider,
@@ -428,15 +429,23 @@ pub(in crate::com::service) fn end_stale(ec: u32, ctx: &ITfContext, tid: u32, c:
     }
 }
 
+#[cfg(not(test))]
 fn down(vk: i32) -> bool {
     // SAFETY: plain query.
     unsafe { GetKeyState(vk) < 0 }
 }
 
+#[cfg(not(test))]
 pub(in crate::com::service) fn read_mods() -> Mods {
     // SAFETY: plain query; the low bit of VK_CAPITAL is the toggle.
     let caps = unsafe { GetKeyState(0x14) } & 1 != 0;
     Mods { shift: down(0x10), ctrl: down(0x11), alt: down(0x12), win: down(0x5B) || down(0x5C), caps }
+}
+
+/// Avoid leaking live desktop modifier or Caps Lock state into unit tests.
+#[cfg(test)]
+pub(in crate::com::service) fn read_mods() -> Mods {
+    Mods::default()
 }
 
 /// Whether the keyboard is on another thread right now, read from the foreground queue itself.

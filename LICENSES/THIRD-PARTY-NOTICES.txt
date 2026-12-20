@@ -9,6 +9,12 @@ components incorporated into or distributed with BopoMola Mini.
 Additional license and attribution documents in this directory:
 - `data.md`: Complete license and attribution inventory for lexicons, word
   packs, conversion tables, language models, and assets.
+- `colloquial-attribution.tsv`: Per-video (YODAS) and per-sentence (Tatoeba)
+  attributions for `data/lm/colloquial.sjlm` (fetched from upstream release
+  `sj-cl-2-69k` and staged into `dist/LICENSES/` by `scripts/build.ps1`).
+- `THIRD-PARTY-RUST-NOTICES.txt`: Full copyright notices, license texts, and
+  `NOTICE` files for statically linked third-party Rust dependencies
+  (generated into `dist/LICENSES/` by `scripts/generate-rust-notices.ps1`).
 - `Slint-Royalty-free-2.0.md`: Slint Royalty-free License v2.0 for the Settings
   application (`bopomola-mini-settings.exe`).
 - `MOE-dict-revised-terms.txt` and `MOE-dict-concised-terms.txt`: Mandatory
@@ -67,7 +73,7 @@ Summary of modifications (per Apache-2.0 Section 4(b)):
 
 Source:  https://github.com/BYVoid/OpenCC (release ver.1.4.2)
 Files:   `data/opencc/TSCharacters.txt`, `data/opencc/TSPhrases.txt`
-         (SHA-256 digests recorded in `data/opencc/SHA256SUMS`)
+         (repo-only verification digests in `data/opencc/SHA256SUMS`)
 License: Apache-2.0 (see root `LICENSE`)
 
 The Traditional-to-Simplified Chinese dictionary tables from OpenCC `ver.1.4.2`
@@ -259,7 +265,8 @@ Digitized Books," Science 331(6014):176-182 (2011).
 Source:  https://codeberg.org/chewing/libchewing-data
          (`misc/symbols.dat`, commit f02d98c29aff9e0c471becad15b665d53aedcc77,
          SHA-256 eda621cced1aaf94563a2ec974f61a70e95e31c1577205290cb587bbd1e72b5e)
-File:    `data/lexicon/chewing-symbols.dat` (unmodified)
+File:    `data/lexicon/chewing-symbols.dat` (unmodified; repo-only, not
+         distributed in `dist/` or the Windows installer)
 License: Creative Commons Attribution 4.0 International (CC-BY-4.0)
          https://creativecommons.org/licenses/by/4.0/
 
@@ -275,7 +282,10 @@ License: LicenseRef-Slint-Royalty-free-2.0 (full text in
          `LICENSES/Slint-Royalty-free-2.0.md`)
 
 Attribution per Section 2(a) of the license is provided by the `AboutSlint`
-widget displayed on the About page of the Settings application.
+widget displayed on the About page of the Settings application. The Settings
+application also embeds the Inter variable font via `i-slint-common`'s
+`shared-fontique` feature (`OFL-1.1-RFN`; full notice and license in
+`LICENSES/upstream-rust/slint-inter/` and `THIRD-PARTY-RUST-NOTICES.txt`).
 
 ================================================================================
 12. Statically Linked Rust Dependencies
@@ -290,5 +300,9 @@ third-party crates pinned in `Cargo.lock` (including `windows`, `windows-core`,
 All crate licenses are restricted by `deny.toml` to the following allow-list:
 `0BSD`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `BSL-1.0`, `CC0-1.0`,
 `ISC`, `LicenseRef-Slint-Royalty-free-2.0`, `MIT`, `Unicode-3.0`, `Unlicense`,
-and `Zlib`. The exact resolved crate-to-license inventory can be generated from
-the source tree using `cargo deny list`.
+and `Zlib`. Full copyright notices, license texts, and `NOTICE` files for the
+resolved dependencies linked into the shipped Windows binaries (including
+upstream license files not bundled in `.crate` archives, stored under
+`LICENSES/upstream-rust/`, such as AccessKit's `LICENSE.chromium` and Google
+Skia's `SKIA-LICENSE.txt`) are generated into
+`LICENSES/THIRD-PARTY-RUST-NOTICES.txt` during `scripts/build.ps1`.

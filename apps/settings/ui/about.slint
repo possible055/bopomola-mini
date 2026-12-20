@@ -1,28 +1,109 @@
-import { AboutSlint, ScrollView, VerticalBox } from "std-widgets.slint";
+import { AboutSlint, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { PageHeader, SectionCard, RowDivider, BrandBadge, ModeBadge } from "components.slint";
 
 export component AboutPage inherits ScrollView {
-    VerticalBox {
-        spacing: 14px;
-        padding: 16px;
+    horizontal-scrollbar-policy: always-off;
+
+    in property <string> app-version: "";
+
+    VerticalLayout {
+        width: root.visible-width;
+        padding-left: Theme.page-padding-x;
+        padding-right: Theme.page-padding-x;
+        padding-top: Theme.page-padding-y;
+        padding-bottom: 56px;
+        spacing: Theme.card-spacing;
         alignment: start;
 
-        Text { text: "關於"; font-size: 18px; font-weight: 600; }
-
-        Text {
-            text: "善解 Mini 是依 BopoMola（善解輸入法）修改的非官方精簡版，與原作者無關。";
-            wrap: word-wrap;
+        PageHeader {
+            title: "關於";
         }
 
-        Text {
-            text: "程式碼採 Apache-2.0 授權；資料與元件的授權全文在安裝資料夾的 LICENSES 內。";
-            font-size: 12px;
-            wrap: word-wrap;
+        SectionCard {
+            VerticalLayout {
+                padding-top: 8px;
+                padding-bottom: 8px;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    spacing: 14px;
+                    alignment: start;
+
+                    BrandBadge {
+                        badge-size: 40px;
+                        y: (parent.height - self.height) / 2;
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 4px;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+
+                            Text {
+                                text: "善解 Mini";
+                                color: Theme.on-surface;
+                                font-size: 17px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+
+                            if root.app-version != "": ModeBadge {
+                                y: (parent.height - self.height) / 2;
+                                text: "v" + root.app-version;
+                            }
+                        }
+
+                        Text {
+                            text: "BopoMola Mini";
+                            color: Theme.on-surface-variant;
+                            font-size: 12px;
+                        }
+                    }
+                }
+
+                RowDivider {}
+
+                VerticalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    spacing: 8px;
+
+                    Text {
+                        text: "善解 Mini 是依 BopoMola（善解輸入法）修改的非官方精簡版，與原作者無關。";
+                        color: Theme.on-surface;
+                        font-size: 13.5px;
+                        wrap: word-wrap;
+                    }
+
+                    Text {
+                        text: "程式碼採 Apache-2.0 授權；資料與元件的授權全文在安裝資料夾的 LICENSES 內。";
+                        color: Theme.on-surface-variant;
+                        font-size: 12.5px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
         }
 
-        // Required by the Slint royalty-free license, section 2(a): keep this widget on a page the main menu leads to.
-        HorizontalLayout {
-            alignment: start;
-            AboutSlint { width: 200px; }
+        SectionCard {
+            title: "介面框架";
+
+            // Required by the Slint royalty-free license, section 2(a): keep this widget on a page the main menu leads to.
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 6px;
+                padding-bottom: 10px;
+                alignment: start;
+
+                AboutSlint { width: 200px; }
+            }
         }
     }
 }

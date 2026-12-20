@@ -1,4 +1,16 @@
-import { ComboBox, Switch, CheckBox, Button, ScrollView, VerticalBox, HorizontalBox } from "std-widgets.slint";
+import { ComboBox, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import {
+    PageHeader,
+    SectionCard,
+    RowDivider,
+    SettingRow,
+    M3Switch,
+    FilterChip,
+    ActionButton,
+    ButtonKind,
+    ExpansionRow,
+} from "components.slint";
 
 export struct HalfPunctItem {
     bit: int,
@@ -7,6 +19,8 @@ export struct HalfPunctItem {
 }
 
 export component GeneralPage inherits ScrollView {
+    horizontal-scrollbar-policy: always-off;
+
     in-out property <int> layout-idx: 0;
     in-out property <int> shuangpin-scheme-idx: 0;
     in-out property <int> key-scheme-idx: 1;
@@ -37,224 +51,354 @@ export component GeneralPage inherits ScrollView {
     callback import-shuangpin();
     callback reset-shuangpin();
 
-    VerticalBox {
-        spacing: 12px;
-        padding: 16px;
+    VerticalLayout {
+        width: root.visible-width;
+        padding-left: Theme.page-padding-x;
+        padding-right: Theme.page-padding-x;
+        padding-top: Theme.page-padding-y;
+        padding-bottom: 56px;
+        spacing: Theme.card-spacing;
         alignment: start;
 
-        Text { text: "一般設定"; font-size: 18px; font-weight: 600; }
-
-        HorizontalBox {
-            spacing: 12px;
-            Text { text: "鍵盤排列"; width: 140px; vertical-alignment: center; }
-            ComboBox {
-                model: ["標準注音", "倚天注音", "雙拼", "漢語拼音"];
-                current-index <=> root.layout-idx;
-                selected(_) => { root.set-int("layout", root.layout-idx); }
-            }
+        PageHeader {
+            title: "一般設定";
         }
 
-        if root.layout-idx == 2: VerticalBox {
-            spacing: 8px;
-            padding: 0px;
+        SectionCard {
+            title: "輸入方案";
 
-            HorizontalBox {
-                spacing: 12px;
-                padding: 0px;
-                Text { text: "雙拼方案"; width: 140px; vertical-alignment: center; }
+            SettingRow {
+                title: "鍵盤排列";
+
                 ComboBox {
-                    model: ["微軟雙拼", "國家標準 GB/T 34947-2017", "自訂方案"];
-                    current-index <=> root.shuangpin-scheme-idx;
-                    selected(_) => { root.set-int("shuangpin_scheme", root.shuangpin-scheme-idx); }
+                    width: Theme.combo-width;
+                    model: ["標準注音", "倚天注音", "雙拼", "漢語拼音"];
+                    current-index <=> root.layout-idx;
+                    selected(_) => { root.set-int("layout", root.layout-idx); }
                 }
             }
 
-            Text { text: root.shuangpin-status; font-size: 12px; }
-            HorizontalBox {
-                spacing: 8px;
-                padding: 0px;
-                alignment: start;
-                Button {
-                    text: "匯入自訂雙拼方案…";
-                    clicked => { root.import-shuangpin(); }
-                }
-                Button {
-                    text: "還原微軟雙拼";
-                    clicked => { root.reset-shuangpin(); }
-                }
-            }
-        }
-
-        HorizontalBox {
-            spacing: 12px;
-            Text { text: "按鍵習慣"; width: 140px; vertical-alignment: center; }
-            ComboBox {
-                model: ["macOS", "微軟新注音"];
-                current-index <=> root.key-scheme-idx;
-                selected(_) => { root.set-int("key_scheme", root.key-scheme-idx); }
-            }
-        }
-
-        HorizontalBox {
-            spacing: 12px;
-            Text { text: "標點表"; width: 140px; vertical-alignment: center; }
-            ComboBox {
-                model: ["Apple", "小麥注音", "拼音／雙拼"];
-                current-index <=> root.punct-layout-idx;
-                selected(_) => { root.set-int("punct_layout", root.punct-layout-idx); }
-            }
-        }
-
-        HorizontalBox {
-            spacing: 12px;
-            Text { text: "空白鍵行為"; width: 140px; vertical-alignment: center; }
-            ComboBox {
-                model: ["開啟候選窗", "句末送出並加空白", "插入空白字元"];
-                current-index <=> root.space-behavior-idx;
-                selected(_) => { root.set-int("space_behavior", root.space-behavior-idx); }
-            }
-        }
-
-        CheckBox {
-            text: "Shift+Enter 僅送出不換行";
-            checked <=> root.shift-enter-commit-only;
-            toggled => { root.set-bool("shift_enter_commit_only", root.shift-enter-commit-only); }
-        }
-
-        Switch {
-            text: "啟用 Ctrl 全形標點快捷鍵（macOS 按鍵習慣）";
-            enabled: root.key-scheme-idx == 0;
-            checked <=> root.ctrl-punct;
-            toggled => { root.set-bool("ctrl_punct", root.ctrl-punct); }
-        }
-
-        Switch {
-            text: "全形標點改半形";
-            checked <=> root.half-punct;
-            toggled => { root.set-bool("half_punct", root.half-punct); }
-        }
-
-        if root.half-punct: VerticalBox {
-            spacing: 6px;
-            padding-left: 16px;
-            padding-top: 0px;
-            padding-bottom: 0px;
-            padding-right: 0px;
-
-            HorizontalBox {
-                padding: 0px;
-                alignment: start;
-                Button {
-                    text: root.half-punct-expanded ? "收合各標點設定（27 項）▾" : "展開各標點設定（27 項）▸";
-                    clicked => { root.half-punct-expanded = !root.half-punct-expanded; }
-                }
-            }
-
-            if root.half-punct-expanded: VerticalBox {
-                spacing: 4px;
+            if root.layout-idx == 2: VerticalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
                 padding-top: 4px;
-                padding-bottom: 4px;
-                padding-left: 4px;
-                padding-right: 0px;
+                padding-bottom: 10px;
 
-                for item in root.half-punct-items: CheckBox {
-                    text: item.label;
-                    checked: item.checked;
-                    toggled => { root.toggle-half-punct-bit(item.bit, self.checked); }
+                Rectangle {
+                    border-radius: Theme.radius-control;
+                    background: Theme.surface-nested;
+
+                    VerticalLayout {
+                        padding-top: 4px;
+                        padding-bottom: 12px;
+                        spacing: 8px;
+
+                        SettingRow {
+                            title: "雙拼方案";
+
+                            ComboBox {
+                                width: Theme.combo-width;
+                                model: ["微軟雙拼", "國家標準 GB/T 34947-2017", "自訂方案"];
+                                current-index <=> root.shuangpin-scheme-idx;
+                                selected(_) => { root.set-int("shuangpin_scheme", root.shuangpin-scheme-idx); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+
+                            Text {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                text: root.shuangpin-status;
+                                color: Theme.on-surface-variant;
+                                font-size: 12px;
+                                overflow: elide;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            spacing: 8px;
+                            alignment: start;
+
+                            ActionButton {
+                                text: "匯入自訂雙拼方案…";
+                                kind: ButtonKind.tonal;
+                                clicked => { root.import-shuangpin(); }
+                            }
+
+                            ActionButton {
+                                text: "還原微軟雙拼";
+                                kind: ButtonKind.outlined;
+                                clicked => { root.reset-shuangpin(); }
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        Switch {
-            text: "中英混打";
-            enabled: root.layout-idx == 0 || root.layout-idx == 2;
-            checked <=> root.english;
-            toggled => { root.set-bool("english", root.english); }
+        SectionCard {
+            title: "按鍵與標點";
+
+            SettingRow {
+                title: "按鍵習慣";
+
+                ComboBox {
+                    width: Theme.combo-width;
+                    model: ["macOS", "微軟新注音"];
+                    current-index <=> root.key-scheme-idx;
+                    selected(_) => { root.set-int("key_scheme", root.key-scheme-idx); }
+                }
+            }
+
+            RowDivider {}
+
+            SettingRow {
+                title: "標點表";
+
+                ComboBox {
+                    width: Theme.combo-width;
+                    model: ["Apple", "小麥注音", "拼音／雙拼"];
+                    current-index <=> root.punct-layout-idx;
+                    selected(_) => { root.set-int("punct_layout", root.punct-layout-idx); }
+                }
+            }
+
+            RowDivider {}
+
+            SettingRow {
+                title: "空白鍵行為";
+
+                ComboBox {
+                    width: Theme.combo-width;
+                    model: ["開啟候選窗", "句末送出並加空白", "插入空白字元"];
+                    current-index <=> root.space-behavior-idx;
+                    selected(_) => { root.set-int("space_behavior", root.space-behavior-idx); }
+                }
+            }
+
+            RowDivider {}
+
+            SettingRow {
+                title: "Shift+Enter 僅送出不換行";
+
+                M3Switch {
+                    checked <=> root.shift-enter-commit-only;
+                    toggled => { root.set-bool("shift_enter_commit_only", root.shift-enter-commit-only); }
+                }
+            }
+
+            RowDivider {}
+
+            SettingRow {
+                title: "啟用 Ctrl 全形標點快捷鍵";
+                subtitle: "僅適用於 macOS 按鍵習慣";
+                enabled: root.key-scheme-idx == 0;
+
+                M3Switch {
+                    enabled: root.key-scheme-idx == 0;
+                    checked <=> root.ctrl-punct;
+                    toggled => { root.set-bool("ctrl_punct", root.ctrl-punct); }
+                }
+            }
+
+            RowDivider {}
+
+            SettingRow {
+                title: "全形標點改半形";
+
+                M3Switch {
+                    checked <=> root.half-punct;
+                    toggled => { root.set-bool("half_punct", root.half-punct); }
+                }
+            }
+
+            if root.half-punct: VerticalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-bottom: 8px;
+                spacing: 6px;
+
+                ExpansionRow {
+                    title: root.half-punct-expanded ? "收合各標點設定（27 項）" : "展開各標點設定（27 項）";
+                    expanded <=> root.half-punct-expanded;
+                }
+
+                if root.half-punct-expanded: Rectangle {
+                    border-radius: Theme.radius-control;
+                    background: Theme.surface-nested;
+
+                    FlexboxLayout {
+                        padding: 12px;
+                        spacing: 8px;
+                        alignment: start;
+
+                        for item in root.half-punct-items: FilterChip {
+                            text: item.label;
+                            selected: item.checked;
+                            auto-toggle: false;
+                            toggled(c) => { root.toggle-half-punct-bit(item.bit, c); }
+                        }
+                    }
+                }
+            }
         }
 
-        Switch {
-            text: "未完成音節顯示原始按鍵";
-            enabled: root.layout-idx == 0 && root.english && !root.abbreviation;
-            checked <=> root.english-raw-preedit;
-            toggled => { root.set-bool("english_raw_preedit", root.english-raw-preedit); }
+        SectionCard {
+            title: "中英混打";
+
+            SettingRow {
+                title: "中英混打";
+                subtitle: "僅支援標準注音與雙拼排列";
+                enabled: root.layout-idx == 0 || root.layout-idx == 2;
+
+                M3Switch {
+                    enabled: root.layout-idx == 0 || root.layout-idx == 2;
+                    checked <=> root.english;
+                    toggled => { root.set-bool("english", root.english); }
+                }
+            }
+
+            RowDivider { indented: true; }
+
+            SettingRow {
+                title: "未完成音節顯示原始按鍵";
+                subtitle: "標準注音且未啟用簡碼輸入時可用";
+                indented: true;
+                enabled: root.layout-idx == 0 && root.english && !root.abbreviation;
+
+                M3Switch {
+                    enabled: root.layout-idx == 0 && root.english && !root.abbreviation;
+                    checked <=> root.english-raw-preedit;
+                    toggled => { root.set-bool("english_raw_preedit", root.english-raw-preedit); }
+                }
+            }
+
+            RowDivider { indented: true; }
+
+            SettingRow {
+                title: "依按鍵順序判斷英文";
+                indented: true;
+                enabled: root.layout-idx == 0 && root.english;
+
+                M3Switch {
+                    enabled: root.layout-idx == 0 && root.english;
+                    checked <=> root.english-key-order;
+                    toggled => { root.set-bool("english_key_order", root.english-key-order); }
+                }
+            }
+
+            RowDivider { indented: true; }
+
+            SettingRow {
+                title: "快打時鍵序顛倒不當英文";
+                indented: true;
+                enabled: root.layout-idx == 0 && root.english && root.english-key-order;
+
+                M3Switch {
+                    enabled: root.layout-idx == 0 && root.english && root.english-key-order;
+                    checked <=> root.english-reversal-guard;
+                    toggled => { root.set-bool("english_reversal_guard", root.english-reversal-guard); }
+                }
+            }
+
+            RowDivider { indented: true; }
+
+            SettingRow {
+                title: "重複打同一個位置算英文";
+                indented: true;
+                enabled: root.layout-idx == 0 && root.english;
+
+                M3Switch {
+                    enabled: root.layout-idx == 0 && root.english;
+                    checked <=> root.english-overwrite;
+                    toggled => { root.set-bool("english_overwrite", root.english-overwrite); }
+                }
+            }
         }
 
-        Switch {
-            text: "快打時鍵序顛倒不當英文";
-            enabled: root.layout-idx == 0 && root.english && root.english-key-order;
-            checked <=> root.english-reversal-guard;
-            toggled => { root.set-bool("english_reversal_guard", root.english-reversal-guard); }
-        }
+        SectionCard {
+            title: "切換與輸出格式";
 
-        Switch {
-            text: "依按鍵順序判斷英文";
-            enabled: root.layout-idx == 0 && root.english;
-            checked <=> root.english-key-order;
-            toggled => { root.set-bool("english_key_order", root.english-key-order); }
-        }
+            SettingRow {
+                title: "單按 Shift 切換中英";
 
-        Switch {
-            text: "重複打同一個位置算英文";
-            enabled: root.layout-idx == 0 && root.english;
-            checked <=> root.english-overwrite;
-            toggled => { root.set-bool("english_overwrite", root.english-overwrite); }
-        }
+                M3Switch {
+                    checked <=> root.shift-toggle;
+                    toggled => { root.set-bool("shift_toggle", root.shift-toggle); }
+                }
+            }
 
-        Switch {
-            text: "單按 Shift 切換中英";
-            checked <=> root.shift-toggle;
-            toggled => { root.set-bool("shift_toggle", root.shift-toggle); }
-        }
+            RowDivider { indented: true; }
 
-        HorizontalBox {
-            spacing: 12px;
-            Text { text: "切換用 Shift 鍵"; width: 140px; vertical-alignment: center; }
-            ComboBox {
+            SettingRow {
+                title: "切換用 Shift 鍵";
+                indented: true;
                 enabled: root.shift-toggle;
-                model: ["左右皆可", "僅右 Shift", "僅左 Shift"];
-                current-index <=> root.shift-side-idx;
-                selected(_) => { root.set-int("shift_side", root.shift-side-idx); }
+
+                ComboBox {
+                    width: Theme.combo-width;
+                    enabled: root.shift-toggle;
+                    model: ["左右皆可", "僅右 Shift", "僅左 Shift"];
+                    current-index <=> root.shift-side-idx;
+                    selected(_) => { root.set-int("shift_side", root.shift-side-idx); }
+                }
+            }
+
+            RowDivider {}
+
+            SettingRow {
+                title: "中英之間自動補空白";
+
+                M3Switch {
+                    checked <=> root.cjk-spacing;
+                    toggled => { root.set-bool("cjk_spacing", root.cjk-spacing); }
+                }
+            }
+
+            RowDivider {}
+
+            SettingRow {
+                title: "輸出簡體中文";
+                subtitle: "快捷鍵 Ctrl+Alt+G";
+
+                M3Switch {
+                    checked <=> root.simplified-output;
+                    toggled => { root.set-bool("simplified_output", root.simplified-output); }
+                }
             }
         }
 
-        Switch {
-            text: "中英之間自動補空白";
-            checked <=> root.cjk-spacing;
-            toggled => { root.set-bool("cjk_spacing", root.cjk-spacing); }
-        }
+        SectionCard {
+            title: "效能與除錯";
 
-        Switch {
-            text: "輸出簡體中文（Ctrl+Alt+G）";
-            checked <=> root.simplified-output;
-            toggled => { root.set-bool("simplified_output", root.simplified-output); }
-        }
+            SettingRow {
+                title: "資料載入模式";
+                subtitle: "重啟輸入法常駐服務後生效";
 
-        Rectangle { height: 1px; background: #d0d0d0; }
-
-        Text { text: "效能與資源"; font-size: 14px; font-weight: 600; }
-        HorizontalBox {
-            spacing: 12px;
-            Text { text: "資料載入模式"; width: 140px; vertical-alignment: center; }
-            ComboBox {
-                model: ["記憶體優先", "速度優先"];
-                current-index <=> root.asset-mode-idx;
-                selected(_) => { root.set-int("asset_mode", root.asset-mode-idx); }
+                ComboBox {
+                    width: Theme.combo-width;
+                    model: ["記憶體優先", "速度優先"];
+                    current-index <=> root.asset-mode-idx;
+                    selected(_) => { root.set-int("asset_mode", root.asset-mode-idx); }
+                }
             }
-        }
-        Text {
-            text: "（重啟輸入法常駐服務後生效）";
-            font-size: 12px;
-        }
 
-        Switch {
-            text: "啟用除錯追蹤模式（即時生效）";
-            checked <=> root.debug-trace;
-            toggled => { root.set-bool("debug_trace", root.debug-trace); }
-        }
-        Text {
-            text: "記錄打字事件、推論階段時間軸與記憶體／CPU／I/O 消耗至 %LOCALAPPDATA%\\BopoMolaMini\\debug\\（含明文，密碼欄自動遮蔽）。";
-            font-size: 12px;
-            wrap: word-wrap;
+            RowDivider {}
+
+            SettingRow {
+                title: "啟用除錯追蹤模式";
+                subtitle: "即時生效；記錄打字事件、推論階段時間軸與記憶體／CPU／I/O 消耗至 %LOCALAPPDATA%\\BopoMolaMini\\debug\\（含明文，密碼欄自動遮蔽）。";
+
+                M3Switch {
+                    checked <=> root.debug-trace;
+                    toggled => { root.set-bool("debug_trace", root.debug-trace); }
+                }
+            }
         }
     }
 }

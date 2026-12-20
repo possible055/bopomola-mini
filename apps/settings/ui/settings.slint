@@ -1,4 +1,5 @@
-import { Button, VerticalBox, HorizontalBox } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { BrandBadge, NavItem, IconButton } from "components.slint";
 import { GeneralPage, HalfPunctItem } from "general.slint";
 import { CandidatesPage, AppProfileEntry } from "candidates.slint";
 import { AppearancePage } from "appearance.slint";
@@ -8,18 +9,22 @@ import { AboutPage } from "about.slint";
 export { AppProfileEntry, HalfPunctItem }
 
 export component SettingsWindow inherits Window {
-    title: "善解 Mini設定";
+    in property <string> window-title: "善解 Mini 設定";
+    in property <string> app-version: "";
+
+    title: root.window-title;
+    background: Theme.canvas;
     default-font-family: "Microsoft JhengHei UI";
-    default-font-size: 13px;
-    preferred-width: 720px;
-    preferred-height: 540px;
-    min-width: 560px;
-    min-height: 400px;
+    default-font-size: 13.5px;
+    preferred-width: 780px;
+    preferred-height: 560px;
+    min-width: 620px;
+    min-height: 440px;
 
     in-out property <int> active-page: 0;
-    in property <string> status-bar: "";
+    in-out property <string> status-bar: "";
+    in-out property <bool> status-error: false;
 
-    // General (defaults match bopomola_mini_config::Settings::default())
     in-out property <int> layout-idx: 0;
     in-out property <int> shuangpin-scheme-idx: 0;
     in-out property <int> key-scheme-idx: 1;
@@ -43,7 +48,6 @@ export component SettingsWindow inherits Window {
     in property <string> shuangpin-status: "目前未匯入自訂方案";
     in-out property <bool> shuangpin-custom-installed: false;
 
-    // Candidates (defaults match bopomola_config::Settings::default())
     in-out property <bool> prediction: true;
     in-out property <bool> browser-first-syllable: false;
     in-out property <bool> abbreviation: false;
@@ -69,13 +73,11 @@ export component SettingsWindow inherits Window {
     in-out property <bool> pack-acgmeme: false;
     in property <[AppProfileEntry]> app-profiles: [];
 
-    // Appearance (defaults match bopomola_mini_config::Settings::default())
     in-out property <bool> candidate-vertical: true;
     in-out property <bool> candidate-forward: false;
     in-out property <int> candidate-size-idx: 0;
     in-out property <bool> mode-hint: true;
 
-    // Learning
     in property <string> memory-status: "選字記憶狀態：檢查中…";
     in property <string> action-feedback: "";
     in property <bool> learning-busy: false;
@@ -91,121 +93,215 @@ export component SettingsWindow inherits Window {
     callback refresh-memory-status();
     callback clear-learning();
 
-    VerticalBox {
+    HorizontalLayout {
         padding: 0px;
         spacing: 0px;
 
-        HorizontalBox {
-            vertical-stretch: 1;
-            padding: 8px;
-            spacing: 8px;
-
-            VerticalBox {
-                width: 140px;
-                spacing: 6px;
-                alignment: start;
-
-                Button { text: "一般"; primary: root.active-page == 0; clicked => { root.active-page = 0; } }
-                Button { text: "選字"; primary: root.active-page == 1; clicked => { root.active-page = 1; } }
-                Button { text: "外觀"; primary: root.active-page == 2; clicked => { root.active-page = 2; } }
-                Button { text: "選字記憶"; primary: root.active-page == 3; clicked => { root.active-page = 3; root.refresh-memory-status(); } }
-                Button { text: "關於"; primary: root.active-page == 4; clicked => { root.active-page = 4; } }
-            }
-
-            Rectangle { width: 1px; background: #d0d0d0; }
+        VerticalLayout {
+            width: 196px;
+            padding-left: 12px;
+            padding-right: 8px;
+            padding-top: 16px;
+            padding-bottom: 16px;
+            spacing: 4px;
+            alignment: start;
 
             Rectangle {
-                horizontal-stretch: 1;
+                height: 40px;
 
-                if root.active-page == 0: GeneralPage {
-                    layout-idx <=> root.layout-idx;
-                    shuangpin-scheme-idx <=> root.shuangpin-scheme-idx;
-                    key-scheme-idx <=> root.key-scheme-idx;
-                    punct-layout-idx <=> root.punct-layout-idx;
-                    space-behavior-idx <=> root.space-behavior-idx;
-                    shift-enter-commit-only <=> root.shift-enter-commit-only;
-                    ctrl-punct <=> root.ctrl-punct;
-                    half-punct <=> root.half-punct;
-                    half-punct-items: root.half-punct-items;
-                    english <=> root.english;
-                    english-raw-preedit <=> root.english-raw-preedit;
-                    english-reversal-guard <=> root.english-reversal-guard;
-                    english-key-order <=> root.english-key-order;
-                    english-overwrite <=> root.english-overwrite;
-                    abbreviation: root.abbreviation;
-                    shift-toggle <=> root.shift-toggle;
-                    shift-side-idx <=> root.shift-side-idx;
-                    cjk-spacing <=> root.cjk-spacing;
-                    simplified-output <=> root.simplified-output;
-                    asset-mode-idx <=> root.asset-mode-idx;
-                    debug-trace <=> root.debug-trace;
-                    shuangpin-status: root.shuangpin-status;
-                    set-int(k, v) => { root.set-int(k, v); }
-                    set-bool(k, v) => { root.set-bool(k, v); }
-                    toggle-half-punct-bit(b, c) => { root.toggle-half-punct-bit(b, c); }
-                    import-shuangpin => { root.import-shuangpin(); }
-                    reset-shuangpin => { root.reset-shuangpin(); }
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 10px;
+                    alignment: start;
+
+                    BrandBadge {
+                        badge-size: 26px;
+                        y: (parent.height - self.height) / 2;
+                    }
+
+                    Text {
+                        text: "善解 Mini";
+                        color: Theme.on-surface;
+                        font-size: 15px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
                 }
+            }
 
-                if root.active-page == 1: CandidatesPage {
-                    prediction <=> root.prediction;
-                    browser-first-syllable <=> root.browser-first-syllable;
-                    abbreviation <=> root.abbreviation;
-                    demote-sensitive <=> root.demote-sensitive;
-                    rerank <=> root.rerank;
-                    rerank-level-idx <=> root.rerank-level-idx;
-                    tone3-sandhi <=> root.tone3-sandhi;
-                    fuzzy-en-eng <=> root.fuzzy-en-eng;
-                    fuzzy-zh-z <=> root.fuzzy-zh-z;
-                    fuzzy-ch-c <=> root.fuzzy-ch-c;
-                    fuzzy-sh-s <=> root.fuzzy-sh-s;
-                    fuzzy-adjacent <=> root.fuzzy-adjacent;
-                    fuzzy-one-sym <=> root.fuzzy-one-sym;
-                    profile-mode-idx <=> root.profile-mode-idx;
-                    pack-acg <=> root.pack-acg;
-                    pack-quotes <=> root.pack-quotes;
-                    pack-it <=> root.pack-it;
-                    pack-meme <=> root.pack-meme;
-                    pack-beauty <=> root.pack-beauty;
-                    pack-medical <=> root.pack-medical;
-                    pack-legal <=> root.pack-legal;
-                    pack-astro <=> root.pack-astro;
-                    pack-acgmeme <=> root.pack-acgmeme;
-                    app-profiles: root.app-profiles;
-                    set-int(k, v) => { root.set-int(k, v); }
-                    set-bool(k, v) => { root.set-bool(k, v); }
-                    toggle-fuzzy-bit(b, c) => { root.toggle-fuzzy-bit(b, c); }
-                    set-app-profile(e, m) => { root.set-app-profile(e, m) }
-                    remove-app-profile(e) => { root.remove-app-profile(e); }
+            Rectangle { height: 8px; }
+
+            NavItem {
+                label: "一般";
+                icon: "M 4 7 L 10 7 M 14 7 L 20 7 M 12 7 m -2 0 a 2 2 0 1 0 4 0 a 2 2 0 1 0 -4 0 M 4 17 L 14 17 M 18 17 L 20 17 M 16 17 m -2 0 a 2 2 0 1 0 4 0 a 2 2 0 1 0 -4 0";
+                active: root.active-page == 0;
+                clicked => { root.active-page = 0; }
+            }
+
+            NavItem {
+                label: "選字";
+                icon: "M 4 6 L 13 6 M 4 12 L 13 12 M 4 18 L 11 18 M 18 7 L 18.9 9.6 L 21.5 10.5 L 18.9 11.4 L 18 14 L 17.1 11.4 L 14.5 10.5 L 17.1 9.6 Z";
+                active: root.active-page == 1;
+                clicked => { root.active-page = 1; }
+            }
+
+            NavItem {
+                label: "外觀";
+                icon: "M 4 5 A 2 2 0 0 1 6 3 L 18 3 A 2 2 0 0 1 20 5 L 20 19 A 2 2 0 0 1 18 21 L 6 21 A 2 2 0 0 1 4 19 Z M 4 9 L 20 9 M 9 9 L 9 21";
+                active: root.active-page == 2;
+                clicked => { root.active-page = 2; }
+            }
+
+            NavItem {
+                label: "選字記憶";
+                icon: "M 5 7 A 7 3 0 1 0 19 7 A 7 3 0 1 0 5 7 M 5 7 L 5 17 A 7 3 0 0 0 19 17 L 19 7 M 5 12 A 7 3 0 0 0 19 12";
+                active: root.active-page == 3;
+                clicked => {
+                    root.active-page = 3;
+                    root.refresh-memory-status();
                 }
+            }
 
-                if root.active-page == 2: AppearancePage {
-                    candidate-vertical <=> root.candidate-vertical;
-                    candidate-forward <=> root.candidate-forward;
-                    candidate-size-idx <=> root.candidate-size-idx;
-                    mode-hint <=> root.mode-hint;
-                    set-int(k, v) => { root.set-int(k, v); }
-                    set-bool(k, v) => { root.set-bool(k, v); }
-                }
-
-                if root.active-page == 3: LearningPage {
-                    memory-status: root.memory-status;
-                    action-feedback: root.action-feedback;
-                    busy: root.learning-busy;
-                    refresh-status => { root.refresh-memory-status(); }
-                    clear-learning => { root.clear-learning(); }
-                }
-
-                if root.active-page == 4: AboutPage { }
+            NavItem {
+                label: "關於";
+                icon: "M 12 3 A 9 9 0 1 0 12 21 A 9 9 0 1 0 12 3 M 12 11 L 12 16 M 12 7.8 L 12.01 7.8";
+                active: root.active-page == 4;
+                clicked => { root.active-page = 4; }
             }
         }
 
-        if root.status-bar != "": HorizontalBox {
-            padding-left: 12px;
-            padding-right: 12px;
-            padding-top: 6px;
-            padding-bottom: 6px;
-            Text { text: root.status-bar; font-size: 12px; }
+        Rectangle {
+            horizontal-stretch: 1;
+
+            if root.active-page == 0: GeneralPage {
+                width: 100%;
+                height: 100%;
+                layout-idx <=> root.layout-idx;
+                shuangpin-scheme-idx <=> root.shuangpin-scheme-idx;
+                key-scheme-idx <=> root.key-scheme-idx;
+                punct-layout-idx <=> root.punct-layout-idx;
+                space-behavior-idx <=> root.space-behavior-idx;
+                shift-enter-commit-only <=> root.shift-enter-commit-only;
+                ctrl-punct <=> root.ctrl-punct;
+                half-punct <=> root.half-punct;
+                half-punct-items: root.half-punct-items;
+                english <=> root.english;
+                english-raw-preedit <=> root.english-raw-preedit;
+                english-reversal-guard <=> root.english-reversal-guard;
+                english-key-order <=> root.english-key-order;
+                english-overwrite <=> root.english-overwrite;
+                abbreviation: root.abbreviation;
+                shift-toggle <=> root.shift-toggle;
+                shift-side-idx <=> root.shift-side-idx;
+                cjk-spacing <=> root.cjk-spacing;
+                simplified-output <=> root.simplified-output;
+                asset-mode-idx <=> root.asset-mode-idx;
+                debug-trace <=> root.debug-trace;
+                shuangpin-status: root.shuangpin-status;
+                set-int(k, v) => { root.set-int(k, v); }
+                set-bool(k, v) => { root.set-bool(k, v); }
+                toggle-half-punct-bit(b, c) => { root.toggle-half-punct-bit(b, c); }
+                import-shuangpin => { root.import-shuangpin(); }
+                reset-shuangpin => { root.reset-shuangpin(); }
+            }
+
+            if root.active-page == 1: CandidatesPage {
+                width: 100%;
+                height: 100%;
+                prediction <=> root.prediction;
+                browser-first-syllable <=> root.browser-first-syllable;
+                abbreviation <=> root.abbreviation;
+                demote-sensitive <=> root.demote-sensitive;
+                rerank <=> root.rerank;
+                rerank-level-idx <=> root.rerank-level-idx;
+                tone3-sandhi <=> root.tone3-sandhi;
+                fuzzy-en-eng <=> root.fuzzy-en-eng;
+                fuzzy-zh-z <=> root.fuzzy-zh-z;
+                fuzzy-ch-c <=> root.fuzzy-ch-c;
+                fuzzy-sh-s <=> root.fuzzy-sh-s;
+                fuzzy-adjacent <=> root.fuzzy-adjacent;
+                fuzzy-one-sym <=> root.fuzzy-one-sym;
+                profile-mode-idx <=> root.profile-mode-idx;
+                pack-acg <=> root.pack-acg;
+                pack-quotes <=> root.pack-quotes;
+                pack-it <=> root.pack-it;
+                pack-meme <=> root.pack-meme;
+                pack-beauty <=> root.pack-beauty;
+                pack-medical <=> root.pack-medical;
+                pack-legal <=> root.pack-legal;
+                pack-astro <=> root.pack-astro;
+                pack-acgmeme <=> root.pack-acgmeme;
+                app-profiles: root.app-profiles;
+                set-int(k, v) => { root.set-int(k, v); }
+                set-bool(k, v) => { root.set-bool(k, v); }
+                toggle-fuzzy-bit(b, c) => { root.toggle-fuzzy-bit(b, c); }
+                set-app-profile(e, m) => { root.set-app-profile(e, m) }
+                remove-app-profile(e) => { root.remove-app-profile(e); }
+            }
+
+            if root.active-page == 2: AppearancePage {
+                width: 100%;
+                height: 100%;
+                candidate-vertical <=> root.candidate-vertical;
+                candidate-forward <=> root.candidate-forward;
+                candidate-size-idx <=> root.candidate-size-idx;
+                mode-hint <=> root.mode-hint;
+                set-int(k, v) => { root.set-int(k, v); }
+                set-bool(k, v) => { root.set-bool(k, v); }
+            }
+
+            if root.active-page == 3: LearningPage {
+                width: 100%;
+                height: 100%;
+                memory-status: root.memory-status;
+                action-feedback: root.action-feedback;
+                busy: root.learning-busy;
+                refresh-status => { root.refresh-memory-status(); }
+                clear-learning => { root.clear-learning(); }
+            }
+
+            if root.active-page == 4: AboutPage {
+                width: 100%;
+                height: 100%;
+                app-version: root.app-version;
+            }
+
+            if root.status-bar != "": Rectangle {
+                x: parent.width - self.width - 24px;
+                y: parent.height - self.height - 18px;
+                width: min(snack-layout.preferred-width, parent.width - 48px);
+                height: max(38px, snack-layout.preferred-height);
+                border-radius: Theme.radius-pill;
+                background: root.status-error ? Theme.error-container : Theme.snackbar-bg;
+                drop-shadow-blur: 10px;
+                drop-shadow-offset-y: 3px;
+                drop-shadow-color: #00000038;
+
+                snack-layout := HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 6px;
+                    padding-top: 4px;
+                    padding-bottom: 4px;
+                    spacing: 8px;
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.status-bar;
+                        color: root.status-error ? Theme.on-error-container : Theme.snackbar-fg;
+                        font-size: 12.5px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+
+                    IconButton {
+                        y: (parent.height - self.height) / 2;
+                        icon-color: root.status-error ? Theme.on-error-container : Theme.snackbar-fg;
+                        clicked => { root.status-bar = ""; }
+                    }
+                }
+            }
         }
     }
 }

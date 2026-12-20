@@ -157,7 +157,7 @@ impl InputService {
 
 pub(super) fn is_password_manager_auth(auth: &ConnAuth) -> bool {
     auth.debug_app.as_deref() == Some("<password_manager>")
-        || auth.exe_basename.as_deref().is_some_and(crate::startup::is_app_chat_blocked)
+        || auth.exe_basename.as_deref().is_some_and(crate::startup::is_password_manager_exe)
 }
 
 fn key_kind_name(k: KeyKind) -> &'static str {

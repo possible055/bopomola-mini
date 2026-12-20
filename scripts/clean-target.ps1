@@ -10,15 +10,16 @@
     The script runs the standard builds below with --message-format=json. Cargo reports every unit of the build graph,
     fresh or rebuilt, so the reported files are exactly what those builds need. It then deletes, in each profile
     directory:
-      - deps\   files whose unit hash (the 16 hex digits in the name) no build reported;
-      - build\  build-script directories no build reported;
-      - incremental\  per crate, every directory beyond the number of units the builds have for that crate, oldest first.
+      - build\PACKAGE\HASH\  compiled units and build-script outputs no build reported;
+      - incremental\  per crate, every directory beyond the number of units the builds have for that crate, oldest first;
+      - deps\ files and build\PACKAGE-HASH\ directories left by Cargo before 1.100, which no longer uses either.
     The builds run first and are matched together, because one build can write into another's directory: the i686 TIP
     build puts its build scripts and proc macros in release\. Only files it can positively identify are deleted;
     anything else (examples\, .fingerprint\, the copied binaries in the profile directory itself, profile directories
-    with no build below) is left alone.
+    with no build below) is left alone. It needs the directory layout of Cargo 1.100 or later: a reported file that belongs
+    to no build\PACKAGE\HASH\ directory stops the script before anything is deleted.
 
-    A build that fails reports only part of the graph. If the failure is a compile error, every file of the crates that
+    A build that fails reports only part of the graph. If the failure is a compile error, every unit of the packages that
     failed is kept (and all of incremental\ if a library failed), and the rest is cleaned. Any other failure (a build
     script, the network, Cargo.lock) deletes nothing at all. Deleted units are rebuilt by Cargo on next use. The builds
     themselves rebuild whatever changed since the last build, so a run can take a few minutes.
@@ -89,8 +90,7 @@ $builds = [ordered]@{
     )
 }
 
-# Unit file names: name, "-", 16-hex metadata hash, extensions. A lib's files are libNAME-HASH.rlib and NAME-HASH.d, so
-# units are matched by hash alone.
+# Names with a 16-hex metadata hash: unit files (extensions after the hash) and the build directories of older Cargo.
 $unitPattern = '^(?<name>.+?)-(?<hash>[0-9a-f]{16})(?:\..+)?$'
 $logFile = Join-Path $TargetDir 'clean-target.log'
 $sep = [IO.Path]::DirectorySeparatorChar
@@ -114,18 +114,18 @@ if (-not (Test-Path -LiteralPath $TargetDir)) {
 }
 
 # Profile directories that exist, longest path first so a file is matched to the most specific one.
-$profiles = @($builds.Keys | Where-Object { Test-Path -LiteralPath (Join-Path $TargetDir "$_\deps") } |
+$profiles = @($builds.Keys | Where-Object { Test-Path -LiteralPath (Join-Path $TargetDir "$_\build") } |
         ForEach-Object { [pscustomobject]@{ Name = $_; Dir = Join-Path $TargetDir $_ } } |
         Sort-Object { $_.Dir.Length } -Descending)
 $used = @{}
 foreach ($p in $profiles) {
     $used[$p.Name] = @{
-        Hashes     = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-        Build      = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        Units      = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)   # PACKAGE\HASH
         CrateUnits = @{}   # workspace crate name -> set of unit ids
     }
 }
-$failed = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)   # crates with compile errors
+$failed = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)           # crates with compile errors
+$failedPackages = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 $libFailed = $false
 
 function Find-Profile([string]$path) {
@@ -135,33 +135,32 @@ function Find-Profile([string]$path) {
     return $null
 }
 
-# Records one reported file. Returns $true if it identified the unit.
-function Add-UsedFile([string]$path, $msg) {
+# Package ids end in "#NAME@VERSION", or in "/NAME#VERSION" when the directory has the package's name.
+function Get-PackageName([string]$id) {
+    $source, $spec = $id -split '#', 2
+    if ($spec.Contains('@')) { return ($spec -split '@')[0] }
+    return ($source -split '[/\\?]' | Where-Object { $_ })[-1]
+}
+
+# Records the unit of one reported file.
+function Add-UsedFile([string]$path) {
     $p = Find-Profile $path
-    if (-not $p) { return $false }
-    $u = $used[$p.Name]
+    if (-not $p) { return }
+    $units = $used[$p.Name].Units
     $rel = [IO.Path]::GetRelativePath($p.Dir, $path) -split '[\\/]'
-    if ($rel.Count -eq 2 -and $rel[0] -eq 'deps' -and $rel[1] -match $unitPattern) {
-        [void]$u.Hashes.Add($Matches.hash); return $true
+    if ($rel.Count -ge 4 -and $rel[0] -eq 'build' -and $rel[2] -match '^[0-9a-f]{16}$') {
+        [void]$units.Add("$($rel[1])\$($rel[2])")
+        return
     }
-    if ($rel.Count -ge 2 -and $rel[0] -eq 'build') {
-        [void]$u.Build.Add($rel[1]); return $true
-    }
-    if ($rel.Count -eq 1 -and $msg -and $msg.target.kind -contains 'bin' -and $path -like '*.exe') {
-        # A binary is reported by its copy in the profile directory; its deps\ original is the hard link with the same
-        # size and write time (or, failing that, the newest candidate).
-        if (Test-Path -LiteralPath $path) {
-            $copy = Get-Item -LiteralPath $path
-            $crate = $msg.target.name.Replace('-', '_')
-            $candidates = @(Get-ChildItem -LiteralPath (Join-Path $p.Dir 'deps') -Filter "$crate-*.exe" -File -ErrorAction SilentlyContinue |
-                    Where-Object { $_.Name -match $unitPattern -and $Matches.name -eq $crate })
-            $match = $candidates | Where-Object { $_.Length -eq $copy.Length -and $_.LastWriteTimeUtc -eq $copy.LastWriteTimeUtc } | Select-Object -First 1
-            if (-not $match) { $match = $candidates | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1 }
-            if ($match -and $match.Name -match $unitPattern) { [void]$u.Hashes.Add($Matches.hash) }
-        }
-        return $true
-    }
-    return $false
+    # A final binary or library is reported by its copy in the profile directory: a hard link to the unit's file, whose
+    # name has "_" for "-" and, for a lib, the unit hash.
+    $copy = Get-Item -LiteralPath $path
+    $stem, $ext = $copy.Name.Replace('-', '_') -split '(?=\.)', 2
+    $originals = @(Get-ChildItem -Path (Join-Path $p.Dir "build\*\*\out\$stem*$ext") -File |
+            Where-Object { $_.Name -match "^$stem(-[0-9a-f]{16})?$([regex]::Escape($ext))$" -and
+                $_.Length -eq $copy.Length -and $_.LastWriteTimeUtc -eq $copy.LastWriteTimeUtc })
+    if ($originals.Count -eq 0) { throw "No unit under $($p.Dir)\build holds $path. Nothing deleted." }
+    foreach ($o in $originals) { [void]$units.Add("$($o.Directory.Parent.Parent.Name)\$($o.Directory.Parent.Name)") }
 }
 
 Push-Location $root
@@ -185,13 +184,13 @@ try {
                         if ($msg.message.level -eq 'error') {
                             $errors++
                             [void]$failed.Add($msg.target.name.Replace('-', '_'))
+                            [void]$failedPackages.Add((Get-PackageName $msg.package_id))
                             if ($msg.target.kind | Where-Object { $_ -in 'lib', 'rlib', 'dylib', 'cdylib', 'staticlib', 'proc-macro' }) { $libFailed = $true }
                         }
                     }
-                    'build-script-executed' { [void](Add-UsedFile (Join-Path $msg.out_dir 'x') $null) }
+                    'build-script-executed' { Add-UsedFile (Join-Path $msg.out_dir 'x') }
                     'compiler-artifact' {
-                        $identified = $false
-                        foreach ($f in $msg.filenames) { if (Add-UsedFile $f $msg) { $identified = $true } }
+                        foreach ($f in $msg.filenames) { Add-UsedFile $f }
                         if ($msg.package_id -like 'path+file*' -and $msg.filenames.Count -gt 0) {
                             # One incremental directory per workspace unit: count units per crate name.
                             $p = Find-Profile $msg.filenames[0]
@@ -212,13 +211,13 @@ try {
             }
         }
     }
-    if ($failed.Count -gt 0) { Write-Log "  compile errors in $(($failed | Sort-Object) -join ', '): their files are kept." }
+    if ($failed.Count -gt 0) { Write-Log "  compile errors in $(($failed | Sort-Object) -join ', '): their units are kept." }
 
     $totalBytes = 0L
     foreach ($p in ($profiles | Sort-Object Name)) {
         if ($Only -and $p.Name -notin $Only) { continue }
         $u = $used[$p.Name]
-        if ($u.Hashes.Count -eq 0) {
+        if ($u.Units.Count -eq 0) {
             Write-Log "  $($p.Name): the builds reported no units here; nothing deleted."
             continue
         }
@@ -230,31 +229,25 @@ try {
             if (-not $artifactTimes.ContainsKey($crate)) { $artifactTimes[$crate] = [Collections.Generic.List[datetime]]::new() }
             $artifactTimes[$crate].Add($time)
         }
-        foreach ($f in Get-ChildItem -LiteralPath (Join-Path $p.Dir 'deps') -File -Force) {
-            if ($f.Name -notmatch $unitPattern) {
-                # cdylib crates (the TIP) get no hash in their names; their outputs are always current, so they date the
-                # crate's live incremental directory too. Never deleted.
-                if ($f.Name -match '^(?:lib)?(?<crate>[A-Za-z0-9_]+)\.(?:rlib|dll|exe)$') { Add-ArtifactTime $Matches.crate $f.LastWriteTimeUtc }
+        foreach ($package in Get-ChildItem -LiteralPath (Join-Path $p.Dir 'build') -Directory -Force) {
+            if ($package.Name -match $unitPattern) {
+                $doomed.Add($package); $units["build\$($package.Name)"] = "build\$($package.Name)"
                 continue
             }
-            $n = $Matches.name; $h = $Matches.hash
-            $bare = if ($n.StartsWith('lib')) { $n.Substring(3) } else { $n }
-            if ($u.Hashes.Contains($h)) {
-                if ($f.Extension -in '.rlib', '.exe', '.dll') { Add-ArtifactTime $n $f.LastWriteTimeUtc; Add-ArtifactTime $bare $f.LastWriteTimeUtc }
-                continue
-            }
-            if ($failed.Contains($n) -or $failed.Contains($bare)) { continue }
-            $doomed.Add($f); $units["deps\$h"] = "deps\$n-$h"
-        }
-        $buildDir = Join-Path $p.Dir 'build'
-        if (Test-Path -LiteralPath $buildDir) {
-            foreach ($d in Get-ChildItem -LiteralPath $buildDir -Directory -Force) {
-                if ($u.Build.Contains($d.Name)) {
-                    Get-ChildItem -LiteralPath $d.FullName -Filter 'build_script_build-*.exe' -File -ErrorAction SilentlyContinue |
-                        ForEach-Object { Add-ArtifactTime 'build_script_build' $_.LastWriteTimeUtc }
-                } else {
-                    $doomed.Add($d); $units["build\$($d.Name)"] = "build\$($d.Name)"
+            foreach ($d in Get-ChildItem -LiteralPath $package.FullName -Directory -Force | Where-Object Name -Match '^[0-9a-f]{16}$') {
+                $unit = "$($package.Name)\$($d.Name)"
+                if ($u.Units.Contains($unit)) {
+                    Get-ChildItem -LiteralPath (Join-Path $d.FullName 'out') -File -ErrorAction SilentlyContinue |
+                        Where-Object Extension -In '.rlib', '.rmeta', '.dll', '.exe' |
+                        ForEach-Object { Add-ArtifactTime ($_.Name -replace '^lib(?=.+\.(rlib|rmeta)$)' -replace '(-[0-9a-f]{16})?\.\w+$') $_.LastWriteTimeUtc }
+                } elseif (-not $failedPackages.Contains($package.Name)) {
+                    $doomed.Add($d); $units["build\$unit"] = "build\$unit"
                 }
+            }
+        }
+        foreach ($f in Get-ChildItem -LiteralPath (Join-Path $p.Dir 'deps') -File -Force -ErrorAction SilentlyContinue) {
+            if ($f.Name -match $unitPattern) {
+                $doomed.Add($f); $units["deps\$($Matches.hash)"] = "deps\$($Matches.name)-$($Matches.hash)"
             }
         }
         $incDir = Join-Path $p.Dir 'incremental'

@@ -1,6 +1,3 @@
-//! Focused backend helpers for `bopomola-mini-settings`: token self-check,
-//! single-instance mutex names, closed-world CLI allowlist, and status labels.
-
 use bopomola_protocol::ids::IDS;
 use bopomola_protocol::{ClientConfig, LEARNING_STATUS_CANNOT_SAVE, LEARNING_STATUS_UNAVAILABLE};
 
@@ -52,7 +49,7 @@ pub fn parse_cli_mode(args: &[String]) -> Option<CliMode> {
 }
 
 pub fn window_title() -> String {
-    format!("{}設定", IDS.profile_name)
+    format!("{} 設定", IDS.profile_name)
 }
 
 pub fn memory_status_text(host_cfg: Option<ClientConfig>) -> String {
@@ -91,5 +88,10 @@ mod tests {
         assert!(!self_check_ok(MEDIUM_RID, false, false, false, 0, false, false));
         assert!(!self_check_ok(MEDIUM_RID, false, false, false, 1, true, false));
         assert!(!self_check_ok(MEDIUM_RID, false, false, false, 1, false, true));
+    }
+
+    #[test]
+    fn window_title_includes_space_before_suffix() {
+        assert_eq!(window_title(), "善解 Mini 設定");
     }
 }

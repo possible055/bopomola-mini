@@ -221,14 +221,18 @@ def print_report(files: list[Path], events: list[dict[str, Any]], top_n: int) ->
         print(f"  dur_us: {fmt_stats_us([e['dur_us'] for e in polls])}")
 
     # Process resources trajectory
-    res_snaps: list[dict[str, Any]] = []
+    res_pairs: list[tuple[float, dict[str, Any]]] = []
     for e in events:
-        if "res" in e:
-            res_snaps.append(e["res"])
+        ts = float(e.get("ts_us", 0))
+        dur = float(e.get("dur_us", 0))
         if "res_before" in e:
-            res_snaps.append(e["res_before"])
+            res_pairs.append((ts, e["res_before"]))
+        if "res" in e:
+            res_pairs.append((ts, e["res"]))
         if "res_after" in e:
-            res_snaps.append(e["res_after"])
+            res_pairs.append((ts + dur, e["res_after"]))
+    res_pairs.sort(key=lambda pair: pair[0])
+    res_snaps = [r for _, r in res_pairs]
     print("\n--- 6. Process Resources ---")
     if res_snaps:
         priv = [r["private_bytes"] for r in res_snaps]
@@ -388,6 +392,18 @@ def export_chrome_trace(events: list[dict[str, Any]], out_path: Path) -> None:
                         "dur": w,
                     })
                     cur += w
+                lw = int(e.get("lock_wait_us", 0))
+                if lw > 0:
+                    trace_events.append({
+                        "name": "lock_wait",
+                        "cat": "lock",
+                        "ph": "X",
+                        "pid": pid,
+                        "tid": tid,
+                        "ts": cur,
+                        "dur": lw,
+                    })
+                    cur += lw
                 eng = int(e.get("engine_key_us", 0))
                 if eng > 0:
                     trace_events.append({
@@ -398,6 +414,18 @@ def export_chrome_trace(events: list[dict[str, Any]], out_path: Path) -> None:
                         "tid": tid,
                         "ts": cur,
                         "dur": eng,
+                    })
+                    cur += eng
+                fin = int(e.get("finalize_us", 0))
+                if fin > 0:
+                    trace_events.append({
+                        "name": "finalize_output",
+                        "cat": "host",
+                        "ph": "X",
+                        "pid": pid,
+                        "tid": tid,
+                        "ts": cur,
+                        "dur": fin,
                     })
             # Sub-spans for pred_job scan vs model
             if ev == "pred_job":

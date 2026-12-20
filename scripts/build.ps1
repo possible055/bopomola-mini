@@ -1,10 +1,7 @@
 #requires -Version 7.0
-<#
-.SYNOPSIS
-    Builds BopoMola Mini (x64 host, x64 + i686 TIP DLLs, Slint settings app, and precompiled data indexes) into dist\.
-#>
 param(
-    [switch]$SkipIndexes
+    [switch]$SkipIndexes,
+    [switch]$BinariesOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -22,14 +19,12 @@ function Invoke-Checked([string]$Exe, [string[]]$CmdArgs) {
 
 Push-Location $root
 try {
-    # 1. Build x64 release binaries (separate --bin so Cargo builds host, tip, and settings too).
-    Invoke-Checked 'cargo' @('build', '--release', '-p', 'bopomola-host', '-p', 'bopomola-tip', '-p', 'bopomola-settings')
-    Invoke-Checked 'cargo' @('build', '--release', '-p', 'bopomola-engine', '--bin', 'shanjie-eval')
+    Invoke-Checked 'cargo' @('build', '--locked', '--release', '-p', 'bopomola-host', '-p', 'bopomola-tip', '-p', 'bopomola-settings')
+    if (-not $BinariesOnly) {
+        Invoke-Checked 'cargo' @('build', '--locked', '--release', '-p', 'bopomola-engine', '--bin', 'shanjie-eval')
+    }
+    Invoke-Checked 'cargo' @('build', '--locked', '--release', '--target', 'i686-pc-windows-msvc', '-p', 'bopomola-tip')
 
-    # 2. Build 32-bit WOW64 TIP DLL (i686-pc-windows-msvc).
-    Invoke-Checked 'cargo' @('build', '--release', '--target', 'i686-pc-windows-msvc', '-p', 'bopomola-tip')
-
-    # 3. Stage binaries into dist\.
     if (Test-Path -LiteralPath $dist) {
         Remove-Item -LiteralPath $dist -Recurse -Force
     }
@@ -39,15 +34,82 @@ try {
     Copy-Item -LiteralPath (Join-Path $target 'release\bopomola_mini_tip.dll') -Destination (Join-Path $dist 'bopomola_mini_tip.dll') -Force
     Copy-Item -LiteralPath (Join-Path $target 'i686-pc-windows-msvc\release\bopomola_mini_tip.dll') -Destination (Join-Path $dist 'bopomola_mini_tip32.dll') -Force
     Copy-Item -LiteralPath (Join-Path $target 'release\bopomola-mini-settings.exe') -Destination (Join-Path $dist 'bopomola-mini-settings.exe') -Force
+    if ($BinariesOnly) { return }
 
-    # 4. Copy data, packs, opencc, and licenses.
     $distData = Join-Path $dist 'data'
-    New-Item -ItemType Directory -Path $distData -Force | Out-Null
-    Copy-Item -LiteralPath (Join-Path $root 'data\lexicon') -Destination (Join-Path $distData 'lexicon') -Recurse -Force
-    Copy-Item -LiteralPath (Join-Path $root 'data\lm') -Destination (Join-Path $distData 'lm') -Recurse -Force
-    Copy-Item -LiteralPath (Join-Path $root 'data\packs') -Destination (Join-Path $distData 'packs') -Recurse -Force
-    if (Test-Path -LiteralPath (Join-Path $root 'data\opencc')) {
-        Copy-Item -LiteralPath (Join-Path $root 'data\opencc') -Destination (Join-Path $distData 'opencc') -Recurse -Force
+    $distLex = Join-Path $distData 'lexicon'
+    $distLm = Join-Path $distData 'lm'
+    $distPacks = Join-Path $distData 'packs'
+    New-Item -ItemType Directory -Path $distLex, $distLm, $distPacks -Force | Out-Null
+
+    $lexSrc = Join-Path $root 'data\lexicon'
+    $lexRequired = @(
+        'mcbpmf-data.txt',
+        'overlay-add.tsv',
+        'sandhi-add.tsv',
+        'names-add.tsv',
+        'variant-order.tsv',
+        'demote.tsv',
+        'rerank-protect.tsv',
+        'std-exempt.tsv'
+    )
+    foreach ($name in $lexRequired) {
+        $src = Join-Path $lexSrc $name
+        if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
+            throw "Missing required lexicon file: $src"
+        }
+        Copy-Item -LiteralPath $src -Destination (Join-Path $distLex $name) -Force
+    }
+    foreach ($name in @('word-boost.tsv', 'digits.tsv', 'english.tsv', 'mixed-words.tsv', 'english-next.tsv', 'lexicon-core.sjlx', 'predidx-core.sjpi')) {
+        $src = Join-Path $lexSrc $name
+        if (Test-Path -LiteralPath $src -PathType Leaf) {
+            Copy-Item -LiteralPath $src -Destination (Join-Path $distLex $name) -Force
+        }
+    }
+
+    $lmSrc = Join-Path $root 'data\lm'
+    $lmRequired = @(
+        'bigram.sjlm',
+        'classes.sjc',
+        'kn.sjkn',
+        'trigram.sjt3',
+        'trigram-chat.sjt3',
+        'tinylm.sjtl',
+        'colloquial.sjlm'
+    )
+    foreach ($name in $lmRequired) {
+        $src = Join-Path $lmSrc $name
+        if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
+            throw "Missing required model file: $src (run scripts\fetch-models.ps1 first)."
+        }
+        Copy-Item -LiteralPath $src -Destination (Join-Path $distLm $name) -Force
+    }
+    $lmIdxSrc = Join-Path $lmSrc 'bigram.sjli'
+    if (Test-Path -LiteralPath $lmIdxSrc -PathType Leaf) {
+        Copy-Item -LiteralPath $lmIdxSrc -Destination (Join-Path $distLm 'bigram.sjli') -Force
+    }
+
+    $packsSrc = Join-Path $root 'data\packs'
+    foreach ($pack in @('acg', 'quotes', 'it', 'meme', 'beauty', 'medical', 'legal', 'astro', 'acgmeme')) {
+        foreach ($suffix in @('-add.tsv', '-boost.tsv', '-protect.tsv')) {
+            $name = "$pack$suffix"
+            $src = Join-Path $packsSrc $name
+            if (Test-Path -LiteralPath $src -PathType Leaf) {
+                Copy-Item -LiteralPath $src -Destination (Join-Path $distPacks $name) -Force
+            }
+        }
+    }
+
+    $openccSrc = Join-Path $root 'data\opencc'
+    if (Test-Path -LiteralPath $openccSrc -PathType Container) {
+        $distOpencc = Join-Path $distData 'opencc'
+        New-Item -ItemType Directory -Path $distOpencc -Force | Out-Null
+        foreach ($name in @('TSCharacters.txt', 'TSPhrases.txt')) {
+            $src = Join-Path $openccSrc $name
+            if (Test-Path -LiteralPath $src -PathType Leaf) {
+                Copy-Item -LiteralPath $src -Destination (Join-Path $distOpencc $name) -Force
+            }
+        }
     }
     if (Test-Path -LiteralPath (Join-Path $root 'LICENSE')) {
         Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $dist 'LICENSE') -Force
@@ -55,8 +117,15 @@ try {
     if (Test-Path -LiteralPath (Join-Path $root 'LICENSES')) {
         Copy-Item -LiteralPath (Join-Path $root 'LICENSES') -Destination (Join-Path $dist 'LICENSES') -Recurse -Force
     }
+    $colloqAttr = Join-Path $root 'data\lm\colloquial-attribution.tsv'
+    if (-not (Test-Path -LiteralPath $colloqAttr -PathType Leaf)) {
+        throw "Missing $colloqAttr (run scripts\fetch-models.ps1 first)."
+    }
+    $distLicenses = Join-Path $dist 'LICENSES'
+    New-Item -ItemType Directory -Path $distLicenses -Force | Out-Null
+    Copy-Item -LiteralPath $colloqAttr -Destination (Join-Path $distLicenses 'colloquial-attribution.tsv') -Force
+    Invoke-Checked 'pwsh' @('-NoProfile', '-NonInteractive', '-File', (Join-Path $PSScriptRoot 'generate-rust-notices.ps1'), '-Out', (Join-Path $distLicenses 'THIRD-PARTY-RUST-NOTICES.txt'))
 
-    # 5. Build precompiled lexicon/prediction/LM indexes from verified data.
     if (-not $SkipIndexes) {
         $eval = Join-Path $target 'release\shanjie-eval.exe'
         $bigram = Join-Path $root 'data\lm\bigram.sjlm'

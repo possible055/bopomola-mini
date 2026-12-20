@@ -814,7 +814,7 @@ fn check_client(p: &Pipe, me: &Facts, hello_identity: AppIdentity, hello_app_raw
     let medium_or_higher = token::is_medium_or_higher_non_restricted(&facts);
     let queried_exe = query_pid_exe_basename(pid);
     let debug_app = queried_exe.clone().or(hello_app_raw).map(|name| {
-        if crate::startup::is_app_chat_blocked(&name) {
+        if crate::startup::is_password_manager_exe(&name) {
             "<password_manager>".to_owned()
         } else {
             name

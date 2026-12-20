@@ -1,6 +1,10 @@
-import { ComboBox, Switch, ScrollView, VerticalBox, HorizontalBox } from "std-widgets.slint";
+import { ComboBox, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { PageHeader, SectionCard, RowDivider, SettingRow, M3Switch } from "components.slint";
 
 export component AppearancePage inherits ScrollView {
+    horizontal-scrollbar-policy: always-off;
+
     in-out property <bool> candidate-vertical: true;
     in-out property <bool> candidate-forward: false;
     in-out property <int> candidate-size-idx: 0;
@@ -9,39 +13,70 @@ export component AppearancePage inherits ScrollView {
     callback set-int(string, int);
     callback set-bool(string, bool);
 
-    VerticalBox {
-        spacing: 12px;
-        padding: 16px;
+    VerticalLayout {
+        width: root.visible-width;
+        padding-left: Theme.page-padding-x;
+        padding-right: Theme.page-padding-x;
+        padding-top: Theme.page-padding-y;
+        padding-bottom: 56px;
+        spacing: Theme.card-spacing;
         alignment: start;
 
-        Text { text: "外觀設定"; font-size: 18px; font-weight: 600; }
-
-        Switch {
-            text: "使用直式候選窗";
-            checked <=> root.candidate-vertical;
-            toggled => { root.set-bool("candidate_vertical", root.candidate-vertical); }
+        PageHeader {
+            title: "外觀設定";
         }
 
-        Switch {
-            text: "依游標向後選詞";
-            checked <=> root.candidate-forward;
-            toggled => { root.set-bool("candidate_forward", root.candidate-forward); }
-        }
+        SectionCard {
+            title: "候選字視窗";
 
-        HorizontalBox {
-            spacing: 12px;
-            Text { text: "候選窗字級大小"; width: 140px; vertical-alignment: center; }
-            ComboBox {
-                model: ["標準（100%）", "大（115%）", "特大（130%）"];
-                current-index <=> root.candidate-size-idx;
-                selected(_) => { root.set-int("candidate_size", root.candidate-size-idx); }
+            SettingRow {
+                title: "使用直式候選窗";
+                subtitle: "關閉時改以橫列顯示候選詞";
+
+                M3Switch {
+                    checked <=> root.candidate-vertical;
+                    toggled => { root.set-bool("candidate_vertical", root.candidate-vertical); }
+                }
+            }
+
+            RowDivider {}
+
+            SettingRow {
+                title: "依游標向後選詞";
+                subtitle: "開啟候選窗時選取游標後方而非前方的字詞範圍";
+
+                M3Switch {
+                    checked <=> root.candidate-forward;
+                    toggled => { root.set-bool("candidate_forward", root.candidate-forward); }
+                }
+            }
+
+            RowDivider {}
+
+            SettingRow {
+                title: "候選窗字級大小";
+
+                ComboBox {
+                    width: Theme.combo-width;
+                    model: ["標準（100%）", "大（115%）", "特大（130%）"];
+                    current-index <=> root.candidate-size-idx;
+                    selected(_) => { root.set-int("candidate_size", root.candidate-size-idx); }
+                }
             }
         }
 
-        Switch {
-            text: "顯示輸入模式浮動提示（「中」／「英」／「簡」／「繁」）";
-            checked <=> root.mode-hint;
-            toggled => { root.set-bool("mode_hint", root.mode-hint); }
+        SectionCard {
+            title: "狀態提示";
+
+            SettingRow {
+                title: "顯示輸入模式浮動提示";
+                subtitle: "切換輸入或簡繁模式時，於游標旁短暫顯示「中」／「英」／「簡」／「繁」";
+
+                M3Switch {
+                    checked <=> root.mode-hint;
+                    toggled => { root.set-bool("mode_hint", root.mode-hint); }
+                }
+            }
         }
     }
 }

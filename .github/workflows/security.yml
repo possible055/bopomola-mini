@@ -7,21 +7,19 @@ on:
   pull_request:
     branches:
       - main
-  schedule:
-    - cron: '0 2 * * 1'
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: security-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   gitleaks:
     name: Gitleaks Secret Scan
-    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -37,6 +35,10 @@ jobs:
         uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Scan release history when the tag push has no new commits
+        if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.commits[0]
+        run: gitleaks git --redact --no-banner --log-opts=HEAD
 
   cargo-deny:
     name: Cargo Deny (Advisories, Licenses, Sources, Bans)
@@ -70,6 +72,12 @@ jobs:
         with:
           toolchain: stable
 
+      - name: Rust cache for CodeQL
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: codeql
+          workspaces: . -> ../codeql-target
+
       - name: Initialize CodeQL
         uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
@@ -78,5 +86,7 @@ jobs:
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        env:
+          CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET_DIR: ${{ github.workspace }}/../codeql-target
         with:
           category: /language:rust

@@ -98,7 +98,7 @@ pub struct JobTraceMeta {
     pub owner_ctx: u64,
     pub generation: u64,
     pub redacted: bool,
-    pub queued_at_us: u64,
+    pub queued_at_us: Option<u64>,
     pub started_at_us: u64,
     pub dur_us: u64,
     pub cpu_us: u64,
@@ -398,7 +398,14 @@ impl DebugTracer {
         self.emit(o.finish());
     }
 
-    pub fn record_job_dropped(&self, kind: &str, job_id: u64, generation: u64, queued_at_us: u64, reason: &str) {
+    pub fn record_job_dropped(
+        &self,
+        kind: &str,
+        job_id: u64,
+        generation: u64,
+        queued_at_us: Option<u64>,
+        reason: &str,
+    ) {
         if !self.is_enabled() {
             return;
         }
@@ -406,7 +413,7 @@ impl DebugTracer {
         let mut o = self.base_event(kind, now, "host");
         o.u64("job_id", job_id);
         o.u64("generation", generation);
-        o.u64("queued_for_us", now.saturating_sub(queued_at_us));
+        o.u64("queued_for_us", queued_at_us.map_or(0, |q| now.saturating_sub(q)));
         o.str("reason", reason);
         self.emit(o.finish());
     }
@@ -485,7 +492,7 @@ fn write_job_meta(o: &mut JsonObj, meta: &JobTraceMeta) {
     o.u64("ctx", meta.owner_ctx);
     o.u64("generation", meta.generation);
     o.bool("redacted", meta.redacted);
-    o.u64("queue_wait_us", meta.started_at_us.saturating_sub(meta.queued_at_us));
+    o.u64("queue_wait_us", meta.queued_at_us.map_or(0, |q| meta.started_at_us.saturating_sub(q)));
     o.u64("dur_us", meta.dur_us);
     o.u64("cpu_us", meta.cpu_us);
     o.u64("io_read_bytes_delta", meta.io_read_bytes_delta);

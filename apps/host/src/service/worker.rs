@@ -12,7 +12,7 @@ struct TracedJob {
     generation: u64,
     owner: Owner,
     redacted: bool,
-    queued_at_us: u64,
+    queued_at_us: Option<u64>,
     is_rerank: bool,
 }
 
@@ -159,7 +159,7 @@ impl BackgroundWorker {
             generation,
             owner,
             redacted,
-            queued_at_us: if trace_on { self.tracer.now_us() } else { 0 },
+            queued_at_us: trace_on.then(|| self.tracer.now_us()),
             is_rerank,
         };
         let (mu, cv) = &*active.shared;

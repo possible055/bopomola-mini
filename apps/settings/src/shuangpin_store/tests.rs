@@ -1,7 +1,9 @@
+mod paths;
+
 use super::imp::{create, import_in, installed_bytes_in, read_bounded, reset_in, store_in};
 use super::{
-    source_basename, validate_source_path, ImportError, CUSTOM_FILE_NAME, MAX_BYTES, PATH_MAX_UNITS,
-    RESET_FILES_REMOVED, RESET_REGISTRY_WRITTEN, TMP_FILE_NAME,
+    source_basename, ImportError, CUSTOM_FILE_NAME, MAX_BYTES, RESET_FILES_REMOVED, RESET_REGISTRY_WRITTEN,
+    TMP_FILE_NAME,
 };
 use bopomola_config::registry as reg;
 use bopomola_config::RegistryStore;
@@ -54,19 +56,24 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new(tag: &str) -> Self {
+    fn prepare(tag: &str) -> Self {
         let pid = std::process::id();
         let base = std::env::temp_dir().join(format!("shanjie-settings-sp-{tag}-{pid}"));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(base.join("src")).expect("create temp base");
         let reg_rel = format!(r"Software\shanjie-settings-sp-{tag}-{pid}");
         let hkcu = reg::open_hkcu(KEY_READ | KEY_WRITE).expect("RegOpenCurrentUser");
-        let w: Vec<u16> = reg_rel.encode_utf16().chain([0]).collect();
+        Self { base, reg_rel, hkcu }
+    }
+
+    fn new(tag: &str) -> Self {
+        let fixture = Self::prepare(tag);
+        let w: Vec<u16> = fixture.reg_rel.encode_utf16().chain([0]).collect();
         let mut h = HKEY::default();
         // SAFETY: volatile test key under the current user's HKCU, deleted on drop.
         let rc = unsafe {
             RegCreateKeyExW(
-                hkcu.0,
+                fixture.hkcu.0,
                 PCWSTR(w.as_ptr()),
                 None,
                 PCWSTR::null(),
@@ -79,7 +86,7 @@ impl Fixture {
         };
         assert_eq!(rc, ERROR_SUCCESS);
         drop(reg::RegKey(h));
-        Self { base, reg_rel, hkcu }
+        fixture
     }
 
     fn src(&self, name: &str, bytes: &[u8]) -> Vec<u16> {
@@ -104,7 +111,7 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         let w: Vec<u16> = self.reg_rel.encode_utf16().chain([0]).collect();
-        // SAFETY: deletes only this fixture's volatile key.
+        // SAFETY: deletes only this fixture's temporary key.
         unsafe {
             let _ = RegDeleteTreeW(self.hkcu.0, PCWSTR(w.as_ptr()));
         }
@@ -418,114 +425,28 @@ fn read_only_settings_key_refuses_import_before_the_file_is_replaced() {
 /// whose basename sanitizes to `None` deletes the stale `ShuangpinCustomName` registry value.
 #[test]
 fn fresh_install_import_creates_subkey_and_unsanitizable_name_clears_stale_value() {
-    struct Cleanup {
-        base: PathBuf,
-        reg_rel: String,
-        hkcu: reg::RegKey,
-    }
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let w: Vec<u16> = self.reg_rel.encode_utf16().chain([0]).collect();
-            // SAFETY: deletes only this test's temporary subkey under HKCU\Software.
-            unsafe {
-                let _ = RegDeleteTreeW(self.hkcu.0, PCWSTR(w.as_ptr()));
-            }
-            let _ = std::fs::remove_dir_all(&self.base);
-        }
-    }
-
-    let pid = std::process::id();
-    let base = std::env::temp_dir().join(format!("shanjie-settings-sp-fresh-{pid}"));
-    let _ = std::fs::remove_dir_all(&base);
-    std::fs::create_dir_all(base.join("src")).expect("create temp base");
-    let reg_rel = format!(r"Software\shanjie-settings-sp-fresh-{pid}");
-    let hkcu = reg::open_hkcu(KEY_READ | KEY_WRITE).expect("RegOpenCurrentUser");
-    let wrel: Vec<u16> = reg_rel.encode_utf16().chain([0]).collect();
+    let f = Fixture::prepare("fresh");
+    let wrel: Vec<u16> = f.reg_rel.encode_utf16().chain([0]).collect();
     // SAFETY: ensure the subkey does not exist before testing fresh-install import.
     unsafe {
-        let _ = RegDeleteTreeW(hkcu.0, PCWSTR(wrel.as_ptr()));
+        let _ = RegDeleteTreeW(f.hkcu.0, PCWSTR(wrel.as_ptr()));
     }
-    let c = Cleanup { base, reg_rel, hkcu };
+    assert!(reg::open_path_nolink(f.hkcu.0, &f.reg_rel, KEY_READ).is_err(), "subkey absent initially");
 
-    assert!(reg::open_path_nolink(c.hkcu.0, &c.reg_rel, KEY_READ).is_err(), "subkey absent initially");
-
-    let named_path = c.base.join("src").join("first.json");
-    std::fs::write(&named_path, SHANJIE_JSON.as_bytes()).expect("write named source");
-    let named_w: Vec<u16> = named_path.as_os_str().to_string_lossy().encode_utf16().collect();
-    assert_eq!(
-        import_in(&named_w, &c.base, "ShanjieSp", c.hkcu.0, &c.reg_rel).expect("fresh import"),
-        Some("first.json".to_owned())
-    );
-    let s1 = reg::read_settings_under(c.hkcu.0, &c.reg_rel);
+    let named_w = f.src("first.json", SHANJIE_JSON.as_bytes());
+    assert_eq!(f.import(&named_w).expect("fresh import"), Some("first.json".to_owned()));
+    let s1 = f.reg_settings();
     assert_eq!((s1.shuangpin_scheme, s1.shuangpin_custom_gen), (2, 1));
-    assert_eq!(RegistryStore::new(&c.reg_rel).read_custom_shuangpin_name().as_deref(), Some("first.json"));
+    assert_eq!(RegistryStore::new(&f.reg_rel).read_custom_shuangpin_name().as_deref(), Some("first.json"));
 
-    // Second import with a filename consisting only of a hidden zero-width space sanitizes to `None`
-    // and must delete the previous `ShuangpinCustomName` rather than leaving `"first.json"` behind.
-    let hidden_path = c.base.join("src").join("\u{200B}");
-    std::fs::write(&hidden_path, SHANJIE_JSON.as_bytes()).expect("write hidden-name source");
-    let hidden_w: Vec<u16> = hidden_path.as_os_str().to_string_lossy().encode_utf16().collect();
+    let hidden_w = f.src("\u{200B}", SHANJIE_JSON.as_bytes());
     assert_eq!(source_basename(&hidden_w), None);
-    assert_eq!(import_in(&hidden_w, &c.base, "ShanjieSp", c.hkcu.0, &c.reg_rel).expect("hidden-name import"), None);
-    let s2 = reg::read_settings_under(c.hkcu.0, &c.reg_rel);
+    assert_eq!(f.import(&hidden_w).expect("hidden-name import"), None);
+    let s2 = f.reg_settings();
     assert_eq!((s2.shuangpin_scheme, s2.shuangpin_custom_gen), (2, 2));
     assert_eq!(
-        RegistryStore::new(&c.reg_rel).read_custom_shuangpin_name(),
+        RegistryStore::new(&f.reg_rel).read_custom_shuangpin_name(),
         None,
         "stale ShuangpinCustomName must be deleted when sanitized_name is None"
     );
-}
-
-fn w(s: &str) -> Vec<u16> {
-    s.encode_utf16().collect()
-}
-
-#[test]
-fn source_path_shape_follows_sec03() {
-    for ok in [r"C:\a.json", r"d:\x\y\微軟雙拼.yaml", r"Z:\a b\c.d.ini", r"C:\x\nul2.json", r"C:\x\console.json"] {
-        assert!(validate_source_path(&w(ok)), "{ok}");
-    }
-    for bad in [
-        "",
-        "C:",
-        r"C:\",
-        r"\\server\share\a.json",
-        r"\\.\pipe\x",
-        r"\\?\C:\a.json",
-        r"C:\a.json:stream",
-        r"C:a.json",
-        r"C:/a.json",
-        r"C:\a/b.json",
-        r"C:\a\",
-        r"C:\a\\b.json",
-        r"C:\.\a.json",
-        r"C:\x\..\a.json",
-        r"C:\tmp\NUL",
-        r"C:\tmp\nul.json",
-        r"C:\tmp\NUL .txt",
-        r"C:\tmp\Com1.txt",
-        r"C:\tmp\LPT9",
-        r"C:\tmp\COM¹",
-        r"C:\tmp\CONIN$",
-        r"C:\con\a.json",
-        r"C:\tmp\a.json.",
-        r"C:\tmp\a.json ",
-        "1:\\a.json",
-    ] {
-        assert!(!validate_source_path(&w(bad)), "{bad:?}");
-    }
-    let mut with_nul = w(r"C:\a.json");
-    with_nul.insert(4, 0);
-    assert!(!validate_source_path(&with_nul), "embedded NUL");
-    let long: Vec<u16> = w(r"C:\").into_iter().chain(std::iter::repeat_n(u16::from(b'a'), PATH_MAX_UNITS)).collect();
-    assert!(!validate_source_path(&long), "too long");
-}
-
-#[test]
-fn basename_is_strict_and_sanitized() {
-    assert_eq!(source_basename(&w(r"C:\x\微軟雙拼.json")).as_deref(), Some("微軟雙拼.json"));
-    assert_eq!(source_basename(&w("C:\\x\\a\u{202E}b.json")).as_deref(), Some("ab.json"));
-    let mut lone = w(r"C:\x\a");
-    lone.push(0xD800);
-    assert_eq!(source_basename(&lone), None, "an unpaired surrogate gives no name");
 }

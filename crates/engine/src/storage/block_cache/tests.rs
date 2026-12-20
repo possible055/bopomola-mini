@@ -508,14 +508,13 @@ fn streaming_sha256_parity_and_zero_cache_pollution() {
         }
         assert_eq!(s.finish_hex(), want, "Sha256 chunked parity failed for {tag}");
 
-        // Verify stream_sha256_hex parity and zero BlockCache pollution (this file_id must not appear in any shard).
         let got = bf.stream_sha256_hex().unwrap();
         assert_eq!(got, want, "BlockFile::stream_sha256_hex parity failed for {tag}");
         if let Some(cache) = CACHE.get() {
             for shard in &cache.shards {
                 let g = lock_shard(&shard.0);
-                for s in 0..g.used as usize {
-                    assert_ne!(g.keys[s].0, bf.file_id, "stream_sha256_hex must not populate BlockCache");
+                for key in &g.keys[..g.used as usize] {
+                    assert_ne!(key.0, bf.file_id, "stream_sha256_hex must not populate BlockCache");
                 }
             }
         }

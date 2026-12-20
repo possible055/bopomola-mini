@@ -1,49 +1,180 @@
-import { Button, ScrollView, VerticalBox, HorizontalBox } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { PageHeader, SectionCard, RowDivider, ActionButton, ButtonKind } from "components.slint";
 
 export component LearningPage inherits ScrollView {
+    horizontal-scrollbar-policy: always-off;
+
     in property <string> memory-status: "選字記憶狀態：檢查中…";
     in property <string> action-feedback: "";
     in property <bool> busy: false;
 
+    private property <bool> confirm-clear: false;
+    private property <bool> is-ok: root.memory-status == "選字記憶狀態：運作正常。";
+
     callback refresh-status();
     callback clear-learning();
 
-    VerticalBox {
-        spacing: 14px;
-        padding: 16px;
+    VerticalLayout {
+        width: root.visible-width;
+        padding-left: Theme.page-padding-x;
+        padding-right: Theme.page-padding-x;
+        padding-top: Theme.page-padding-y;
+        padding-bottom: 56px;
+        spacing: Theme.card-spacing;
         alignment: start;
 
-        Text { text: "選字記憶"; font-size: 18px; font-weight: 600; }
-
-        Text {
-            text: root.memory-status;
-            wrap: word-wrap;
+        PageHeader {
+            title: "選字記憶";
         }
 
-        Text {
-            text: "善解 Mini 的選字記憶獨立儲存在 %LOCALAPPDATA%\\BopoMolaMini\\learning\\，與原版善解輸入法互不共用。";
-            font-size: 12px;
-            wrap: word-wrap;
-        }
+        SectionCard {
+            title: "目前狀態與儲存位置";
 
-        HorizontalBox {
-            spacing: 8px;
-            alignment: start;
-            Button {
-                text: "重新整理狀態";
-                enabled: !root.busy;
-                clicked => { root.refresh-status(); }
+            VerticalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 10px;
+                padding-bottom: 12px;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+
+                    Rectangle {
+                        width: 10px;
+                        height: 10px;
+                        border-radius: 5px;
+                        y: (parent.height - self.height) / 2;
+                        background: root.busy ? Theme.primary : (root.is-ok ? Theme.status-ok : Theme.status-warn);
+                    }
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.memory-status;
+                        color: Theme.on-surface;
+                        font-size: 13.5px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+
+                Rectangle {
+                    border-radius: Theme.radius-control;
+                    background: Theme.surface-nested;
+
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 6px;
+
+                        Text {
+                            text: "%LOCALAPPDATA%\\BopoMolaMini\\learning\\";
+                            color: Theme.primary;
+                            font-family: "Consolas";
+                            font-size: 12.5px;
+                            wrap: word-wrap;
+                        }
+
+                        Text {
+                            text: "善解 Mini 的選字記憶獨立儲存於上述資料夾，與原版善解輸入法互不共用。";
+                            color: Theme.on-surface-variant;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
             }
-            Button {
-                text: "清除選字記憶";
-                enabled: !root.busy;
-                clicked => { root.clear-learning(); }
-            }
         }
 
-        if root.action-feedback != "": Text {
-            text: root.action-feedback;
-            wrap: word-wrap;
+        SectionCard {
+            title: "記憶管理";
+
+            VerticalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 10px;
+                padding-bottom: 12px;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+
+                    ActionButton {
+                        text: "重新整理狀態";
+                        kind: ButtonKind.outlined;
+                        enabled: !root.busy;
+                        clicked => {
+                            root.confirm-clear = false;
+                            root.refresh-status();
+                        }
+                    }
+
+                    ActionButton {
+                        text: "清除選字記憶";
+                        kind: ButtonKind.danger;
+                        enabled: !root.busy && !root.confirm-clear;
+                        clicked => { root.confirm-clear = true; }
+                    }
+                }
+
+                if root.confirm-clear: Rectangle {
+                    border-radius: Theme.radius-control;
+                    background: Theme.surface-nested;
+                    border-width: 1px;
+                    border-color: Theme.outline-variant;
+
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 10px;
+
+                        Text {
+                            text: "確定要清除所有選字記憶嗎？此操作無法復原。";
+                            color: Theme.on-surface;
+                            font-size: 13px;
+                            font-weight: 500;
+                            wrap: word-wrap;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+
+                            ActionButton {
+                                text: "確認清除";
+                                kind: ButtonKind.danger;
+                                enabled: !root.busy;
+                                clicked => {
+                                    root.confirm-clear = false;
+                                    root.clear-learning();
+                                }
+                            }
+
+                            ActionButton {
+                                text: "取消";
+                                kind: ButtonKind.outlined;
+                                enabled: !root.busy;
+                                clicked => { root.confirm-clear = false; }
+                            }
+                        }
+                    }
+                }
+
+                if root.action-feedback != "": VerticalLayout {
+                    spacing: 10px;
+
+                    RowDivider {}
+
+                    Text {
+                        text: root.action-feedback;
+                        color: Theme.on-surface;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
         }
     }
 }

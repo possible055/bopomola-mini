@@ -1,4 +1,3 @@
-//! `bopomola-mini-settings.exe`: Slint settings UI backed by `bopomola-config::RegistryStore`.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod actions;
@@ -11,9 +10,11 @@ use bopomola_config::{
     RegistryStore, SettingKey, Settings, SettingsStore, FUZZY_ALL_MASK, HALF_PUNCT_ALL_MASK, HALF_PUNCT_ITEMS,
 };
 use bopomola_protocol::ids::IDS;
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{ModelRc, SharedString, Timer, TimerMode, VecModel};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 slint::include_modules!();
 
@@ -168,22 +169,40 @@ fn pick_shuangpin_file() -> Option<String> {
     }
 }
 
-fn run_import_shuangpin(weak: &slint::Weak<SettingsWindow>, store: &dyn SettingsStore) {
+fn show_status(weak: &slint::Weak<SettingsWindow>, timer: &Rc<Timer>, msg: impl Into<SharedString>, is_error: bool) {
+    let Some(w) = weak.upgrade() else {
+        return;
+    };
+    w.set_status_error(is_error);
+    w.set_status_bar(msg.into());
+    if is_error {
+        timer.stop();
+    } else {
+        let w_clear = weak.clone();
+        timer.start(TimerMode::SingleShot, Duration::from_millis(2200), move || {
+            if let Some(win) = w_clear.upgrade() {
+                win.set_status_bar(SharedString::default());
+            }
+        });
+    }
+}
+
+fn run_import_shuangpin(weak: &slint::Weak<SettingsWindow>, store: &dyn SettingsStore, timer: &Rc<Timer>) {
     let Some(path) = pick_shuangpin_file() else {
         if let Some(w) = weak.upgrade() {
             apply_settings_to_ui(&w, &store.load());
         }
         return;
     };
-    let msg = match actions::import_shuangpin_path(&path) {
-        Ok(ok) => ok,
-        Err(err) => err,
+    let (msg, is_error) = match actions::import_shuangpin_path(&path) {
+        Ok(ok) => (ok, false),
+        Err(err) => (err, true),
     };
     if let Some(w) = weak.upgrade() {
         apply_settings_to_ui(&w, &store.load());
         refresh_shuangpin_ui(&w);
-        w.set_status_bar(SharedString::from(msg));
     }
+    show_status(weak, timer, msg, is_error);
 }
 
 fn spawn_refresh_memory_status(weak: slint::Weak<SettingsWindow>, busy: Arc<AtomicBool>) {
@@ -214,6 +233,10 @@ fn spawn_refresh_memory_status(weak: slint::Weak<SettingsWindow>, busy: Arc<Atom
 fn run_gui() -> Result<(), slint::PlatformError> {
     let store: Arc<dyn SettingsStore> = Arc::new(RegistryStore::new(IDS.settings_key));
     let win = SettingsWindow::new()?;
+    win.set_window_title(SharedString::from(helpers::window_title()));
+    win.set_app_version(SharedString::from(env!("SHANJIE_BUILD_VERSION")));
+
+    let status_timer = Rc::new(Timer::default());
 
     apply_settings_to_ui(&win, &store.load());
     refresh_shuangpin_ui(&win);
@@ -238,12 +261,13 @@ fn run_gui() -> Result<(), slint::PlatformError> {
 
     let s_int = Arc::clone(&store);
     let w_int = win.as_weak();
+    let t_int = Rc::clone(&status_timer);
     win.on_set_int(move |key, val| {
         let mapped = match key.as_str() {
             "layout" => Some((SettingKey::Layout, val as u32)),
             "shuangpin_scheme" => {
                 if val == 2 && !w_int.upgrade().is_some_and(|w| w.get_shuangpin_custom_installed()) {
-                    run_import_shuangpin(&w_int, s_int.as_ref());
+                    run_import_shuangpin(&w_int, s_int.as_ref(), &t_int);
                     return;
                 }
                 Some((SettingKey::ShuangpinScheme, val as u32))
@@ -266,14 +290,13 @@ fn run_gui() -> Result<(), slint::PlatformError> {
             _ => None,
         };
         if let Some((sk, v)) = mapped {
-            let write_res = s_int.write(sk, v);
-            if let Some(w) = w_int.upgrade() {
-                match write_res {
-                    Ok(()) => w.set_status_bar(SharedString::from("已儲存設定。")),
-                    Err(_) => {
+            match s_int.write(sk, v) {
+                Ok(()) => show_status(&w_int, &t_int, "已儲存設定。", false),
+                Err(_) => {
+                    if let Some(w) = w_int.upgrade() {
                         apply_settings_to_ui(&w, &s_int.load());
-                        w.set_status_bar(SharedString::from("儲存設定失敗。"));
                     }
+                    show_status(&w_int, &t_int, "儲存設定失敗。", true);
                 }
             }
         }
@@ -281,6 +304,7 @@ fn run_gui() -> Result<(), slint::PlatformError> {
 
     let s_bool = Arc::clone(&store);
     let w_bool = win.as_weak();
+    let t_bool = Rc::clone(&status_timer);
     win.on_set_bool(move |key, val| {
         let sk = match key.as_str() {
             "shift_enter_commit_only" => Some(SettingKey::ShiftEnterCommitOnly),
@@ -316,14 +340,13 @@ fn run_gui() -> Result<(), slint::PlatformError> {
             _ => None,
         };
         if let Some(sk) = sk {
-            let write_res = s_bool.write(sk, u32::from(val));
-            if let Some(w) = w_bool.upgrade() {
-                match write_res {
-                    Ok(()) => w.set_status_bar(SharedString::from("已儲存設定。")),
-                    Err(_) => {
+            match s_bool.write(sk, u32::from(val)) {
+                Ok(()) => show_status(&w_bool, &t_bool, "已儲存設定。", false),
+                Err(_) => {
+                    if let Some(w) = w_bool.upgrade() {
                         apply_settings_to_ui(&w, &s_bool.load());
-                        w.set_status_bar(SharedString::from("儲存設定失敗。"));
                     }
+                    show_status(&w_bool, &t_bool, "儲存設定失敗。", true);
                 }
             }
         }
@@ -331,6 +354,7 @@ fn run_gui() -> Result<(), slint::PlatformError> {
 
     let s_hp = Arc::clone(&store);
     let w_hp = win.as_weak();
+    let t_hp = Rc::clone(&status_timer);
     win.on_toggle_half_punct_bit(move |bit, checked| {
         if !(0..27).contains(&bit) {
             return;
@@ -338,23 +362,25 @@ fn run_gui() -> Result<(), slint::PlatformError> {
         let bit_mask = 1u32 << (bit as u32);
         let cur = s_hp.load().half_punct_mask;
         let next = if checked { cur | bit_mask } else { cur & !bit_mask } & HALF_PUNCT_ALL_MASK;
-        let write_res = s_hp.write(SettingKey::HalfPunctMask, next);
-        if let Some(w) = w_hp.upgrade() {
-            match write_res {
-                Ok(()) => {
+        match s_hp.write(SettingKey::HalfPunctMask, next) {
+            Ok(()) => {
+                if let Some(w) = w_hp.upgrade() {
                     w.set_half_punct_items(build_half_punct_model(next));
-                    w.set_status_bar(SharedString::from("已儲存設定。"));
                 }
-                Err(_) => {
+                show_status(&w_hp, &t_hp, "已儲存設定。", false);
+            }
+            Err(_) => {
+                if let Some(w) = w_hp.upgrade() {
                     apply_settings_to_ui(&w, &s_hp.load());
-                    w.set_status_bar(SharedString::from("儲存設定失敗。"));
                 }
+                show_status(&w_hp, &t_hp, "儲存設定失敗。", true);
             }
         }
     });
 
     let s_fz = Arc::clone(&store);
     let w_fz = win.as_weak();
+    let t_fz = Rc::clone(&status_timer);
     win.on_toggle_fuzzy_bit(move |bit, checked| {
         if !(0..6).contains(&bit) {
             return;
@@ -362,61 +388,65 @@ fn run_gui() -> Result<(), slint::PlatformError> {
         let bit_mask = 1u32 << (bit as u32);
         let cur = s_fz.load().fuzzy_flags;
         let next = if checked { cur | bit_mask } else { cur & !bit_mask } & FUZZY_ALL_MASK;
-        let write_res = s_fz.write(SettingKey::FuzzyFlags, next);
-        if let Some(w) = w_fz.upgrade() {
-            match write_res {
-                Ok(()) => w.set_status_bar(SharedString::from("已儲存設定。")),
-                Err(_) => {
+        match s_fz.write(SettingKey::FuzzyFlags, next) {
+            Ok(()) => show_status(&w_fz, &t_fz, "已儲存設定。", false),
+            Err(_) => {
+                if let Some(w) = w_fz.upgrade() {
                     apply_settings_to_ui(&w, &s_fz.load());
-                    w.set_status_bar(SharedString::from("儲存設定失敗。"));
                 }
+                show_status(&w_fz, &t_fz, "儲存設定失敗。", true);
             }
         }
     });
 
     let s_set_app = Arc::clone(&store);
     let w_set_app = win.as_weak();
+    let t_set_app = Rc::clone(&status_timer);
     win.on_set_app_profile(move |exe, mode_idx| {
         let res = actions::update_app_profile(s_set_app.as_ref(), exe.as_str(), mode_idx);
         let ok = res.is_ok();
         if let Some(w) = w_set_app.upgrade() {
             refresh_app_profiles_ui(&w, s_set_app.as_ref());
-            match res {
-                Ok(()) => w.set_status_bar(SharedString::from("已更新應用程式設定。")),
-                Err(msg) => w.set_status_bar(SharedString::from(msg)),
-            }
+        }
+        match res {
+            Ok(()) => show_status(&w_set_app, &t_set_app, "已更新應用程式設定。", false),
+            Err(msg) => show_status(&w_set_app, &t_set_app, msg, true),
         }
         ok
     });
 
     let s_rm_app = Arc::clone(&store);
     let w_rm_app = win.as_weak();
+    let t_rm_app = Rc::clone(&status_timer);
     win.on_remove_app_profile(move |exe| {
         let res = actions::update_app_profile(s_rm_app.as_ref(), exe.as_str(), -1);
         if let Some(w) = w_rm_app.upgrade() {
             refresh_app_profiles_ui(&w, s_rm_app.as_ref());
-            match res {
-                Ok(()) => w.set_status_bar(SharedString::from("已移除應用程式設定。")),
-                Err(msg) => w.set_status_bar(SharedString::from(msg)),
-            }
+        }
+        match res {
+            Ok(()) => show_status(&w_rm_app, &t_rm_app, "已移除應用程式設定。", false),
+            Err(msg) => show_status(&w_rm_app, &t_rm_app, msg, true),
         }
     });
 
     let s_imp = Arc::clone(&store);
     let w_imp = win.as_weak();
+    let t_imp = Rc::clone(&status_timer);
     win.on_import_shuangpin(move || {
-        run_import_shuangpin(&w_imp, s_imp.as_ref());
+        run_import_shuangpin(&w_imp, s_imp.as_ref(), &t_imp);
     });
 
     let s_rst = Arc::clone(&store);
     let w_rst = win.as_weak();
+    let t_rst = Rc::clone(&status_timer);
     win.on_reset_shuangpin(move || {
         let msg = actions::reset_shuangpin();
+        let is_err = msg != "已還原為微軟雙拼。";
         if let Some(w) = w_rst.upgrade() {
             apply_settings_to_ui(&w, &s_rst.load());
             refresh_shuangpin_ui(&w);
-            w.set_status_bar(SharedString::from(msg));
         }
+        show_status(&w_rst, &t_rst, msg, is_err);
     });
 
     let w_mem = win.as_weak();

@@ -1,9 +1,14 @@
+use bopomola_engine::api::{
+    Assets, BuildConfig, CandidateConfig, EnglishConfig, KeyConfig, LiveConfig, PunctConfig, ToleranceConfig,
+};
 use bopomola_engine::colloquial::{self, Colloquial};
 use bopomola_engine::engine::{
     capping_overlay_detailed, load_curated_mask, load_lexicon_extra_mode, load_reading_decode, load_word_boosts,
-    AssetMode, LoadError, LoadSource,
+    AssetMode, Engine, Key, KeyKind, Layout, LoadError, LoadSource, Output, ResetMode, HALF_PUNCT_DEFAULT_MASK,
+    MOD_CONTROL, MOD_SHIFT,
 };
 use bopomola_engine::eval::{sha256_hex, Lenient};
+use bopomola_engine::flypy::ShuangpinScheme;
 use bopomola_engine::learn::{context_key, SENTINEL};
 use bopomola_engine::lm::{
     decode_from_fuzzy_scored, history, pool_order, rerank_pool, CappedLexicon, Demote, Lm, Profile, RecurGrams,
@@ -11,8 +16,9 @@ use bopomola_engine::lm::{
 };
 use bopomola_engine::tinylm::{broken_curated_counts, manual_mask, RerankLevel, TinyLm, TinyLmError, TOPK};
 use bopomola_engine::{Syls, BEAM_S1};
+use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 fn root() -> PathBuf {
@@ -384,15 +390,559 @@ fn run_lmidx(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+struct MatrixKey {
+    key: Key,
+    cat: &'static str,
+    producing: bool,
+}
+
+fn shift_label(c: char) -> char {
+    const PLAIN: &[u8] = b"1234567890`-=[]\\;',./";
+    const SHIFT: &[u8] = b"!@#$%^&*()~_+{}|:\"<>?";
+    if c.is_ascii_lowercase() {
+        return c.to_ascii_uppercase();
+    }
+    PLAIN.iter().position(|&b| b == c as u8).map_or(c, |i| SHIFT[i] as char)
+}
+
+fn matrix_key_label(k: Key) -> String {
+    match k.kind {
+        KeyKind::Char => match k.modifiers {
+            0 => k.ch.to_string(),
+            MOD_SHIFT => format!("Shift+{}({})", k.ch, shift_label(k.ch)),
+            MOD_CONTROL => format!("Ctrl+{}", k.ch),
+            m if m == (MOD_CONTROL | MOD_SHIFT) => format!("Ctrl+Shift+{}({})", k.ch, shift_label(k.ch)),
+            m => format!("Mod({m})+{}", k.ch),
+        },
+        KeyKind::Keypad => match k.modifiers {
+            0 => format!("KP_{}", k.ch),
+            MOD_SHIFT => format!("Shift+KP_{}", k.ch),
+            m => format!("Mod({m})+KP_{}", k.ch),
+        },
+        KeyKind::Space => "Space".into(),
+        KeyKind::Enter => if k.modifiers == MOD_SHIFT { "Shift+Enter" } else { "Enter" }.into(),
+        KeyKind::Backspace => "Backspace".into(),
+        KeyKind::Delete => "Delete".into(),
+        KeyKind::Esc => "Esc".into(),
+        KeyKind::Left => "Left".into(),
+        KeyKind::Right => "Right".into(),
+        KeyKind::Up => "Up".into(),
+        KeyKind::Down => "Down".into(),
+        KeyKind::Home => "Home".into(),
+        KeyKind::End => "End".into(),
+        KeyKind::Tab => if k.modifiers == MOD_SHIFT { "Shift+Tab" } else { "Tab" }.into(),
+        KeyKind::PageUp => "PageUp".into(),
+        KeyKind::PageDown => "PageDown".into(),
+    }
+}
+
+fn is_han(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x2A6DF | 0x2A700..=0x2EBEF
+            | 0x30000..=0x3134F | 0x2F800..=0x2FA1F | 0x3007
+    )
+}
+
+fn is_tone_key(layout: Layout, ch: char) -> bool {
+    match layout {
+        Layout::Standard => matches!(ch, '6' | '3' | '4' | '7'),
+        Layout::Eten => matches!(ch, '2' | '3' | '4' | '1'),
+        _ => false,
+    }
+}
+
+fn k1_role(layout: Layout, ch: char) -> &'static str {
+    if let Some((col, _)) = layout.symbol_of(ch) {
+        ["initial", "medial", "final"][col.min(2)]
+    } else if is_tone_key(layout, ch) {
+        "tone"
+    } else {
+        "other"
+    }
+}
+
+const MAIN_CHARS: &str = "1234567890abcdefghijklmnopqrstuvwxyz`-=[]\\;',./";
+
+fn build_k1_keys(layout: Layout) -> Vec<Key> {
+    MAIN_CHARS
+        .chars()
+        .filter(|&c| layout.symbol_of(c).is_some() || is_tone_key(layout, c))
+        .map(|c| Key::ch(c, 0))
+        .collect()
+}
+
+fn build_k2_keys() -> Vec<MatrixKey> {
+    let mut out = Vec::new();
+    for c in MAIN_CHARS.chars() {
+        out.push(MatrixKey { key: Key::ch(c, 0), cat: "plain_char", producing: true });
+    }
+    for c in MAIN_CHARS.chars() {
+        let cat = if c.is_ascii_alphabetic() { "shift_alpha" } else { "shift_punct" };
+        out.push(MatrixKey { key: Key::ch(c, MOD_SHIFT), cat, producing: true });
+    }
+    for c in ['\\', ',', '.', ';', '\'', '[', ']'] {
+        out.push(MatrixKey { key: Key::ch(c, MOD_CONTROL), cat: "ctrl_punct", producing: true });
+    }
+    for c in ['1', '/', ';', '[', ']'] {
+        out.push(MatrixKey { key: Key::ch(c, MOD_CONTROL | MOD_SHIFT), cat: "ctrl_shift_punct", producing: true });
+    }
+    for kind in [
+        KeyKind::Space,
+        KeyKind::Enter,
+        KeyKind::Backspace,
+        KeyKind::Delete,
+        KeyKind::Esc,
+        KeyKind::Left,
+        KeyKind::Right,
+        KeyKind::Up,
+        KeyKind::Down,
+        KeyKind::Home,
+        KeyKind::End,
+        KeyKind::Tab,
+    ] {
+        out.push(MatrixKey { key: Key::new(kind), cat: "special", producing: false });
+    }
+    for kind in [KeyKind::Enter, KeyKind::Tab] {
+        out.push(MatrixKey { key: Key { kind, ch: '\0', modifiers: MOD_SHIFT }, cat: "special", producing: false });
+    }
+    for c in ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '+', '-', '.', '/'] {
+        out.push(MatrixKey { key: Key::keypad(c, 0), cat: "keypad", producing: true });
+    }
+    out.push(MatrixKey { key: Key::keypad('+', MOD_SHIFT), cat: "shift_keypad", producing: true });
+    out
+}
+
+fn default_live_config(key_scheme: u32, english: bool) -> LiveConfig {
+    LiveConfig {
+        keys: KeyConfig { key_scheme, space_behavior: 0, ctrl_punct: false },
+        punct: PunctConfig { punct_layout: 0, half_punct_mask: HALF_PUNCT_DEFAULT_MASK },
+        candidates: CandidateConfig { vertical: true, forward: false, prediction: true, abbreviation: false },
+        english: EnglishConfig {
+            enabled: english,
+            reversal_guard: true,
+            key_order: true,
+            overwrite: false,
+            raw_preedit: false,
+        },
+        tolerance: ToleranceConfig { fuzzy: 0, tone3_sandhi: true },
+        shuangpin: ShuangpinScheme::builtin_microsoft(),
+        rerank: None,
+        demote_sensitive: true,
+        profile: Profile::Chat,
+    }
+}
+
+fn seed_mid_state(eng: &mut Engine, layout: Layout) -> Result<String, String> {
+    let keys: &[char] = match layout {
+        Layout::Standard => &['j', 'i', '3'],
+        Layout::Eten => &['x', 'o', '3'],
+        _ => return Err("unsupported layout for mid state".into()),
+    };
+    let mut last = String::new();
+    for &c in keys {
+        let o = eng.key(Key::ch(c, 0)).map_err(|e| format!("mid seed failed: {e:?}"))?;
+        if !o.commit.is_empty() {
+            return Err("unexpected commit while seeding mid state".into());
+        }
+        last = o.preedit;
+    }
+    if last.is_empty() || !last.chars().any(is_han) {
+        return Err(format!("mid seed produced unexpected preedit: {last:?}"));
+    }
+    Ok(last)
+}
+
+fn tsv_escape(s: &str) -> String {
+    s.replace('\t', "\\t").replace('\r', "\\r").replace('\n', "\\n")
+}
+
+fn is_digit_alpha(c: char) -> bool {
+    c.is_ascii_digit() || matches!(c, '.' | '/' | '-')
+}
+
+fn classify_1key(ms: bool, baseline: &str, mk: &MatrixKey, out1: &Output) -> Vec<&'static str> {
+    let mut flags = Vec::new();
+    let is_ms_backtick = ms && mk.key.kind == KeyKind::Char && mk.key.modifiers == 0 && mk.key.ch == '`';
+    if baseline.is_empty() {
+        if mk.producing
+            && !is_ms_backtick
+            && out1.handled
+            && out1.commit.is_empty()
+            && out1.preedit.is_empty()
+            && out1.selected.is_none()
+        {
+            flags.push("EMPTY_SWALLOW_NOOP");
+        }
+    } else if !out1.handled {
+        flags.push("PASSTHROUGH_WHILE_COMPOSING");
+    }
+    flags
+}
+
+fn classify_2key(
+    layout: Layout,
+    ms: bool,
+    baseline: &str,
+    k1: Key,
+    mk2: &MatrixKey,
+    out1: &Output,
+    out2: &Output,
+) -> Vec<&'static str> {
+    let mut flags = Vec::new();
+    let total = format!("{}{}{}", out1.commit, out2.commit, out2.preedit);
+    let delta = total.strip_prefix(baseline).unwrap_or(&total);
+    let pend1 = out1.preedit.strip_prefix(baseline).unwrap_or(&out1.preedit);
+    let k2 = mk2.key;
+    let k2_is_zy_or_tone = k2.kind == KeyKind::Char
+        && k2.modifiers == 0
+        && (layout.symbol_of(k2.ch).is_some() || is_tone_key(layout, k2.ch));
+    let is_ms_backtick = ms && k2.kind == KeyKind::Char && k2.modifiers == 0 && k2.ch == '`';
+
+    if (!out1.preedit.is_empty() || out1.selected.is_some()) && !out2.handled {
+        flags.push("PASSTHROUGH_WHILE_COMPOSING");
+    }
+    if out2.handled
+        && out2.commit.is_empty()
+        && out2.preedit == out1.preedit
+        && out2.cursor_utf16 == out1.cursor_utf16
+        && out2.selected == out1.selected
+        && mk2.producing
+        && !is_ms_backtick
+        && !(k2 == k1 && layout.symbol_of(k1.ch).is_some())
+    {
+        flags.push("SWALLOW_NOOP");
+    }
+    if out1.commit.is_empty()
+        && !pend1.is_empty()
+        && mk2.producing
+        && !k2_is_zy_or_tone
+        && out2.handled
+        && delta != pend1
+        && delta.chars().count() <= 1
+        && !delta.chars().any(is_han)
+    {
+        flags.push(if !k1.ch.is_ascii_alphabetic() { "DROP_K1_OVERLAP" } else { "DROP_K1_ZHUYIN" });
+    }
+    if k1.kind == KeyKind::Char
+        && k1.modifiers == 0
+        && k2.kind == KeyKind::Char
+        && k2.modifiers == 0
+        && !k1.ch.is_ascii_alphabetic()
+        && !k2.ch.is_ascii_alphabetic()
+        && delta.chars().any(is_han)
+    {
+        flags.push(if is_digit_alpha(k1.ch) && is_digit_alpha(k2.ch) { "DIGIT_TO_HAN" } else { "SYM_TO_HAN" });
+    }
+    flags
+}
+
+fn parse_csv_set<T: Copy>(raw: &str, name: &str, parse: impl Fn(&str) -> Option<T>) -> Result<Vec<T>, String> {
+    let mut out = Vec::new();
+    for item in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        out.push(parse(item).ok_or_else(|| format!("invalid {name} value: {item}"))?);
+    }
+    if out.is_empty() {
+        return Err(format!("empty {name} list"));
+    }
+    Ok(out)
+}
+
+fn open_tsv_writer(path: &Option<PathBuf>, header: &str) -> Result<Option<BufWriter<fs::File>>, String> {
+    let Some(p) = path else { return Ok(None) };
+    if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    let mut w = BufWriter::new(fs::File::create(p).map_err(|e| format!("cannot create {}: {e}", p.display()))?);
+    w.write_all(header.as_bytes()).map_err(|e| format!("write error: {e}"))?;
+    Ok(Some(w))
+}
+
+struct SliceResult {
+    layout_name: &'static str,
+    scheme_name: &'static str,
+    state: &'static str,
+    rows: usize,
+    anoms: usize,
+    counts: BTreeMap<&'static str, usize>,
+    samples: BTreeMap<&'static str, Vec<String>>,
+    full_lines: String,
+    anom_lines: String,
+}
+
+impl SliceResult {
+    fn record(
+        &mut self,
+        flags: &[&'static str],
+        sample: impl Fn() -> String,
+        line: impl FnOnce(&str) -> String,
+        want_full: bool,
+        want_anom: bool,
+    ) {
+        if !flags.is_empty() {
+            self.anoms += 1;
+            let mut cached: Option<String> = None;
+            for &f in flags {
+                *self.counts.entry(f).or_insert(0) += 1;
+                let s = self.samples.entry(f).or_default();
+                if s.len() < 8 {
+                    s.push(cached.get_or_insert_with(&sample).clone());
+                }
+            }
+        }
+        if want_full || (want_anom && !flags.is_empty()) {
+            let flags_str = flags.join(",");
+            let row = line(&flags_str);
+            if want_full {
+                self.full_lines.push_str(&row);
+            }
+            if want_anom && !flags.is_empty() {
+                self.anom_lines.push_str(&row);
+            }
+        }
+        self.rows += 1;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_slice(
+    assets: &Assets,
+    layout: Layout,
+    scheme: u32,
+    state: &'static str,
+    english: bool,
+    k2_list: &[MatrixKey],
+    want_full: bool,
+    want_anom: bool,
+) -> Result<SliceResult, String> {
+    let layout_name = if layout == Layout::Eten { "eten" } else { "standard" };
+    let scheme_name = if scheme == 1 { "ms" } else { "mac" };
+    let mut eng = Engine::from_assets(assets, &BuildConfig::new(layout, 0), &default_live_config(scheme, english))
+        .map_err(|e| format!("failed to build engine ({layout_name}/{scheme_name}): {e:?}"))?;
+    let k1_list = build_k1_keys(layout);
+    let mut res = SliceResult {
+        layout_name,
+        scheme_name,
+        state,
+        rows: 0,
+        anoms: 0,
+        counts: BTreeMap::new(),
+        samples: BTreeMap::new(),
+        full_lines: String::new(),
+        anom_lines: String::new(),
+    };
+
+    for mk1 in k2_list {
+        let _ = eng.reset(ResetMode::Discard);
+        let _ = eng.set_prediction(matches!(mk1.key.kind, KeyKind::Tab | KeyKind::Down | KeyKind::Space));
+        let baseline = if state == "mid" { seed_mid_state(&mut eng, layout)? } else { String::new() };
+        let out1 = eng.key(mk1.key).map_err(|e| format!("1-key error: {e:?}"))?;
+        let flags = classify_1key(scheme == 1, &baseline, mk1, &out1);
+        let k1_lbl = matrix_key_label(mk1.key);
+        let role =
+            if mk1.key.kind == KeyKind::Char && mk1.key.modifiers == 0 { k1_role(layout, mk1.key.ch) } else { mk1.cat };
+        res.record(
+            &flags,
+            || format!("{k1_lbl} -> commit={:?} preedit={:?}", out1.commit, out1.preedit),
+            |fs| {
+                let total = format!("{}{}", out1.commit, out1.preedit);
+                format!(
+                    "{layout_name}\t{scheme_name}\t{state}\t1\t{}\t{role}\t\t\t{}\t{}\t{}\t\t\t\t{}\t{fs}\n",
+                    tsv_escape(&k1_lbl),
+                    u8::from(out1.handled),
+                    tsv_escape(&out1.commit),
+                    tsv_escape(&out1.preedit),
+                    tsv_escape(&total),
+                )
+            },
+            want_full,
+            want_anom,
+        );
+    }
+
+    for &k1 in &k1_list {
+        let k1_lbl = matrix_key_label(k1);
+        let role = k1_role(layout, k1.ch);
+        for mk2 in k2_list {
+            let _ = eng.reset(ResetMode::Discard);
+            let _ = eng.set_prediction(false);
+            let baseline = if state == "mid" { seed_mid_state(&mut eng, layout)? } else { String::new() };
+            if matches!(mk2.key.kind, KeyKind::Tab | KeyKind::Down | KeyKind::Space) {
+                let _ = eng.set_prediction(true);
+            }
+            let out1 = eng.key(k1).map_err(|e| format!("k1 error: {e:?}"))?;
+            let out2 = eng.key(mk2.key).map_err(|e| format!("k2 error: {e:?}"))?;
+            let flags = classify_2key(layout, scheme == 1, &baseline, k1, mk2, &out1, &out2);
+            let k2_lbl = matrix_key_label(mk2.key);
+            res.record(
+                &flags,
+                || {
+                    format!(
+                        "{k1_lbl} + {k2_lbl} -> p1={:?} => c2={:?} p2={:?}",
+                        out1.preedit, out2.commit, out2.preedit
+                    )
+                },
+                |fs| {
+                    let total = format!("{}{}{}", out1.commit, out2.commit, out2.preedit);
+                    format!(
+                        "{layout_name}\t{scheme_name}\t{state}\t2\t{}\t{role}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{fs}\n",
+                        tsv_escape(&k1_lbl),
+                        tsv_escape(&k2_lbl),
+                        mk2.cat,
+                        u8::from(out1.handled),
+                        tsv_escape(&out1.commit),
+                        tsv_escape(&out1.preedit),
+                        u8::from(out2.handled),
+                        tsv_escape(&out2.commit),
+                        tsv_escape(&out2.preedit),
+                        tsv_escape(&total),
+                    )
+                },
+                want_full,
+                want_anom,
+            );
+        }
+    }
+
+    Ok(res)
+}
+
+fn run_keymatrix(args: &[String]) -> Result<(), String> {
+    const USAGE: &str = "usage: shanjie-eval keymatrix [--data DIR] [--layout standard,eten] [--scheme ms,mac] [--state empty,mid] [--english on|off] [--out FILE] [--anomalies FILE]";
+    const HEADER: &str = "layout\tscheme\tstate\tarity\tk1\tk1_role\tk2\tk2_cat\thandled1\tcommit1\tpreedit1\thandled2\tcommit2\tpreedit2\ttotal_text\tflags\n";
+    let d = root().join("dist");
+    let mut data_dir =
+        if d.join("data/lexicon").is_dir() && d.join("data/lm/bigram.sjlm").is_file() { d } else { root() };
+    let mut layouts = vec![Layout::Standard, Layout::Eten];
+    let mut schemes = vec![1u32, 0u32];
+    let mut states = vec!["empty", "mid"];
+    let mut english = true;
+    let mut out_path: Option<PathBuf> = None;
+    let mut anom_path: Option<PathBuf> = None;
+
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut val = || it.next().cloned().ok_or_else(|| format!("{a}: missing value"));
+        match a.as_str() {
+            "--data" => data_dir = PathBuf::from(val()?),
+            "--layout" => {
+                layouts = parse_csv_set(&val()?, "--layout", |s| match s {
+                    "standard" => Some(Layout::Standard),
+                    "eten" => Some(Layout::Eten),
+                    _ => None,
+                })?;
+            }
+            "--scheme" => {
+                schemes = parse_csv_set(&val()?, "--scheme", |s| match s {
+                    "ms" => Some(1),
+                    "mac" => Some(0),
+                    _ => None,
+                })?;
+            }
+            "--state" => {
+                states = parse_csv_set(&val()?, "--state", |s| match s {
+                    "empty" => Some("empty"),
+                    "mid" => Some("mid"),
+                    _ => None,
+                })?;
+            }
+            "--english" => {
+                english = match val()?.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    other => return Err(format!("invalid --english value: {other}")),
+                };
+            }
+            "--out" => out_path = Some(PathBuf::from(val()?)),
+            "--anomalies" => anom_path = Some(PathBuf::from(val()?)),
+            "--help" | "-h" => {
+                println!("{USAGE}");
+                return Ok(());
+            }
+            _ => return Err(format!("unknown argument {a}; {USAGE}")),
+        }
+    }
+
+    let assets = Assets::load(&data_dir, AssetMode::SpeedFirst)
+        .map_err(|e| format!("failed to load assets from {}: {e:?}", data_dir.display()))?;
+    let mut full_writer = open_tsv_writer(&out_path, HEADER)?;
+    let mut anom_writer = open_tsv_writer(&anom_path, HEADER)?;
+    let k2_list = build_k2_keys();
+    let (want_full, want_anom) = (full_writer.is_some(), anom_writer.is_some());
+
+    let mut jobs = Vec::new();
+    for &layout in &layouts {
+        for &scheme in &schemes {
+            for &state in &states {
+                jobs.push((layout, scheme, state));
+            }
+        }
+    }
+
+    let results: Vec<Result<SliceResult, String>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = jobs
+            .into_iter()
+            .map(|(layout, scheme, state)| {
+                let assets_ref = assets.as_ref();
+                let k2_ref = k2_list.as_slice();
+                scope
+                    .spawn(move || eval_slice(assets_ref, layout, scheme, state, english, k2_ref, want_full, want_anom))
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("worker thread panicked".into()))).collect()
+    });
+
+    let (mut total_rows, mut total_anoms) = (0usize, 0usize);
+    for res in results {
+        let r = res?;
+        total_rows += r.rows;
+        total_anoms += r.anoms;
+        if let Some(w) = full_writer.as_mut() {
+            w.write_all(r.full_lines.as_bytes()).map_err(|e| format!("write error: {e}"))?;
+        }
+        if let Some(w) = anom_writer.as_mut() {
+            w.write_all(r.anom_lines.as_bytes()).map_err(|e| format!("write error: {e}"))?;
+        }
+        println!("== {} / {} / {} (rows={}) ==", r.layout_name, r.scheme_name, r.state, r.rows);
+        if r.counts.is_empty() {
+            println!("  (no flagged edge cases)");
+        } else {
+            for (flag, n) in &r.counts {
+                println!("  {flag}: {n}");
+                if let Some(ex) = r.samples.get(flag) {
+                    for e in ex {
+                        println!("    - {e}");
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(mut w) = full_writer {
+        w.flush().map_err(|e| format!("flush error: {e}"))?;
+    }
+    if let Some(mut w) = anom_writer {
+        w.flush().map_err(|e| format!("flush error: {e}"))?;
+    }
+    println!(
+        "Total rows: {total_rows}, flagged rows: {total_anoms}{}{}",
+        out_path.as_ref().map_or(String::new(), |p| format!(", matrix={}", p.display())),
+        anom_path.as_ref().map_or(String::new(), |p| format!(", anomalies={}", p.display())),
+    );
+    Ok(())
+}
+
 fn run() -> Result<(), String> {
     let all: Vec<String> = std::env::args().skip(1).collect();
     match all.first().map(String::as_str) {
         Some("lexbin") => run_lexbin(&all[1..]),
         Some("predidx") => run_predidx(&all[1..]),
         Some("lmidx") => run_lmidx(&all[1..]),
+        Some("keymatrix") => run_keymatrix(&all[1..]),
         _ if all.iter().any(|a| a == "--lm") => run_lm(&all),
         _ => Err(
-            "usage: shanjie-eval (lexbin|predidx|lmidx) build ... | shanjie-eval --lm FILE --profile chat|formal --dev N [--rowstats FILE]"
+            "usage: shanjie-eval (lexbin|predidx|lmidx) build ... | shanjie-eval keymatrix ... | shanjie-eval --lm FILE --profile chat|formal --dev N [--rowstats FILE]"
                 .into(),
         ),
     }

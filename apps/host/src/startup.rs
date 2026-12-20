@@ -32,6 +32,23 @@ pub fn has_debug_trace_flag(args: &[String]) -> bool {
         .is_some_and(|v| matches!(v.to_str(), Some("1" | "true" | "TRUE" | "yes" | "on")))
 }
 
+const PASSWORD_MANAGER_EXES: [&str; 10] = [
+    "1password.exe",
+    "bitwarden.exe",
+    "keepassxc.exe",
+    "keepass.exe",
+    "enpass.exe",
+    "dashlane.exe",
+    "lastpass.exe",
+    "protonpass.exe",
+    "roboform.exe",
+    "nordpass.exe",
+];
+
+pub fn is_password_manager_exe(clean_lower: &str) -> bool {
+    PASSWORD_MANAGER_EXES.contains(&clean_lower)
+}
+
 /// Executable basenames unconditionally excluded from `ToggleThisAppChat` and `app_chat_state` (WIN-W12 S3):
 /// the 10 password managers plus `bopomola-mini-settings.exe` and `bopomola-mini-host.exe`.
 pub const APP_CHAT_BLOCKED_EXES: [&str; 12] = [

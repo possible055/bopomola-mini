@@ -1,7 +1,7 @@
-// Compiles the Slint UI and embeds pure-Rust UTF-16LE `VS_VERSION_INFO` and icon into `bopomola-mini-settings.exe` on MSVC Windows.
-
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=ui/theme.slint");
+    println!("cargo:rerun-if-changed=ui/components.slint");
     println!("cargo:rerun-if-changed=ui/settings.slint");
     println!("cargo:rerun-if-changed=ui/general.slint");
     println!("cargo:rerun-if-changed=ui/candidates.slint");
@@ -15,6 +15,7 @@ fn main() {
     slint_build::compile("ui/settings.slint").expect("compile Slint UI");
 
     let (ver_str, ver_tuple) = bopomola_winres::env_version();
+    println!("cargo:rustc-env=SHANJIE_BUILD_VERSION={ver_str}");
     let msvc = std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|v| v == "windows")
         && std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|v| v == "msvc");
     if msvc {
