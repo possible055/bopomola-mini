@@ -557,7 +557,7 @@ impl Lm {
             }
             out
         };
-        let (succ, succ_cnt) = if deg > 0 && deg <= MAX_SUCC_MAT {
+        let (succ, succ_cnt) = if self.raw.bytes().is_none() && deg > 0 && deg <= MAX_SUCC_MAT {
             match &self.layout {
                 LmLayout::V1 { nxt_off, cnt_off, .. } => (Some(read_u32_vec(*nxt_off)), Some(read_u32_vec(*cnt_off))),
                 LmLayout::V2 { edges_off, cnt_ov_idx_off, cnt_ov_val_off, n_ov_cnt, .. } => {
@@ -667,7 +667,7 @@ impl Lm {
             (None, None)
         };
         let pc_row = if ctx.cv != NO_CLASS {
-            self.classes.as_ref().map(|c| {
+            self.classes.as_ref().filter(|c| c.raw.bytes().is_none()).map(|c| {
                 let mut row = Vec::with_capacity(c.k3);
                 let mut buf = [0u8; 4096];
                 let base = c.pc_off + 8 * (ctx.cv as usize * c.k3);

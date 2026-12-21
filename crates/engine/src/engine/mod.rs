@@ -199,6 +199,10 @@ pub struct Output {
 }
 
 impl Shared {
+    pub(crate) fn tinylm(&self) -> Option<&TinyLm> {
+        self.tinylm.as_deref()
+    }
+
     pub fn tinylm_backend(&self) -> crate::tinylm::LogitsBackend {
         self.tinylm.as_ref().map_or(crate::tinylm::LogitsBackend::Plain, |t| t.logits_backend())
     }

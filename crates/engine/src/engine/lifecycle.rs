@@ -417,11 +417,20 @@ impl Engine {
     }
 
     pub fn load_tinylm_with_onednn(&mut self, path: &Path, onednn_dll: Option<&Path>) -> Result<(), EngineError> {
+        use crate::tinylm::InferenceBackend;
+        self.load_tinylm_with_backend(path, onednn_dll.map_or(InferenceBackend::Rust, InferenceBackend::OneDnn))
+    }
+
+    pub(crate) fn load_tinylm_with_backend(
+        &mut self,
+        path: &Path,
+        request: crate::tinylm::InferenceBackend<'_>,
+    ) -> Result<(), EngineError> {
         self.catch_up_pred();
         self.invalidate();
         let st = self.lm.as_ref().ok_or(EngineError::LoadFailed)?;
-        let model = TinyLm::load_paired_mode_with_onednn(path, &st.lm, self.asset_mode, onednn_dll)
-            .map_err(|_| EngineError::LoadFailed)?;
+        let model =
+            TinyLm::load_with_backend(path, &st.lm, self.asset_mode, request).map_err(|_| EngineError::LoadFailed)?;
         self.set_tinylm(Some(Arc::new(model)));
         Ok(())
     }
@@ -518,6 +527,7 @@ impl Engine {
     /// or generation counters (`SEC-3A-03`, `docs/spec/c-abi.md` §5.4).
     pub fn trim_memory(&mut self) {
         crate::block_cache::purge_all();
+        crate::predict::trim_seen_pool();
         if let Some(t) = &self.tinylm {
             t.trim_memory();
         }

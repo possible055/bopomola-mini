@@ -152,29 +152,5 @@ pub(in crate::tinylm) fn valid_params((alpha, tau, delta): (f64, f64, f64)) -> b
     alpha.is_finite() && !tau.is_nan() && (0.0..=MAX_DELTA).contains(&delta)
 }
 
-/// How the matrix products and the tanh / exp vectors are computed (`Plain` is the portable exact fallback path).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Backend {
-    Plain,
-    OneDnn,
-}
-
-impl Backend {
-    pub const DEFAULT: Backend = Backend::Plain;
-}
-
-/// Which logits matrix-multiply backend a loaded [`TinyLm`] uses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LogitsBackend {
-    Plain,
-    OneDnn,
-}
-
-impl LogitsBackend {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            LogitsBackend::Plain => "plain",
-            LogitsBackend::OneDnn => "onednn",
-        }
-    }
-}
+pub use compute::backend::{ActiveBackend, Backend, BackendFallback, InferenceBackend};
+pub use Backend as LogitsBackend;

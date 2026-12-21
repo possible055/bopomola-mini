@@ -522,9 +522,19 @@ fn words_learned_while_a_rebuilt_engine_waits_are_kept() {
 }
 
 #[test]
-fn asset_mode_waits_for_a_host_restart() {
+fn asset_mode_and_backend_wait_for_a_host_restart() {
     let (svc, store) = make_service(Settings::default());
     let before = svc.client_config().config_gen;
+    store.write(SettingKey::InferenceBackend, 2).unwrap();
+    svc.on_settings_changed();
+    assert!(matches!(
+        svc.handle(1, ClientMsg::GetBackend, &ConnAuth::default()),
+        Some(ServerMsg::Backend { active: proto::ActiveBackend::Rust, issue: proto::BackendIssue::None })
+    ));
+    assert!(svc
+        .handle(1, ClientMsg::GetBackend, &ConnAuth { may_menu_action: false, ..ConnAuth::default() })
+        .is_none());
+    assert_eq!(svc.client_config().config_gen, before);
     store.write(SettingKey::AssetMode, 0).unwrap();
     svc.on_settings_changed();
     assert_eq!(svc.client_config().config_gen, before, "no engine is rebuilt for a setting it cannot apply");

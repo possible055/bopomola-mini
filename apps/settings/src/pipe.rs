@@ -194,14 +194,22 @@ fn connect_and_hello_detailed(me: &Facts) -> Result<(Pipe, u64, ClientConfig), O
     }
 }
 
-fn connect_and_hello(me: &Facts) -> Option<(Pipe, u64, ClientConfig)> {
-    connect_and_hello_detailed(me).ok()
+pub type BackendStatus = (proto::ActiveBackend, proto::BackendIssue);
+
+pub fn host_status(me: &Facts) -> Option<(ClientConfig, Option<BackendStatus>)> {
+    let (pipe, seq, cfg) = connect_and_hello_detailed(me).ok()?;
+    Some((cfg, backend(&pipe, seq + 1)))
 }
 
-/// Fetches the host's latest `ClientConfig` (including live `learning_status_flags`) from `ServerMsg::Welcome`.
-pub fn get_config(me: &Facts) -> Option<ClientConfig> {
-    let (_pipe, _seq, cfg) = connect_and_hello(me)?;
-    Some(cfg)
+fn backend(pipe: &Pipe, seq: u64) -> Option<BackendStatus> {
+    let deadline = Some(Instant::now() + TIMEOUT);
+    let req = proto::encode_client(seq, &ClientMsg::GetBackend)?;
+    pipe.write_all(&req, deadline).ok()?;
+    let frame = pipe.read_frame(deadline).ok()?;
+    match proto::decode_server(&frame)? {
+        (s, ServerMsg::Backend { active, issue }) if s == seq => Some((active, issue)),
+        _ => None,
+    }
 }
 
 /// Sends `T_CLEAR_LEARNING` to the host, distinguishing `ERROR_FILE_NOT_FOUND` (host not running)

@@ -368,8 +368,12 @@ pub fn run(launch: Launch, force_debug_trace: bool) -> ! {
     let res_before_load = sample_process_resources();
     let t_assets = Instant::now();
     let onednn_dll = dir.join("dnnl.dll");
-    let assets = Assets::load_with_onednn(&dir, config::asset_mode_of(initial.asset_mode), Some(&onednn_dll))
+    let cache = if initial.inference_backend == 2 { learn_lock::cache_dir() } else { None };
+    let backend =
+        config::inference_backend(initial.inference_backend, &onednn_dll, cache.as_ref().map(|d| d.path.as_path()));
+    let assets = Assets::load_with_backend(&dir, config::asset_mode_of(initial.asset_mode), backend)
         .unwrap_or_else(|e| exit_load("Assets", e));
+    drop(cache);
     let assets_load_us = t_assets.elapsed().as_micros() as u64;
 
     let (_host_lock, learning_dir) = match learn_lock::acquire_default() {

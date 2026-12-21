@@ -38,6 +38,35 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
+pub(crate) struct CacheDir {
+    pub path: PathBuf,
+    _guards: [OwnedHandle; 3],
+}
+
+pub(crate) fn cache_dir() -> Option<CacheDir> {
+    let mut path = local_app_data()?;
+    let base =
+        fs::open_nolink(&path, FILE_READ_ATTRIBUTES.0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, true)?;
+    if !disk_dir_is_plain(base.0) {
+        return None;
+    }
+    let sids = CallerSids::current()?;
+    let mut pin = |name: &str| {
+        path.push(name);
+        if let Err(e) = std::fs::create_dir(&path) {
+            if e.kind() != std::io::ErrorKind::AlreadyExists {
+                return None;
+            }
+        }
+        let h =
+            fs::open_nolink(&path, FILE_READ_ATTRIBUTES.0 | READ_CONTROL.0, FILE_SHARE_READ | FILE_SHARE_WRITE, true)?;
+        (disk_dir_is_plain(h.0) && sids.owns(&fs::handle_owner_sid(h.0)?)).then_some(h)
+    };
+    let app = pin(IDS.data_dir)?;
+    let cache = pin("cache")?;
+    Some(CacheDir { path, _guards: [base, app, cache] })
+}
+
 pub const LOCK_FILE_NAME: &str = "host.lock";
 pub const LEARNING_SUBDIR: &str = "learning";
 

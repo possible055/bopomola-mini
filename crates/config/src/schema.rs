@@ -316,6 +316,7 @@ define_settings! {
     CandidateSize, candidate_size, VAL_CANDIDATE_SIZE = "CandidateSize" : enum_u8(CANDIDATE_SIZE_MAX) = 0;
     ModeHint, mode_hint, VAL_MODE_HINT = "ModeHint" : bool = true;
 
+    InferenceBackend, inference_backend, VAL_INFERENCE_BACKEND = "InferenceBackend" : enum_u8(2) = 0;
     AssetMode, asset_mode, VAL_ASSET_MODE = "AssetMode" : enum_u8(ASSET_MODE_MAX) = 1;
     DebugTrace, debug_trace, VAL_DEBUG_TRACE = "DebugTrace" : bool = false;
 }
@@ -375,6 +376,11 @@ mod tests {
         assert!(s.prediction);
         assert!(s.mode_hint);
         assert_eq!(s.asset_mode, 1);
+        assert_eq!(s.inference_backend, 0);
+        for v in 0..=2 {
+            assert_eq!(sanitize_value(SettingKey::InferenceBackend, v), v);
+        }
+        assert_eq!(sanitize_value(SettingKey::InferenceBackend, 3), 0);
         assert_eq!(s.packs_mask(), 29);
         for k in SettingKey::ALL {
             assert_eq!(sanitize_value(k, s.get(k)), s.get(k), "key {k:?}");

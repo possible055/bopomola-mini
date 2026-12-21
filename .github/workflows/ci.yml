@@ -21,7 +21,7 @@ jobs:
   checks:
     name: Checks & Tests
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,9 +67,51 @@ jobs:
         shell: pwsh
         run: cargo test --locked -p bopomola-engine --test smoke --test index_build
 
-      - name: Test engine units and models
+      - name: Test engine units (fast)
         shell: pwsh
-        run: cargo test --locked -p bopomola-engine --lib --test models
+        run: >-
+          cargo test --locked -p bopomola-engine --lib --
+          --skip loads_in_any_order_repeated_or_retried_give_the_same_engine
+          --skip digit_table_flat_equals_hashmap_oracle
+          --skip lp_z_split_equals_the_whole_bucket_sum
+          --skip what_the_tables_keep_resident_is_under_8_mib
+
+  engine-heavy:
+    name: Engine Oracle & Model Tests
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: engine-release-tests
+
+      - name: Fetch and verify models
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/fetch-models.ps1
+
+      - name: Test engine oracle & memory cases (release)
+        shell: pwsh
+        run: >-
+          cargo test --release --locked -p bopomola-engine --lib --
+          loads_in_any_order_repeated_or_retried_give_the_same_engine
+          digit_table_flat_equals_hashmap_oracle
+          lp_z_split_equals_the_whole_bucket_sum
+          what_the_tables_keep_resident_is_under_8_mib
+
+      - name: Test engine models integration (release)
+        shell: pwsh
+        run: cargo test --release --locked -p bopomola-engine --test models
 
   wow64:
     name: WOW64 TIP

@@ -1,13 +1,14 @@
 use crate::lexicon::binary::digits::{DigitTable, ShardedWords};
 use crate::lm::{Lm, Scoring};
 use crate::predict::index::{Ent, Hit, Index};
-use crate::predict::query::{known_row, tiered};
+use crate::predict::query::{known_row, tiered_in};
 use crate::predict::{Mode, Unit};
 use crate::{Lexicon, WordBuf};
 use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
+use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
 /// What the row of the digit context needs of a word when no syllable is unfinished: its best entry (`lex.by_word` of the baseline).
@@ -482,6 +483,7 @@ pub(crate) fn predict_digits_capped(
     units: &[Unit],
     limit: usize,
     max_chars: Option<usize>,
+    cancel: Option<(&AtomicU64, u64)>,
 ) -> Vec<(String, f64, Vec<String>)> {
     let cfg = cfg.into();
     if units.is_empty() {
@@ -500,7 +502,7 @@ pub(crate) fn predict_digits_capped(
         let p = table.p_w_given_vd(&word, v, lm.unigram_back(cfg, (e.wid != u32::MAX).then_some(e.wid), e.lp));
         Some((tier, if p > 0.0 { cfg.lam * p.log10() + (1.0 - cfg.lam) * e.lp } else { f64::NEG_INFINITY }))
     };
-    tiered(idx, units, Mode::P, limit, max_chars, |_, _| true, classify)
+    tiered_in(idx, units, Mode::P, limit, max_chars, cancel, |_, _| true, classify)
         .into_iter()
         .map(|(h, s, _)| (idx.hword(h).to_string(), s, idx.reading_names(h)))
         .collect()

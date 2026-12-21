@@ -251,6 +251,17 @@ impl PosBuf {
     }
 }
 
+struct StreamBuf {
+    pos_buf: PosBuf,
+    ent_win: EntWindow,
+}
+
+impl StreamBuf {
+    fn new(bucket_len: usize, total_ents: usize) -> Self {
+        Self { pos_buf: PosBuf::new(), ent_win: EntWindow::new(bucket_len, total_ents) }
+    }
+}
+
 /// The entries of the two parts' position lists in index order: a merge of two sorted runs, the core's entries of a replaced reading left out.
 /// The layer's entries are few and the core's many, so the core's run before the layer's next entry is found by a galloping search and
 /// then handed out without a comparison.
@@ -267,8 +278,7 @@ pub(in crate::predict) struct Merge<'i> {
     /// How many of the core's next entries come before the layer's next entry.
     run: usize,
     pub(in crate::predict) use_stream: bool,
-    pos_buf: PosBuf,
-    ent_win: EntWindow,
+    stream: Option<Box<StreamBuf>>,
 }
 
 impl<'i> Iterator for Merge<'i> {
@@ -283,7 +293,7 @@ impl<'i> Merge<'i> {
     fn new(idx: &'i Index, a: Positions<'i>, b: Positions<'i>) -> Merge<'i> {
         let ents = idx.core.ents.view();
         let use_stream = matches!(ents, EntsView::Cached { .. }) && a.len() > 32;
-        let ent_win = EntWindow::new(a.len(), ents.len());
+        let stream = use_stream.then(|| Box::new(StreamBuf::new(a.len(), ents.len())));
         Merge {
             idx,
             ents,
@@ -295,8 +305,7 @@ impl<'i> Merge<'i> {
             bi: 0,
             run: 0,
             use_stream,
-            pos_buf: PosBuf::new(),
-            ent_win,
+            stream,
         }
     }
 
@@ -306,10 +315,8 @@ impl<'i> Merge<'i> {
         match (&self.idx.layer, p.1) {
             (Some(l), true) => Hit(l.ents[p.0 as usize], true),
             _ => {
-                if self.use_stream {
-                    if let EntsView::Cached { file, off, n } = self.ents {
-                        return Hit(self.ent_win.get_or_refill(file, off, n, p.0 as usize), false);
-                    }
+                if let (Some(sb), EntsView::Cached { file, off, n }) = (self.stream.as_mut(), self.ents) {
+                    return Hit(sb.ent_win.get_or_refill(file, off, n, p.0 as usize), false);
                 }
                 Hit(self.ents.get(p.0 as usize), false)
             }
@@ -322,7 +329,7 @@ impl<'i> Merge<'i> {
         match (&self.idx.layer, p.1) {
             (Some(l), true) => Hit(l.ents[p.0 as usize], true),
             _ => {
-                if let Some(e) = self.ent_win.get_cached(p.0 as usize) {
+                if let Some(e) = self.stream.as_ref().and_then(|sb| sb.ent_win.get_cached(p.0 as usize)) {
                     return Hit(e, false);
                 }
                 Hit(self.ents.get(p.0 as usize), false)
@@ -358,17 +365,21 @@ impl<'i> Merge<'i> {
         let Some(l) = &idx.layer else {
             let k = self.ai;
             self.ai += 1;
-            return (k < self.a.len()).then(|| Pos(self.pos_buf.at(&self.a, k, self.use_stream) as u32, false));
+            return (k < self.a.len()).then(|| {
+                let pos = match self.stream.as_mut() {
+                    Some(sb) => sb.pos_buf.at(&self.a, k, true),
+                    None => self.a.at(k),
+                };
+                Pos(pos as u32, false)
+            });
         };
         if self.use_stream {
-            // Streaming two-pointer merge: every element of `a` is visited sequentially through `pos_buf` +
-            // `ent_win`, avoiding galloping's random `BlockCache` probes across 13 MiB `ents` / 4.8 MiB `buckets`.
             let n = self.a.len();
             let m = self.b.len();
-            #[allow(clippy::never_loop)] // every path returns; the loop is upstream's shape
+            #[allow(clippy::never_loop)]
             loop {
                 while self.ai < n {
-                    let i = self.pos_buf.at(&self.a, self.ai, true);
+                    let i = self.stream.as_mut().unwrap().pos_buf.at(&self.a, self.ai, true);
                     if l.dead_ents[i / 64] >> (i % 64) & 1 == 0 {
                         break;
                     }
@@ -382,7 +393,7 @@ impl<'i> Merge<'i> {
                     }
                     return None;
                 }
-                let i = self.pos_buf.at(&self.a, self.ai, true);
+                let i = self.stream.as_mut().unwrap().pos_buf.at(&self.a, self.ai, true);
                 if self.bi >= m {
                     self.ai += 1;
                     return Some(Pos(i as u32, false));
@@ -450,7 +461,10 @@ impl<'i> Merge<'i> {
                     return None;
                 }
             }
-            let i = self.pos_buf.at(&self.a, self.ai, self.use_stream);
+            let i = match self.stream.as_mut() {
+                Some(sb) => sb.pos_buf.at(&self.a, self.ai, true),
+                None => self.a.at(self.ai),
+            };
             self.ai += 1;
             self.run -= 1;
             if l.dead_ents[i / 64] >> (i % 64) & 1 == 0 {

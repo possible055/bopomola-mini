@@ -135,6 +135,7 @@ pub const T_CLEAR_LEARNING: u16 = 10;
 pub const T_PAGE: u16 = 11;
 /// Taskbar right-click menu action (closed enum `0..=12`; zero strings/paths/URLs on the wire).
 pub const T_MENU_ACTION: u16 = 12;
+pub const T_GET_BACKEND: u16 = 13;
 
 // Host to client.
 pub const T_WELCOME: u16 = 0x81;
@@ -145,6 +146,27 @@ pub const T_OUT: u16 = 0x85;
 pub const T_POLLED: u16 = 0x87;
 pub const T_CONFIG: u16 = 0x88;
 pub const T_CLEARED: u16 = 0x8A;
+pub const T_BACKEND: u16 = 0x8B;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ActiveBackend {
+    OneDnn,
+    Rust,
+    AvxVnni,
+    Avx512Vnni,
+    Avx2,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum BackendIssue {
+    None,
+    OneDnnUnavailable,
+    UnsupportedCpu,
+    UnsupportedModel,
+    CacheUnavailable,
+}
 
 /// `Refuse` reasons; a later code is only another number.
 pub const REFUSE_PROTO: u32 = 1;
@@ -361,6 +383,7 @@ pub enum ClientMsg {
     },
     /// Requests the host's latest `ClientConfig`.
     GetConfig,
+    GetBackend,
     /// Mouse pick of index `index` in the current candidate/prediction list (W2/W8). `allow_learning`: the client's privacy
     /// gate sampled with the click (PROTO 10); it only narrows the host's own learning write.
     Pick {
@@ -429,6 +452,10 @@ pub enum ServerMsg {
     Out(Out),
     Polled(Polled),
     Config(ClientConfig),
+    Backend {
+        active: ActiveBackend,
+        issue: BackendIssue,
+    },
     Cleared {
         ok: bool,
     },

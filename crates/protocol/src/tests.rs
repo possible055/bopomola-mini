@@ -86,6 +86,7 @@ fn clients() -> Vec<ClientMsg> {
         ClientMsg::Poll { ctx: u64::MAX - 1, snap: 0 },
         ClientMsg::Poll { ctx: 3, snap: u64::MAX },
         ClientMsg::GetConfig,
+        ClientMsg::GetBackend,
         ClientMsg::Pick { ctx: 9, index: 2, allow_learning: true },
         ClientMsg::Pick { ctx: 9, index: 2, allow_learning: false },
         ClientMsg::SetAscii { ctx: 9, on: true, allow_learning: true },
@@ -133,6 +134,9 @@ fn servers() -> Vec<ServerMsg> {
             what: PollResult::Snapshot { snap: u64::MAX, out: snapshot() },
         }),
         ServerMsg::Config(cfg()),
+        ServerMsg::Backend { active: ActiveBackend::Rust, issue: BackendIssue::CacheUnavailable },
+        ServerMsg::Backend { active: ActiveBackend::Avx512Vnni, issue: BackendIssue::None },
+        ServerMsg::Backend { active: ActiveBackend::Avx2, issue: BackendIssue::None },
         ServerMsg::Cleared { ok: false },
         ServerMsg::Cleared { ok: true },
     ]
@@ -213,6 +217,16 @@ fn types_are_white_listed_per_direction() {
     let mut f = encode_client(1, &ClientMsg::Reset { ctx: 1 }).unwrap();
     f[6..8].copy_from_slice(&99u16.to_le_bytes());
     assert!(decode_client(&f).is_none());
+}
+
+#[test]
+fn backend_status_rejects_unknown_codes() {
+    let message = ServerMsg::Backend { active: ActiveBackend::OneDnn, issue: BackendIssue::None };
+    for pos in [HEADER_LEN, HEADER_LEN + 1] {
+        let mut frame = encode_server(1, &message).unwrap();
+        frame[pos] = 255;
+        assert!(decode_server(&frame).is_none());
+    }
 }
 
 #[test]

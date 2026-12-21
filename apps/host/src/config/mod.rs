@@ -33,6 +33,40 @@ pub fn asset_mode_of(v: u8) -> AssetMode {
     }
 }
 
+pub fn inference_backend<'a>(
+    value: u8,
+    dll: &'a std::path::Path,
+    cache_dir: Option<&'a std::path::Path>,
+) -> bopomola_engine::tinylm::InferenceBackend<'a> {
+    use bopomola_engine::tinylm::InferenceBackend;
+    match value {
+        1 => InferenceBackend::Rust,
+        2 => InferenceBackend::Int8 { cache_dir, fallback_dll: dll },
+        _ => InferenceBackend::OneDnn(dll),
+    }
+}
+
+pub fn backend_status(assets: &bopomola_engine::api::Assets) -> bopomola_protocol::ServerMsg {
+    use bopomola_engine::tinylm::{ActiveBackend as Active, BackendFallback};
+    use bopomola_protocol::{ActiveBackend, BackendIssue, ServerMsg};
+    let (name, fallback) = assets.backend_status();
+    let active = match name {
+        Active::Rust => ActiveBackend::Rust,
+        Active::OneDnn => ActiveBackend::OneDnn,
+        Active::Avx2 => ActiveBackend::Avx2,
+        Active::AvxVnni => ActiveBackend::AvxVnni,
+        Active::Avx512Vnni => ActiveBackend::Avx512Vnni,
+    };
+    let issue = match fallback {
+        None => BackendIssue::None,
+        Some(BackendFallback::OneDnnUnavailable) => BackendIssue::OneDnnUnavailable,
+        Some(BackendFallback::UnsupportedCpu) => BackendIssue::UnsupportedCpu,
+        Some(BackendFallback::UnsupportedModel) => BackendIssue::UnsupportedModel,
+        Some(BackendFallback::CacheUnavailable) => BackendIssue::CacheUnavailable,
+    };
+    ServerMsg::Backend { active, issue }
+}
+
 pub fn rerank_level_of(v: u8) -> RerankLevel {
     match v {
         0 => RerankLevel::Conservative,

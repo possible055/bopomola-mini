@@ -30,9 +30,32 @@ impl ClearResult {
     }
 }
 
-pub fn fetch_memory_status() -> String {
-    let cfg = token::process_facts().and_then(|me| pipe::get_config(&me));
-    helpers::memory_status_text(cfg)
+fn backend_status_text(status: Option<pipe::BackendStatus>) -> String {
+    use bopomola_protocol::{ActiveBackend, BackendIssue};
+    let Some((active, issue)) = status else {
+        return "無法取得常駐服務的推論後端狀態。".into();
+    };
+    let name = match active {
+        ActiveBackend::Rust => "原生（Rust）",
+        ActiveBackend::OneDnn => "標準（oneDNN）",
+        ActiveBackend::Avx2 => "量化加速（AVX2）",
+        ActiveBackend::AvxVnni => "量化加速（AVX-VNNI）",
+        ActiveBackend::Avx512Vnni => "量化加速（AVX-512 VNNI）",
+    };
+    let reason = match issue {
+        BackendIssue::None => "",
+        BackendIssue::OneDnnUnavailable => "。硬體不支援或無法載入 oneDNN。",
+        BackendIssue::UnsupportedCpu => "。量化加速需要支援 AVX2 的 x64 處理器。",
+        BackendIssue::UnsupportedModel => "。目前的模型不支援 INT8 加速。",
+        BackendIssue::CacheUnavailable => "。無法建立或讀取 INT8 快取。",
+    };
+    format!("目前使用：{name}{reason}")
+}
+
+pub fn fetch_host_status() -> (String, String) {
+    let status = token::process_facts().and_then(|me| pipe::host_status(&me));
+    let backend = status.as_ref().and_then(|(_, backend)| *backend);
+    (helpers::memory_status_text(status.map(|(cfg, _)| cfg)), backend_status_text(backend))
 }
 
 pub fn clear_learning() -> ClearResult {

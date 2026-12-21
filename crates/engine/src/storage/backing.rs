@@ -144,6 +144,14 @@ impl MappedBytes {
     }
 
     #[inline]
+    pub(crate) fn bytes(&self) -> Option<&[u8]> {
+        match self {
+            MappedBytes::Cached(bf) => bf.mapped_slice(),
+            MappedBytes::Mem(v) => Some(v),
+        }
+    }
+
+    #[inline]
     #[allow(dead_code)]
     pub(crate) fn len(&self) -> usize {
         match self {
@@ -257,25 +265,18 @@ impl MappedBytes {
 
     #[inline]
     pub(crate) fn binary_search_u32_le(&self, base_off: usize, n: usize, target: u32) -> Result<usize, usize> {
+        if let Some(v) = self.bytes() {
+            let bytes = n.checked_mul(4).unwrap_or_else(|| panic!("{IO_PANIC_MSG}"));
+            let end = base_off.checked_add(bytes).unwrap_or_else(|| panic!("{IO_PANIC_MSG}"));
+            if end > v.len() {
+                panic!("{IO_PANIC_MSG}");
+            }
+            let chunks = v[base_off..end].as_chunks::<4>().0;
+            return chunks.binary_search_by_key(&target, |&c| u32::from_le_bytes(c));
+        }
         match self {
             MappedBytes::Cached(bf) => bf.binary_search_u32_le(base_off, n, target),
-            MappedBytes::Mem(v) => {
-                let bytes = n.checked_mul(4).expect("u32 search range overflow");
-                let end = base_off.checked_add(bytes).expect("u32 search range overflow");
-                assert!(end <= v.len(), "u32 search range out of bounds");
-                let (mut lo, mut hi) = (0usize, n);
-                while lo < hi {
-                    let mid = lo + (hi - lo) / 2;
-                    let p = base_off + 4 * mid;
-                    let val = u32::from_le_bytes([v[p], v[p + 1], v[p + 2], v[p + 3]]);
-                    match val.cmp(&target) {
-                        Ordering::Less => lo = mid + 1,
-                        Ordering::Greater => hi = mid,
-                        Ordering::Equal => return Ok(mid),
-                    }
-                }
-                Err(lo)
-            }
+            MappedBytes::Mem(_) => unreachable!(),
         }
     }
 
@@ -286,27 +287,21 @@ impl MappedBytes {
         n: usize,
         target: u32,
     ) -> Result<(usize, u8), usize> {
+        if let Some(v) = self.bytes() {
+            let bytes = n.checked_mul(4).unwrap_or_else(|| panic!("{IO_PANIC_MSG}"));
+            let end = base_off.checked_add(bytes).unwrap_or_else(|| panic!("{IO_PANIC_MSG}"));
+            if end > v.len() {
+                panic!("{IO_PANIC_MSG}");
+            }
+            let chunks = v[base_off..end].as_chunks::<4>().0;
+            return match chunks.binary_search_by_key(&target, |&c| u32::from_le_bytes([c[0], c[1], c[2], 0])) {
+                Ok(i) => Ok((i, chunks[i][3])),
+                Err(i) => Err(i),
+            };
+        }
         match self {
             MappedBytes::Cached(bf) => bf.binary_search_u32_low24_le(base_off, n, target),
-            MappedBytes::Mem(v) => {
-                let bytes = n.checked_mul(4).unwrap_or_else(|| panic!("{IO_PANIC_MSG}"));
-                let end = base_off.checked_add(bytes).unwrap_or_else(|| panic!("{IO_PANIC_MSG}"));
-                if end > v.len() {
-                    panic!("{IO_PANIC_MSG}");
-                }
-                let (mut lo, mut hi) = (0usize, n);
-                while lo < hi {
-                    let mid = lo + (hi - lo) / 2;
-                    let p = base_off + 4 * mid;
-                    let val = u32::from_le_bytes([v[p], v[p + 1], v[p + 2], 0]);
-                    match val.cmp(&target) {
-                        Ordering::Less => lo = mid + 1,
-                        Ordering::Greater => hi = mid,
-                        Ordering::Equal => return Ok((mid, v[p + 3])),
-                    }
-                }
-                Err(lo)
-            }
+            MappedBytes::Mem(_) => unreachable!(),
         }
     }
 

@@ -34,6 +34,7 @@ pub use model::{Lm, Successors};
 #[cfg(test)]
 pub(crate) use scoring::take_pred_ctx_calls_for_test;
 pub use scoring::Ctx;
+pub(crate) use scoring::PredCtx;
 pub(crate) use scoring::{LmStartupView, PlainCtx};
 
 use crate::lmidx::LmIdxError;

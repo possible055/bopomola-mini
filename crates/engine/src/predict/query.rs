@@ -1,5 +1,5 @@
 use crate::english_next::Followers;
-use crate::lm::{CappedLexicon, Lm, Scoring};
+use crate::lm::{CappedLexicon, Lm, PredCtx, Scoring};
 use crate::predict::digits::{DigitWordRef, DigitWords};
 use crate::predict::index::{Ent, Hit, Index, Merge, Pos, U32View};
 use crate::predict::{compat_in, compat_prefix, Mode, Unit};
@@ -7,6 +7,94 @@ use crate::WordBuf;
 use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::{Mutex, PoisonError};
+
+const SEEN_STAMP_CAP: usize = 1_048_576;
+
+struct SeenStamp {
+    stamps: Vec<u16>,
+    epoch: u16,
+    overflow: HashSet<u32>,
+}
+
+impl SeenStamp {
+    fn new() -> Self {
+        Self { stamps: Vec::new(), epoch: 0, overflow: HashSet::new() }
+    }
+
+    fn begin(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            self.stamps.fill(0);
+            self.epoch = 1;
+        }
+        self.overflow.clear();
+    }
+
+    #[inline]
+    fn insert(&mut self, wix: u32) -> bool {
+        let i = wix as usize;
+        if i >= SEEN_STAMP_CAP {
+            return self.overflow.insert(wix);
+        }
+        if i >= self.stamps.len() {
+            let next = (i + 1).next_power_of_two().min(SEEN_STAMP_CAP);
+            self.stamps.resize(next, 0);
+        }
+        let slot = &mut self.stamps[i];
+        if *slot == self.epoch {
+            return false;
+        }
+        *slot = self.epoch;
+        true
+    }
+}
+
+static SEEN_POOL: Mutex<Option<SeenStamp>> = Mutex::new(None);
+
+struct SeenLoan {
+    inner: Option<SeenStamp>,
+}
+
+impl SeenLoan {
+    fn borrow() -> Self {
+        let mut s = match SEEN_POOL.try_lock() {
+            Ok(mut g) => g.take().unwrap_or_else(SeenStamp::new),
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner().take().unwrap_or_else(SeenStamp::new),
+            Err(std::sync::TryLockError::WouldBlock) => SeenStamp::new(),
+        };
+        s.begin();
+        Self { inner: Some(s) }
+    }
+
+    #[inline]
+    fn insert(&mut self, wix: u32) -> bool {
+        self.inner.as_mut().unwrap().insert(wix)
+    }
+}
+
+impl Drop for SeenLoan {
+    fn drop(&mut self) {
+        if let Some(s) = self.inner.take() {
+            match SEEN_POOL.try_lock() {
+                Ok(mut g) if g.is_none() => *g = Some(s),
+                Err(std::sync::TryLockError::Poisoned(p)) => {
+                    let mut g = p.into_inner();
+                    if g.is_none() {
+                        *g = Some(s);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+pub(crate) fn trim_seen_pool() {
+    let mut g = SEEN_POOL.lock().unwrap_or_else(PoisonError::into_inner);
+    *g = None;
+}
 
 /// Candidates of `units` in order S, at most `limit`: (word, score, is a successor of `v`, reading). The reading is the
 /// syllable texts of the compatible reading that reached the word's `lp_max` (the one the order uses). `v` is the history word
@@ -28,6 +116,7 @@ pub fn predict(
 
 /// `predict` with an optional upper bound `max_chars` on candidate word length (in Unicode scalar values), skipped during
 /// the bucket scan before `limit` applies (docs/spec/prediction.md §3.3, §6).
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn predict_capped(
     idx: &Index,
@@ -39,12 +128,31 @@ pub(crate) fn predict_capped(
     limit: usize,
     max_chars: Option<usize>,
 ) -> Vec<(String, f64, bool, Vec<String>)> {
+    predict_capped_in(idx, lm, cfg, v, units, mode, limit, max_chars, None, None).0
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn predict_capped_in(
+    idx: &Index,
+    lm: &Lm,
+    cfg: impl Into<Scoring>,
+    v: &str,
+    units: &[Unit],
+    mode: Mode,
+    limit: usize,
+    max_chars: Option<usize>,
+    cached_ctx: Option<&PredCtx>,
+    cancel: Option<(&AtomicU64, u64)>,
+) -> (Vec<(String, f64, bool, Vec<String>)>, Option<PredCtx>) {
     if limit == 0 || units.is_empty() {
-        return Vec::new();
+        return (Vec::new(), None);
     }
     let cfg = cfg.into();
     let pctx = std::cell::OnceCell::new();
-    let get_pctx = || pctx.get_or_init(|| lm.pred_ctx(v));
+    let get_pctx = || match cached_ctx {
+        Some(c) => c,
+        None => pctx.get_or_init(|| lm.pred_ctx(v)),
+    };
     let pre_filter = |Hit(e, _): Hit, max_tier: usize| -> bool {
         if max_tier > 0 {
             return true;
@@ -61,10 +169,11 @@ pub(crate) fn predict_capped(
         }
         Some((tier, pctx.word_by_id_found(lm, cfg, wid, found, e.lp)))
     };
-    tiered(idx, units, mode, limit, max_chars, pre_filter, classify)
+    let out = tiered_in(idx, units, mode, limit, max_chars, cancel, pre_filter, classify)
         .into_iter()
         .map(|(h, s, t)| (idx.hword(h).to_string(), s, t == 0, idx.reading_names(h)))
-        .collect()
+        .collect();
+    (out, pctx.into_inner())
 }
 
 const PREDICT_CHAIN_MIN_TOT: f64 = 10.0;
@@ -137,12 +246,14 @@ pub(crate) fn predict_next_word(
 /// that needs it pays), each tier ordered by (-score, word length, reading, word) and cut to `limit`, the tiers
 /// in order, at most `limit` in all: (entry, score, tier). When `max_chars` is `Some(mc)`, words longer than `mc` characters are skipped
 /// during the scan before `limit`. Shared by `predict`, `predict_digits` and `predict_english`.
-pub(in crate::predict) fn tiered(
+#[allow(clippy::too_many_arguments)]
+pub(in crate::predict) fn tiered_in(
     idx: &Index,
     units: &[Unit],
     mode: Mode,
     limit: usize,
     max_chars: Option<usize>,
+    cancel: Option<(&AtomicU64, u64)>,
     pre_filter: impl Fn(Hit, usize) -> bool,
     mut classify: impl FnMut(Hit, usize) -> Option<(usize, f64)>,
 ) -> Vec<(Hit, f64, usize)> {
@@ -150,7 +261,7 @@ pub(in crate::predict) fn tiered(
         return Vec::new();
     }
     let Some(mut bucket) = units.first().and_then(|u| idx.bucket(u.chars.as_slice())) else { return Vec::new() };
-    let mut seen = HashSet::new();
+    let mut seen = SeenLoan::borrow();
     // A tier keeps each word's score and the place of its entry, not the entry: a bucket lists tens of thousands of words.
     let mut tiers: [Vec<(f64, Pos)>; 3] = Default::default();
     let mut max_tier = 2usize;
@@ -167,7 +278,12 @@ pub(in crate::predict) fn tiered(
         !(max_chars.is_some_and(|mc| w > mc)
             || (core_mapped && if mode == Mode::PT { w != units.len() } else { w < units.len() }))
     };
+    let mut step = 0usize;
     loop {
+        if step & 511 == 0 && cancel.is_some_and(|(live, g)| live.load(AtomicOrdering::Relaxed) != g) {
+            return Vec::new();
+        }
+        step = step.wrapping_add(1);
         let (p, h) = match ahead.as_mut() {
             Some(a) => match a.next(&mut bucket, idx, units, mode, keep) {
                 Some(x) => x,
@@ -356,7 +472,7 @@ impl Ahead {
 pub fn compat_words<'i>(idx: &'i Index, units: &[Unit]) -> Vec<(WordBuf<'i>, f64, Option<u32>)> {
     let Some(mut bucket) = units.first().and_then(|u| idx.bucket(u.chars.as_slice())) else { return Vec::new() };
     let mut ahead = bucket.use_stream.then(Ahead::new);
-    let mut seen = HashSet::new();
+    let mut seen = SeenLoan::borrow();
     let mut out = Vec::new();
     loop {
         let h = match ahead.as_mut() {
@@ -398,6 +514,7 @@ pub(in crate::predict) fn known_row<'a, W: Borrow<str>>(
 /// word's row of the table, `v` the history word of the text before (`<s>` after English). With units: the words of `f` that are
 /// compatible come first, scored `lam * log10 P(w | e) + (1 - lam) * lp`; then the other compatible words as `predict` orders them
 /// (successors of `v` first). Without units: the words of `f` that the lexicon has, scored `log10 P(w | e)`.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn predict_english_capped(
     idx: &Index,
@@ -411,25 +528,47 @@ pub(crate) fn predict_english_capped(
     limit: usize,
     max_chars: Option<usize>,
 ) -> Vec<(String, f64, Vec<String>)> {
+    predict_english_capped_in(idx, lm, f, words, cfg, v, units, mode, limit, max_chars, None, None).0
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn predict_english_capped_in(
+    idx: &Index,
+    lm: &Lm,
+    f: &Followers,
+    words: &DigitWords,
+    cfg: impl Into<Scoring>,
+    v: &str,
+    units: &[Unit],
+    mode: Mode,
+    limit: usize,
+    max_chars: Option<usize>,
+    cached_ctx: Option<&PredCtx>,
+    cancel: Option<(&AtomicU64, u64)>,
+) -> (Vec<(String, f64, Vec<String>)>, Option<PredCtx>) {
     let cfg = cfg.into();
     if units.is_empty() {
         let rows = f.words().filter_map(|w| {
             let info = words.get(w)?;
             Some((f.p_w_given_e(w, lm.unigram_back(cfg, info.wid(), info.lp())).log10(), w, info))
         });
-        return known_row(rows, limit);
+        return (known_row(rows, limit), None);
     }
     if limit == 0 {
-        return Vec::new();
+        return (Vec::new(), None);
     }
     let pctx = std::cell::OnceCell::new();
+    let get_pctx = || match cached_ctx {
+        Some(c) => c,
+        None => pctx.get_or_init(|| lm.pred_ctx(v)),
+    };
     let classify = |h: Hit, max_tier: usize| {
         let (e, word) = (h.0, idx.hword(h));
         let wid = (e.wid != u32::MAX).then_some(e.wid);
         if f.contains(&word) {
             Some((0, cfg.lam * f.p_w_given_e(&word, lm.unigram_back(cfg, wid, e.lp)).log10() + (1.0 - cfg.lam) * e.lp))
         } else {
-            let pctx = pctx.get_or_init(|| lm.pred_ctx(v));
+            let pctx = get_pctx();
             let found = wid.and_then(|w| pctx.find_succ(lm, w));
             let tier = 1 + usize::from(found.is_none());
             if tier > max_tier {
@@ -438,8 +577,9 @@ pub(crate) fn predict_english_capped(
             Some((tier, pctx.word_by_id_found(lm, cfg, wid, found, e.lp)))
         }
     };
-    tiered(idx, units, mode, limit, max_chars, |_, _| true, classify)
+    let out = tiered_in(idx, units, mode, limit, max_chars, cancel, |_, _| true, classify)
         .into_iter()
         .map(|(h, s, _)| (idx.hword(h).to_string(), s, idx.reading_names(h)))
-        .collect()
+        .collect();
+    (out, pctx.into_inner())
 }

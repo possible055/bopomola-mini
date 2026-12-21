@@ -41,9 +41,12 @@ export component GeneralPage inherits ScrollView {
     in-out property <bool> cjk-spacing: false;
     in-out property <bool> simplified-output: false;
     in-out property <int> asset-mode-idx: 0;
+    in-out property <int> inference-backend-idx: 0;
+    in property <string> backend-status: "正在查詢推論後端…";
     in-out property <bool> debug-trace: false;
     in property <string> shuangpin-status: "目前未匯入自訂方案";
 
+    callback refresh-backend();
     callback set-int(string, int);
     callback set-bool(string, bool);
     callback toggle-half-punct-bit(int, bool);
@@ -373,6 +376,33 @@ export component GeneralPage inherits ScrollView {
                     model: ["記憶體優先", "速度優先"];
                     current-index <=> root.asset-mode-idx;
                     selected(_) => { root.set-int("asset_mode", root.asset-mode-idx); }
+                }
+            }
+
+            RowDivider {}
+
+            SettingRow {
+                title: "模型推論後端";
+                subtitle: (root.inference-backend-idx == 2
+                    ? "INT8 量化可能影響選字。需要 AVX2 和約 30 MiB 磁碟空間。優先使用 VNNI，僅用 AVX2 時可能比 oneDNN 慢。"
+                    : root.inference-backend-idx == 1
+                    ? "使用內建浮點運算核心，不需外部運算函式庫。"
+                    : "使用 oneDNN 浮點運算，兼顧速度與精度。")
+                    + "重啟輸入法常駐服務後生效。";
+
+                ComboBox {
+                    width: Theme.combo-width;
+                    model: ["標準（oneDNN）", "原生（Rust）", "量化加速（INT8）"];
+                    current-index <=> root.inference-backend-idx;
+                    selected(_) => { root.set-int("inference_backend", root.inference-backend-idx); }
+                }
+            }
+
+            SettingRow {
+                title: root.backend-status;
+                ActionButton {
+                    text: "重新查詢";
+                    clicked => { root.refresh-backend(); }
                 }
             }
 

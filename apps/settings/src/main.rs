@@ -205,21 +205,23 @@ fn run_import_shuangpin(weak: &slint::Weak<SettingsWindow>, store: &dyn Settings
     show_status(weak, timer, msg, is_error);
 }
 
-fn spawn_refresh_memory_status(weak: slint::Weak<SettingsWindow>, busy: Arc<AtomicBool>) {
+fn spawn_refresh_host_status(weak: slint::Weak<SettingsWindow>, busy: Arc<AtomicBool>) {
     if busy.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
         return;
     }
     if let Some(w) = weak.upgrade() {
         w.set_learning_busy(true);
+        w.set_backend_status(SharedString::from("正在查詢推論後端…"));
         w.set_memory_status(SharedString::from("選字記憶狀態：檢查中…"));
     }
     let busy_ui = Arc::clone(&busy);
     std::thread::spawn(move || {
-        let status = actions::fetch_memory_status();
+        let (status, backend) = actions::fetch_host_status();
         if slint::invoke_from_event_loop(move || {
             busy_ui.store(false, Ordering::Release);
             if let Some(w) = weak.upgrade() {
                 w.set_memory_status(SharedString::from(status));
+                w.set_backend_status(SharedString::from(backend));
                 w.set_learning_busy(false);
             }
         })
@@ -243,7 +245,7 @@ fn run_gui() -> Result<(), slint::PlatformError> {
     refresh_app_profiles_ui(&win, store.as_ref());
 
     let ipc_busy = Arc::new(AtomicBool::new(false));
-    spawn_refresh_memory_status(win.as_weak(), Arc::clone(&ipc_busy));
+    spawn_refresh_host_status(win.as_weak(), Arc::clone(&ipc_busy));
 
     let w_watch = win.as_weak();
     let s_watch = Arc::clone(&store);
@@ -286,11 +288,15 @@ fn run_gui() -> Result<(), slint::PlatformError> {
             "rerank_level" => Some((SettingKey::RerankLevel, val as u32)),
             "profile_mode" => Some((SettingKey::ProfileMode, val as u32)),
             "candidate_size" => Some((SettingKey::CandidateSize, val as u32)),
+            "inference_backend" => Some((SettingKey::InferenceBackend, val as u32)),
             "asset_mode" => Some((SettingKey::AssetMode, val as u32)),
             _ => None,
         };
         if let Some((sk, v)) = mapped {
             match s_int.write(sk, v) {
+                Ok(()) if sk == SettingKey::InferenceBackend => {
+                    show_status(&w_int, &t_int, "已儲存設定，重啟輸入法常駐服務後生效。", false)
+                }
                 Ok(()) => show_status(&w_int, &t_int, "已儲存設定。", false),
                 Err(_) => {
                     if let Some(w) = w_int.upgrade() {
@@ -451,7 +457,7 @@ fn run_gui() -> Result<(), slint::PlatformError> {
     let w_mem = win.as_weak();
     let busy_mem = Arc::clone(&ipc_busy);
     win.on_refresh_memory_status(move || {
-        spawn_refresh_memory_status(w_mem.clone(), Arc::clone(&busy_mem));
+        spawn_refresh_host_status(w_mem.clone(), Arc::clone(&busy_mem));
     });
 
     let w_clr = win.as_weak();
@@ -469,12 +475,13 @@ fn run_gui() -> Result<(), slint::PlatformError> {
         let busy_ui = Arc::clone(&busy_clr);
         std::thread::spawn(move || {
             let res = actions::clear_learning();
-            let status = actions::fetch_memory_status();
+            let (status, backend) = actions::fetch_host_status();
             let msg = res.message();
             if slint::invoke_from_event_loop(move || {
                 busy_ui.store(false, Ordering::Release);
                 if let Some(w) = weak.upgrade() {
                     w.set_action_feedback(SharedString::from(msg));
+                    w.set_backend_status(SharedString::from(backend));
                     w.set_memory_status(SharedString::from(status));
                     w.set_learning_busy(false);
                 }
@@ -529,6 +536,7 @@ fn apply_settings_to_ui(win: &SettingsWindow, s: &Settings) {
     win.set_shift_side_idx(i32::from(s.shift_side));
     win.set_cjk_spacing(s.cjk_spacing);
     win.set_simplified_output(s.simplified_output);
+    win.set_inference_backend_idx(i32::from(s.inference_backend));
     win.set_asset_mode_idx(i32::from(s.asset_mode));
     win.set_debug_trace(s.debug_trace);
 

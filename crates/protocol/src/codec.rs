@@ -1,10 +1,10 @@
 use crate::validate::line_text_ok;
 use crate::{
-    ClientConfig, ClientMsg, Key, MenuAction, Out, PollResult, Polled, ServerMsg, APP_CHAT_CHAT, APP_ID_MAX_UTF16,
-    CANDIDATE_SIZE_MAX, CAND_MAX, HALF_PUNCT_ALL_MASK, HEADER_LEN, LEFT_MAX_UTF16, LOADED_PACKS_MAX_MASK, MAX_LEN,
-    PROTO, SPACE_BEHAVIOR_MAX, T_BUSY, T_CLEARED, T_CLEAR_LEARNING, T_CONFIG, T_GET_CONFIG, T_HELLO, T_KEY,
-    T_MENU_ACTION, T_NOT_READY, T_OUT, T_PAGE, T_PICK, T_POLL, T_POLLED, T_REFUSE, T_RELEASE, T_RESET, T_SET_ASCII,
-    T_WELCOME,
+    ActiveBackend, BackendIssue, ClientConfig, ClientMsg, Key, MenuAction, Out, PollResult, Polled, ServerMsg,
+    APP_CHAT_CHAT, APP_ID_MAX_UTF16, CANDIDATE_SIZE_MAX, CAND_MAX, HALF_PUNCT_ALL_MASK, HEADER_LEN, LEFT_MAX_UTF16,
+    LOADED_PACKS_MAX_MASK, MAX_LEN, PROTO, SPACE_BEHAVIOR_MAX, T_BACKEND, T_BUSY, T_CLEARED, T_CLEAR_LEARNING,
+    T_CONFIG, T_GET_BACKEND, T_GET_CONFIG, T_HELLO, T_KEY, T_MENU_ACTION, T_NOT_READY, T_OUT, T_PAGE, T_PICK, T_POLL,
+    T_POLLED, T_REFUSE, T_RELEASE, T_RESET, T_SET_ASCII, T_WELCOME,
 };
 
 struct Enc(Vec<u8>);
@@ -83,6 +83,7 @@ pub fn encode_client(seq: u64, m: &ClientMsg) -> Option<Vec<u8>> {
         ClientMsg::Reset { .. } => T_RESET,
         ClientMsg::Poll { .. } => T_POLL,
         ClientMsg::GetConfig => T_GET_CONFIG,
+        ClientMsg::GetBackend => T_GET_BACKEND,
         ClientMsg::Pick { .. } => T_PICK,
         ClientMsg::SetAscii { .. } => T_SET_ASCII,
         ClientMsg::ClearLearning => T_CLEAR_LEARNING,
@@ -110,7 +111,7 @@ pub fn encode_client(seq: u64, m: &ClientMsg) -> Option<Vec<u8>> {
             e.u64(*ctx);
             e.u64(*snap);
         }
-        ClientMsg::GetConfig | ClientMsg::ClearLearning => {}
+        ClientMsg::GetConfig | ClientMsg::GetBackend | ClientMsg::ClearLearning => {}
         ClientMsg::Pick { ctx, index, allow_learning } => {
             e.u64(*ctx);
             e.u32(*index);
@@ -169,6 +170,7 @@ pub fn encode_server(seq: u64, m: &ServerMsg) -> Option<Vec<u8>> {
         ServerMsg::Out(_) => T_OUT,
         ServerMsg::Polled(_) => T_POLLED,
         ServerMsg::Config(_) => T_CONFIG,
+        ServerMsg::Backend { .. } => T_BACKEND,
         ServerMsg::Cleared { .. } => T_CLEARED,
     };
     let mut e = Enc::new(PROTO, ty, seq);
@@ -195,6 +197,10 @@ pub fn encode_server(seq: u64, m: &ServerMsg) -> Option<Vec<u8>> {
             }
         }
         ServerMsg::Config(c) => e.config(c),
+        ServerMsg::Backend { active, issue } => {
+            e.u8(*active as u8);
+            e.u8(*issue as u8);
+        }
         ServerMsg::Cleared { ok } => e.flag(*ok),
     }
     e.finish()
@@ -392,6 +398,7 @@ pub fn decode_client(frame: &[u8]) -> Option<(u64, ClientMsg)> {
         T_RESET => ClientMsg::Reset { ctx: d.u64()? },
         T_POLL => ClientMsg::Poll { ctx: d.u64()?, snap: d.u64()? },
         T_GET_CONFIG => ClientMsg::GetConfig,
+        T_GET_BACKEND => ClientMsg::GetBackend,
         T_PICK => ClientMsg::Pick { ctx: d.u64()?, index: d.u32()?, allow_learning: d.flag()? },
         T_SET_ASCII => ClientMsg::SetAscii { ctx: d.u64()?, on: d.flag()?, allow_learning: d.flag()? },
         T_CLEAR_LEARNING => ClientMsg::ClearLearning,
@@ -441,6 +448,24 @@ pub fn decode_server(frame: &[u8]) -> Option<(u64, ServerMsg)> {
             ServerMsg::Polled(Polled { config_gen, pending, pred_pending, what })
         }
         T_CONFIG => ServerMsg::Config(d.config()?),
+        T_BACKEND => ServerMsg::Backend {
+            active: *[
+                ActiveBackend::OneDnn,
+                ActiveBackend::Rust,
+                ActiveBackend::AvxVnni,
+                ActiveBackend::Avx512Vnni,
+                ActiveBackend::Avx2,
+            ]
+            .get(d.u8()? as usize)?,
+            issue: *[
+                BackendIssue::None,
+                BackendIssue::OneDnnUnavailable,
+                BackendIssue::UnsupportedCpu,
+                BackendIssue::UnsupportedModel,
+                BackendIssue::CacheUnavailable,
+            ]
+            .get(d.u8()? as usize)?,
+        },
         T_CLEARED => ServerMsg::Cleared { ok: d.flag()? },
         _ => return None,
     };

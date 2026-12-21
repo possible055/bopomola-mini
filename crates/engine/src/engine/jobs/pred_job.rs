@@ -5,8 +5,10 @@ use crate::engine::zhuyin::DigitCache;
 use crate::engine::{Engine, EngineError, Output, PREDICT_LONG_CAP, PREDICT_MAX};
 use crate::english_next::EnglishTable;
 use crate::learn::EN_PREFIX;
-use crate::lm::Scoring;
-use crate::predict::{predict_capped, predict_digits_capped, predict_english_capped, predict_next_word, Mode, Unit};
+use crate::lm::{PredCtx, Scoring};
+use crate::predict::{
+    predict_capped_in, predict_digits_capped, predict_english_capped_in, predict_next_word, Mode, Unit,
+};
 use crate::tinylm::trace::{self as tl_trace, TinyLmTraceStats};
 use crate::tinylm::TinyLm;
 use std::collections::{HashMap, HashSet};
@@ -442,6 +444,11 @@ impl PredJob {
         self.run_hooked(&mut |_| {})
     }
 
+    #[inline]
+    fn is_stale(&self) -> bool {
+        self.live.load(std::sync::atomic::Ordering::Acquire) != self.generation
+    }
+
     /// Test hook (docs/spec/prediction.md §3.3 step 8): `run`, calling `before_start(i)` before the small model may score the i-th start (in
     /// `score_hits`, before its checks), so a test can plan a rerank job or a newer row between two starts.
     #[doc(hidden)]
@@ -452,36 +459,31 @@ impl PredJob {
         let idx = self.st.capped.predict_index(&self.st.lm);
         let lm = &self.st.lm;
         let hit3 = |(word, _, reading): (String, f64, Vec<String>)| PHit { word, score: 0.0, is_succ: false, reading };
+        let cancel = Some((&*self.live, self.generation));
+        let mut ctx_cache: HashMap<&str, PredCtx> = HashMap::new();
         let mut hits = Vec::with_capacity(self.plan.qs.len());
+        let mut cancelled = false;
         let t_scan = trace_on.then(Instant::now);
         for q in &self.plan.qs {
+            if self.is_stale() {
+                cancelled = true;
+                break;
+            }
             let h: Vec<PHit> = match &q.call {
                 PCall::Digits(dv) => {
                     q_digits += 1;
                     match (self.dtable.as_deref(), self.dcache.as_deref()) {
-                        (Some(t), Some(c)) => {
-                            predict_digits_capped(idx, lm, t, &c.words, self.cfg, dv, &q.units, q.limit, q.max_chars)
-                                .into_iter()
-                                .map(hit3)
-                                .collect()
-                        }
-                        _ => Vec::new(),
-                    }
-                }
-                PCall::English(word, v) => {
-                    q_english += 1;
-                    match (self.etable.as_deref().and_then(|t| t.get(word)), self.ecache.as_deref()) {
-                        (Some(f), Some(c)) => predict_english_capped(
+                        (Some(t), Some(c)) => predict_digits_capped(
                             idx,
                             lm,
-                            f,
+                            t,
                             &c.words,
                             self.cfg,
-                            v,
+                            dv,
                             &q.units,
-                            q.mode,
                             q.limit,
                             q.max_chars,
+                            cancel,
                         )
                         .into_iter()
                         .map(hit3)
@@ -489,10 +491,50 @@ impl PredJob {
                         _ => Vec::new(),
                     }
                 }
+                PCall::English(word, v) => {
+                    q_english += 1;
+                    match (self.etable.as_deref().and_then(|t| t.get(word)), self.ecache.as_deref()) {
+                        (Some(f), Some(c)) => {
+                            let (rows, built) = predict_english_capped_in(
+                                idx,
+                                lm,
+                                f,
+                                &c.words,
+                                self.cfg,
+                                v,
+                                &q.units,
+                                q.mode,
+                                q.limit,
+                                q.max_chars,
+                                ctx_cache.get(v.as_str()),
+                                cancel,
+                            );
+                            if let Some(pctx) = built {
+                                ctx_cache.insert(v.as_str(), pctx);
+                            }
+                            rows.into_iter().map(hit3).collect()
+                        }
+                        _ => Vec::new(),
+                    }
+                }
                 PCall::General(v) => {
                     q_general += 1;
-                    predict_capped(idx, lm, self.cfg, v, &q.units, q.mode, q.limit, q.max_chars)
-                        .into_iter()
+                    let (rows, built) = predict_capped_in(
+                        idx,
+                        lm,
+                        self.cfg,
+                        v,
+                        &q.units,
+                        q.mode,
+                        q.limit,
+                        q.max_chars,
+                        ctx_cache.get(v.as_str()),
+                        cancel,
+                    );
+                    if let Some(pctx) = built {
+                        ctx_cache.insert(v.as_str(), pctx);
+                    }
+                    rows.into_iter()
                         .map(|(word, score, is_succ, reading)| PHit { word, score, is_succ, reading })
                         .collect()
                 }
@@ -504,12 +546,21 @@ impl PredJob {
                         .collect()
                 }
             };
+            if self.is_stale() {
+                cancelled = true;
+                break;
+            }
             hits.push(h);
         }
         let index_scan_us = t_scan.map_or(0, |t0| t0.elapsed().as_micros() as u64);
         let t_model = trace_on.then(Instant::now);
-        let mut skip_reason = "none";
-        let (model, tl_stats) = tl_trace::scope(|| self.score_hits_traced(&hits, before_start, &mut skip_reason));
+        let mut skip_reason = if cancelled { "stale" } else { "none" };
+        let (model, tl_stats) = if cancelled {
+            hits.clear();
+            (None, None)
+        } else {
+            tl_trace::scope(|| self.score_hits_traced(&hits, before_start, &mut skip_reason))
+        };
         let model_score_us = t_model.map_or(0, |t0| t0.elapsed().as_micros() as u64);
         let trace = t_all.map(|t0| {
             let total_hits: usize = hits.iter().map(Vec::len).sum();

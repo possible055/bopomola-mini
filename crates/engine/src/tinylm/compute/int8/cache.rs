@@ -1,0 +1,210 @@
+use super::{Packet, K, N};
+use crate::mmap::{Mapped, StagedMapped};
+use crate::tinylm::weights::{Matrix, SjtlBytes, Weights};
+use crate::tinylm::{BackendFallback, TinyLm};
+use std::fs::{self, File};
+use std::io::{self, BufWriter, Write};
+use std::ops::Range;
+use std::os::windows::fs::MetadataExt;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+const MAGIC: &[u8; 8] = b"SJTP0001";
+const SIZE: usize = size_of::<Packet>();
+const _: () = assert!(SIZE == K * N + 4 * N);
+
+struct Section {
+    source: usize,
+    k: usize,
+    n: usize,
+    first: usize,
+    count: usize,
+}
+
+impl Section {
+    fn range(&self) -> Range<usize> {
+        self.first..self.first + self.count
+    }
+
+    fn values<'a>(&self, bytes: &'a [u8]) -> &'a [u8] {
+        &bytes[self.source..self.source + self.k * self.n]
+    }
+
+    fn visit(
+        &self,
+        bytes: &[u8],
+        transpose: bool,
+        mut visit: impl FnMut(&[u8; SIZE]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let raw = self.values(bytes);
+        for p in (0..self.k).step_by(K) {
+            for j in (0..self.n).step_by(N) {
+                let mut packet = [0; SIZE];
+                let mut corr = [0i32; N];
+                for l in 0..K / 4 {
+                    let r = p + l * 4;
+                    for (col, correction) in corr.iter_mut().enumerate() {
+                        let v = if transpose {
+                            if j + col < self.n {
+                                let start = (j + col) * self.k + r;
+                                raw[start..start + 4].try_into().unwrap()
+                            } else {
+                                [0; 4]
+                            }
+                        } else {
+                            std::array::from_fn(|h| raw[(r + h) * self.n + j + col])
+                        };
+                        let offset = (l * N + col) * 4;
+                        packet[offset..offset + 4].copy_from_slice(&v);
+                        *correction -= 128 * v.iter().map(|&b| b as i8 as i32).sum::<i32>();
+                    }
+                }
+                for (dst, c) in packet[K * N..].chunks_exact_mut(4).zip(corr) {
+                    dst.copy_from_slice(&c.to_le_bytes());
+                }
+                visit(&packet)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Layout {
+    header: Vec<u8>,
+    sections: Vec<Section>,
+    size: usize,
+}
+
+impl Layout {
+    fn new(model: &TinyLm) -> Option<Self> {
+        if model.d != 512 || model.file_sha256().len() != 64 {
+            return None;
+        }
+        let mut header = MAGIC.to_vec();
+        header.extend_from_slice(model.file_sha256().as_bytes());
+        let mut sections = Vec::new();
+        let mut first = 0;
+        let matrices = model.layers.iter().flat_map(|l| [&l.qkv_w, &l.proj_w, &l.fc1_w, &l.fc2_w]);
+        for matrix in std::iter::once(&model.emb).chain(matrices) {
+            let Matrix { rows, cols, w: Weights::Q8 { at, .. } } = matrix else { return None };
+            let (k, n) = if sections.is_empty() { (*cols, *rows) } else { (*rows, *cols) };
+            let count = k / K * n.div_ceil(N);
+            for value in [k, n, first, count] {
+                header.extend_from_slice(&(value as u32).to_le_bytes());
+            }
+            sections.push(Section { source: *at, k, n, first, count });
+            first += count;
+        }
+        header.resize(header.len().next_multiple_of(32), 0);
+        Some(Self { size: header.len() + SIZE * first, header, sections })
+    }
+
+    fn verify(&self, path: &Path, bytes: &[u8]) -> Option<Mapped> {
+        if fs::symlink_metadata(path).ok()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return None;
+        }
+        // SAFETY: the read-only mapping excludes writers. Cache publication uses rename, never in-place edits.
+        let map = unsafe { StagedMapped::open_bounded(path, Some(self.size as u64)) }.ok()?;
+        if map.len() != self.size || !map.starts_with(&self.header) {
+            return None;
+        }
+        let mut packets = map[self.header.len()..].chunks_exact(SIZE);
+        for (index, section) in self.sections.iter().enumerate() {
+            section
+                .visit(bytes, index == 0, |expected| {
+                    if packets.next() != Some(expected.as_slice()) {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
+                    Ok(())
+                })
+                .ok()?;
+        }
+        let map = map.seal();
+        map[self.header.len()..].as_ptr().cast::<Packet>().is_aligned().then_some(map)
+    }
+
+    fn write(&self, out: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
+        out.write_all(&self.header)?;
+        for (index, section) in self.sections.iter().enumerate() {
+            section.visit(bytes, index == 0, |packet| out.write_all(packet))?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct Cache {
+    map: Mapped,
+    start: usize,
+    sections: Vec<Section>,
+}
+
+impl Cache {
+    pub(super) fn open(model: &TinyLm, dir: Option<&Path>) -> Result<Self, BackendFallback> {
+        use BackendFallback::{CacheUnavailable, UnsupportedModel};
+        let layout = Layout::new(model).ok_or(UnsupportedModel)?;
+        let dir = dir.ok_or(CacheUnavailable)?;
+        let path = dir.join("tinylm.sjtp");
+        let tmp;
+        let bytes = match &model.raw {
+            SjtlBytes::Map(m) => &m[..],
+            SjtlBytes::Mem(v) => &v[..],
+            SjtlBytes::File(f) => {
+                tmp = f.temp_map().ok_or(CacheUnavailable)?;
+                &tmp[..]
+            }
+        };
+        let map = if let Some(map) = layout.verify(&path, bytes) {
+            map
+        } else {
+            publish(&layout, &path, bytes).map_err(|_| CacheUnavailable)?
+        };
+        Ok(Self { map, start: layout.header.len(), sections: layout.sections })
+    }
+
+    fn packets(&self, section: &Section) -> &[Packet] {
+        let data = &self.map[self.start..];
+        // SAFETY: verified size and alignment on the same mapping. All integer vector bit patterns are valid.
+        let packets = unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<Packet>(), data.len() / SIZE) };
+        &packets[section.range()]
+    }
+
+    pub(super) fn linear(&self, at: usize) -> &[Packet] {
+        let sections = &self.sections[1..];
+        let i = sections.binary_search_by_key(&at, |s| s.source).expect("matrix in model");
+        self.packets(&sections[i])
+    }
+
+    pub(super) fn head(&self) -> &[Packet] {
+        self.packets(&self.sections[0])
+    }
+}
+
+fn publish(layout: &Layout, path: &Path, bytes: &[u8]) -> io::Result<Mapped> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let stamp =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(io::Error::other)?.as_nanos();
+    let temp =
+        path.with_extension(format!("{}.{stamp}.{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    match fs::symlink_metadata(path) {
+        Ok(m) if !m.is_file() || m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 => {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let file = File::create_new(&temp)?;
+    let write = || -> io::Result<()> {
+        let mut out = BufWriter::with_capacity(256 * 1024, file);
+        layout.write(&mut out, bytes)?;
+        out.flush()?;
+        drop(out);
+        fs::rename(&temp, path)
+    };
+    if let Err(e) = write() {
+        fs::remove_file(&temp)?;
+        // A second host may have published and mapped the same model first.
+        return layout.verify(path, bytes).ok_or(e);
+    }
+    layout.verify(path, bytes).ok_or_else(|| io::ErrorKind::InvalidData.into())
+}

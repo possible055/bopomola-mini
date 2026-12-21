@@ -29,7 +29,7 @@ impl Engine {
         self.pred_owed = false;
         self.pred_job = None;
         self.pred_gen = next_generation();
-        self.pred_live.store(self.pred_gen, std::sync::atomic::Ordering::Relaxed);
+        self.pred_live.store(self.pred_gen, std::sync::atomic::Ordering::Release);
     }
 
     /// docs/spec/macos-shell.md §8.6.4: the output value of a prediction row, 2 when the setting is vertical and

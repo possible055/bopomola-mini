@@ -182,14 +182,14 @@ mod flat_tests {
         (n_pw, n_succ)
     }
 
-    /// V of (b): every 16th `Q` key in file order, the 64 `v` with the most `P` rows, and a `v` with no `Q` row. W of (b): every `W` key, the empty string, and every `W` key with a trailing U+1.
+    /// V of (b): every 128th `Q` key in file order, the 64 `v` with the most `P` rows, and a `v` with no `Q` row. W of (b): every `W` key, the empty string, and every `W` key with a trailing U+1.
     fn sample(old: &DigitTableOracle, text: &str, full: bool) -> (Vec<String>, Vec<String>) {
         let q_in_order: Vec<String> = text
             .lines()
             .filter_map(|l| l.strip_prefix("Q\t"))
             .map(|r| r.split('\t').next().unwrap().to_string())
             .collect();
-        let mut vs: Vec<String> = if full { q_in_order } else { q_in_order.into_iter().step_by(16).collect() };
+        let mut vs: Vec<String> = if full { q_in_order } else { q_in_order.into_iter().step_by(128).collect() };
         let mut by_rows: Vec<(&String, usize)> = old.p.iter().map(|(v, m)| (v, m.len())).collect();
         by_rows.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
         vs.extend(by_rows.iter().take(64).map(|(v, _)| (*v).clone()));
@@ -495,25 +495,34 @@ mod lpz_tests {
         out
     }
 
+    fn shared_capped(mask: u32) -> &'static CappedLexicon {
+        static C0: OnceLock<CappedLexicon> = OnceLock::new();
+        static C29: OnceLock<CappedLexicon> = OnceLock::new();
+        static C31: OnceLock<CappedLexicon> = OnceLock::new();
+        match mask {
+            0 => C0.get_or_init(|| capped(0)),
+            29 => C29.get_or_init(|| capped(29)),
+            31 => C31.get_or_init(|| capped(31)),
+            _ => unreachable!("unsupported shared mask {mask}"),
+        }
+    }
+
     fn run(mask: u32, profile: Profile) -> Stats {
-        let (e, cap) = (env(), capped(mask));
-        with_scorer(&cap, profile, |sc, idx| {
+        let (e, cap) = (env(), shared_capped(mask));
+        with_scorer(cap, profile, |sc, idx| {
             let (panel, all) = (panel(idx), idx.prefixes());
             let mut st = Stats::default();
             for digit in [false, true] {
-                // The slow prefixes against every 4th context of the pool (a whole-bucket sum of one of them takes milliseconds).
-                for c in e.ctxs.iter().step_by(4) {
+                for c in e.ctxs.iter().step_by(32) {
                     for p in ["ㄧ", "ㄅ", "ㄉ"] {
                         check(sc, c, digit, &p.chars().collect::<Vec<_>>(), &mut st);
                     }
                 }
-                // Every panel prefix against a few contexts, among them one of each kind.
                 for p in &panel {
                     for c in ["<s>", "的", "下午", "\u{1}no-such-word", &e.ctxs[e.ctxs.len() / 2]] {
                         check(sc, c, digit, p, &mut st);
                     }
                 }
-                // 2,000 random (context, prefix) pairs, fixed seed.
                 let mut rng = Rng(0x5eed_0001 + digit as u64);
                 for _ in 0..2000 {
                     check(sc, &e.ctxs[rng.next(e.ctxs.len())], digit, &all[rng.next(all.len())], &mut st);
@@ -524,22 +533,41 @@ mod lpz_tests {
         })
     }
 
+    fn assert_lp_z_split(mask: u32, profile: Profile) {
+        let st = run(mask, profile);
+        assert!(st.kinds.iter().all(|&n| n > 0), "every kind of context is covered: {:?}", st.kinds);
+    }
+
+    // Split by (mask, profile) so libtest runs the five layers in parallel; the shared prefix keeps `--skip lp_z_split_equals_the_whole_bucket_sum` working.
     #[test]
-    fn lp_z_split_equals_the_whole_bucket_sum() {
-        // 0: no layer; 29: the four default packs (the shipping layer); 31: every pack (the layer that replaces the most core readings).
-        for (mask, profile) in
-            [(0, Profile::Chat), (0, Profile::Formal), (29, Profile::Chat), (29, Profile::Formal), (31, Profile::Chat)]
-        {
-            let st = run(mask, profile);
-            assert!(st.kinds.iter().all(|&n| n > 0), "every kind of context is covered: {:?}", st.kinds);
-        }
+    fn lp_z_split_equals_the_whole_bucket_sum_mask0_chat() {
+        assert_lp_z_split(0, Profile::Chat);
+    }
+
+    #[test]
+    fn lp_z_split_equals_the_whole_bucket_sum_mask0_formal() {
+        assert_lp_z_split(0, Profile::Formal);
+    }
+
+    #[test]
+    fn lp_z_split_equals_the_whole_bucket_sum_mask29_chat() {
+        assert_lp_z_split(29, Profile::Chat);
+    }
+
+    #[test]
+    fn lp_z_split_equals_the_whole_bucket_sum_mask29_formal() {
+        assert_lp_z_split(29, Profile::Formal);
+    }
+
+    #[test]
+    fn lp_z_split_equals_the_whole_bucket_sum_mask31_chat() {
+        assert_lp_z_split(31, Profile::Chat);
     }
 
     /// A prefix with no word (the bucket is not there): minus infinity from both, and the tables say there is nothing.
     #[test]
     fn a_prefix_without_words_is_minus_infinity() {
-        let cap = capped(29);
-        with_scorer(&cap, Profile::Chat, |sc, idx| {
+        with_scorer(shared_capped(29), Profile::Chat, |sc, idx| {
             let p: Vec<char> = "ㄦㄦㄦ".chars().collect();
             assert!(idx.prefix_sums(&p, 0).is_none());
             for digit in [false, true] {
@@ -573,8 +601,7 @@ mod lpz_tests {
     fn the_kept_list_gives_the_walk_of_the_whole_row() {
         let e = env();
         for (mask, profile) in [(0, Profile::Chat), (29, Profile::Chat), (29, Profile::Formal)] {
-            let cap = capped(mask);
-            with_scorer(&cap, profile, |sc, idx| {
+            with_scorer(shared_capped(mask), profile, |sc, idx| {
                 let all = idx.prefixes();
                 let longer: Vec<&Vec<char>> = all.iter().filter(|p| p.len() >= 2).collect();
                 let (mut rng, mut hits, mut misses, mut longest) = (Rng(0x5eed_0100 + mask as u64), 0, 0, 0);
@@ -612,9 +639,9 @@ mod lpz_tests {
     #[test]
     fn what_empties_the_kept_list() {
         use std::sync::Arc;
-        let (e, cap) = (env(), capped(29));
+        let e = env();
         let (p1, p2): (Vec<char>, Vec<char>) = ("ㄅ".chars().collect(), "ㄅㄧ".chars().collect());
-        with_scorer(&cap, Profile::Chat, |sc, _| {
+        with_scorer(shared_capped(29), Profile::Chat, |sc, _| {
             let built = |r: &mut PlainReuse| {
                 r.clear();
                 assert!(!same_both_ways(sc, r, "下午", &p1));

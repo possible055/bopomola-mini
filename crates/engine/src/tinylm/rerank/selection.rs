@@ -110,7 +110,7 @@ impl TinyLm {
             return Ok(None);
         }
         let k = if key == SENTINEL && self.left_len.is_none() { "" } else { key };
-        self.rerank_ll_with(self.model_backend(), cands, k).map(Some)
+        self.rerank_ll_with(self.logits_backend(), cands, k).map(Some)
     }
 
     /// docs/spec/prediction.md §3.3 step 8: the LLs of any number of candidates under one key, through the rerank jobs' shared-prefix path on the
@@ -190,7 +190,7 @@ impl TinyLm {
                 out.resize(out.len() + part.len(), 0.0);
                 continue;
             }
-            match self.shared_prefix_ll(self.model_backend(), part, loan.as_mut(), true, || {}) {
+            match self.shared_prefix_ll(self.logits_backend(), part, loan.as_mut(), true, || {}) {
                 Ok(ll) => out.extend(ll),
                 Err(e) => return Some(Err(e)),
             }

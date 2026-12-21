@@ -155,7 +155,7 @@ impl TinyLm {
             Weights::Q8 { at, scales } => (*at, scales),
             Weights::F32(b) => {
                 if be == Backend::OneDnn {
-                    if let Some(od) = &self.onednn {
+                    if let Some(od) = self.runtime.onednn() {
                         od.sgemm_strided(a, 0, k, b, c, 0, n, (m, k, n), false);
                         return Ok(());
                     }
@@ -164,6 +164,23 @@ impl TinyLm {
                 return Ok(());
             }
         };
+        if be == Backend::Int8 {
+            #[cfg(target_arch = "x86_64")]
+            if let crate::tinylm::compute::backend::Runtime::Int8(weights) = &self.runtime {
+                let t = trace::start();
+                weights.linear(at, a, scales, c, (m, k, n))?;
+                if t.is_some() {
+                    let dt = trace::elapsed_us(t);
+                    trace::record(|st| {
+                        st.kernel = weights.name();
+                        st.linear_gemm_us += dt;
+                        st.linear_gemm_calls += 1;
+                    });
+                }
+                return Ok(());
+            }
+            return Err(TinyLmError::Format);
+        }
         let n_elems = mul_checked(w.rows, w.cols);
         let mapped = self.raw.mapped();
         let mut loan = self.borrow_weight_scratch();
@@ -184,7 +201,7 @@ impl TinyLm {
             q
         };
         let t_gemm = trace::start();
-        let od = (be == Backend::OneDnn).then_some(self.onednn.as_deref()).flatten();
+        let od = (be == Backend::OneDnn).then_some(self.runtime.onednn()).flatten();
         if let Some(od) = od {
             check_gemm_q8(a, q, scales, c, (m, k, n), false);
             if m > 0 && n > 0 {
@@ -259,7 +276,7 @@ impl TinyLm {
             Weights::F32(b) => {
                 let t_g = trace::start();
                 if be == Backend::OneDnn {
-                    if let Some(od) = &self.onednn {
+                    if let Some(od) = self.runtime.onednn() {
                         let (m, k, n) = dims;
                         od.sgemm_strided(a, 0, k, b, c, 0, n, (m, k, n), true);
                     } else {
@@ -286,7 +303,20 @@ impl TinyLm {
                 if m == 0 || n == 0 {
                     return Ok(());
                 }
-                let od = (be == Backend::OneDnn).then_some(self.onednn.as_deref()).flatten();
+                if be == Backend::Int8 {
+                    #[cfg(target_arch = "x86_64")]
+                    if let crate::tinylm::compute::backend::Runtime::Int8(weights) = &self.runtime {
+                        let t = trace::start();
+                        weights.logits(a, scales, c, m)?;
+                        if t.is_some() {
+                            let dt = trace::elapsed_us(t);
+                            trace::record(|st| st.logits_gemm_us += dt);
+                        }
+                        return Ok(());
+                    }
+                    return Err(TinyLmError::Format);
+                }
+                let od = (be == Backend::OneDnn).then_some(self.runtime.onednn()).flatten();
                 let kernel = selected_kernel();
                 let per = Q8_TILE_ROWS;
                 let chunk_rows_raw = ((512usize << 10) / k.max(1)).clamp(per, 1024);

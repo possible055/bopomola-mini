@@ -61,7 +61,10 @@ The host does not use `ShiftEnterCommitOnly`. Settings no longer exposes the swi
 
 ### Stability while typing
 
-Before a new background rerank completes, n-gram decoding prefers a candidate path whose prefix matches the currently displayed text, preventing earlier characters from flipping back and forth (`X -> Y -> X`).
+Before a new background rerank completes, n-gram decoding prefers a candidate path whose prefix matches the currently displayed text, preventing earlier characters from flipping back and forth (`X -> Y -> X`). This applies only when the displayed text includes a rerank choice, and only among the paths the rerank would consider; if none matches, the decoder's first path is shown.
+
+- **Character matching:** The prefix is compared character by character over the syllables already shown. A word may extend past the end of that prefix, so `拖鞋` can continue as `拖鞋架` instead of being split into `拖鞋` + `價`.
+- **Confident stretches:** If the decoder's first path is far enough ahead that the rerank would keep it, that path is shown at once and no earlier choice is kept for the stretch.
 
 ### Chat and Formal profiles
 

@@ -17,7 +17,9 @@ pub(crate) use lpz::{LpzCore, PSums};
 pub use query::compat_words;
 #[cfg(test)]
 pub use query::predict;
-pub(crate) use query::{predict_capped, predict_english_capped, predict_next_word};
+#[cfg(test)]
+pub(crate) use query::{predict_capped, predict_english_capped};
+pub(crate) use query::{predict_capped_in, predict_english_capped_in, predict_next_word, trim_seen_pool};
 
 use crate::KeyIds;
 

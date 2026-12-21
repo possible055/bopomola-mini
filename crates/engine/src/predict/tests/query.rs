@@ -256,10 +256,25 @@ fn predict_lazy_pred_ctx_skips_when_no_candidate_needs_lm() {
     assert_eq!(eng_rows[0].0, "媽");
     assert_eq!(crate::lm::take_pred_ctx_calls_for_test(), 0);
 
-    // 6. Non-empty bucket with compatible entries (`ㄅㄚ`): initializes `pred_ctx` exactly once.
-    let rows = predict_capped(idx, &lm, 0.5, "<s>", &u_ba, Mode::P, 10, None);
+    // 6. Non-empty bucket with compatible entries (`ㄅㄚ`): initializes `pred_ctx` exactly once,
+    // and passing the returned `PredCtx` to a follow-up query reuses it with 0 extra calls.
+    let (rows, built) = crate::predict::predict_capped_in(idx, &lm, 0.5, "<s>", &u_ba, Mode::P, 10, None, None, None);
     assert_eq!(rows.len(), 2);
     assert_eq!(crate::lm::take_pred_ctx_calls_for_test(), 1);
+    let cached = built.expect("pred_ctx built");
+    let (rows2, built2) =
+        crate::predict::predict_capped_in(idx, &lm, 0.5, "<s>", &u_ba, Mode::P, 10, None, Some(&cached), None);
+    assert_eq!(rows2, rows);
+    assert!(built2.is_none());
+    assert_eq!(crate::lm::take_pred_ctx_calls_for_test(), 0);
+
+    // 7. Cancelled scan exits immediately with empty result and 0 `pred_ctx` calls.
+    let live = std::sync::atomic::AtomicU64::new(2);
+    let (rows3, built3) =
+        crate::predict::predict_capped_in(idx, &lm, 0.5, "<s>", &u_ba, Mode::P, 10, None, None, Some((&live, 1)));
+    assert!(rows3.is_empty());
+    assert!(built3.is_none());
+    assert_eq!(crate::lm::take_pred_ctx_calls_for_test(), 0);
 }
 
 /// D8 (docs/spec/prediction.md §2.6): the `(word, reading)` of a `refill` row is left out of the zhuyin prediction list before the

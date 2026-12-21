@@ -68,7 +68,7 @@ pub(in crate::tinylm) fn gemm(
 ) {
     check_gemm(a, b, c, (m, k, n));
     match be {
-        Backend::Plain | Backend::OneDnn => {
+        Backend::Plain | Backend::OneDnn | Backend::Int8 => {
             let ran = gemm_kernel(selected_kernel(), a, b, c, (m, k, n), trans_b);
             assert!(ran, "the selected kernel is one this CPU has");
         }
@@ -600,7 +600,7 @@ pub(in crate::tinylm) fn tanh_into(be: Backend, x: &[f32], y: &mut [f32]) {
     assert!(x.len() == y.len() && x.len() < i32::MAX as usize, "tanh: lengths do not match");
     match be {
         Backend::Plain => y.iter_mut().zip(x).for_each(|(o, v)| *o = v.tanh()),
-        Backend::OneDnn => {
+        Backend::OneDnn | Backend::Int8 => {
             #[cfg(target_arch = "x86_64")]
             if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
                 // SAFETY: the CPU has AVX2 and FMA (checked on the line above).
@@ -616,7 +616,7 @@ pub(in crate::tinylm) fn tanh_into(be: Backend, x: &[f32], y: &mut [f32]) {
 pub(in crate::tinylm) fn exp_into(be: Backend, x: &[f32], y: &mut [f32]) {
     assert!(x.len() == y.len() && x.len() < i32::MAX as usize, "exp: lengths do not match");
     match be {
-        Backend::Plain | Backend::OneDnn => y.iter_mut().zip(x).for_each(|(o, v)| *o = v.exp()),
+        Backend::Plain | Backend::OneDnn | Backend::Int8 => y.iter_mut().zip(x).for_each(|(o, v)| *o = v.exp()),
     }
 }
 

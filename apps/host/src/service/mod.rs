@@ -325,6 +325,7 @@ impl InputService {
         match msg {
             ClientMsg::Hello { .. } => None,
             ClientMsg::GetConfig => Some(ServerMsg::Config(self.client_config_for(auth))),
+            ClientMsg::GetBackend => auth.may_menu_action.then(|| config::backend_status(&self.assets)),
             ClientMsg::Key { ctx, key, allow_learning, mut left_context } => {
                 let sanitized = WireKey { modifiers: crate::startup::sanitize_modifiers(key.modifiers), ..key };
                 let out = self.handle_key(Owner { conn, ctx }, sanitized, &mut left_context, allow_learning, auth);

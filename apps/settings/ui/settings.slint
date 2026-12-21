@@ -43,6 +43,8 @@ export component SettingsWindow inherits Window {
     in-out property <bool> cjk-spacing: false;
     in-out property <bool> simplified-output: false;
     in-out property <int> asset-mode-idx: 0;
+    in-out property <int> inference-backend-idx: 0;
+    in property <string> backend-status: "正在查詢推論後端…";
     in-out property <bool> debug-trace: false;
     in property <string> shuangpin-status: "目前未匯入自訂方案";
     in-out property <bool> shuangpin-custom-installed: false;
@@ -135,7 +137,7 @@ export component SettingsWindow inherits Window {
                 label: "一般";
                 icon: "M 4 7 L 10 7 M 14 7 L 20 7 M 12 7 m -2 0 a 2 2 0 1 0 4 0 a 2 2 0 1 0 -4 0 M 4 17 L 14 17 M 18 17 L 20 17 M 16 17 m -2 0 a 2 2 0 1 0 4 0 a 2 2 0 1 0 -4 0";
                 active: root.active-page == 0;
-                clicked => { root.active-page = 0; }
+                clicked => { root.active-page = 0; root.refresh-memory-status(); }
             }
 
             NavItem {
@@ -195,6 +197,9 @@ export component SettingsWindow inherits Window {
                 cjk-spacing <=> root.cjk-spacing;
                 simplified-output <=> root.simplified-output;
                 asset-mode-idx <=> root.asset-mode-idx;
+                inference-backend-idx <=> root.inference-backend-idx;
+                backend-status: root.backend-status;
+                refresh-backend => { root.refresh-memory-status(); }
                 debug-trace <=> root.debug-trace;
                 shuangpin-status: root.shuangpin-status;
                 set-int(k, v) => { root.set-int(k, v); }

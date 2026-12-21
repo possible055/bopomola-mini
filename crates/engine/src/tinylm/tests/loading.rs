@@ -158,3 +158,111 @@ fn speed_first_scores_match_memory_first_bit_for_bit() {
         streamed.trim_memory();
     }
 }
+
+#[test]
+fn backend_selection_respects_model_and_dll_availability() {
+    use crate::tinylm::{BackendFallback, InferenceBackend};
+    let missing = Path::new("missing-backend-test.dll");
+    let load = |request| {
+        let mut model = TinyLm::parse(&random_file(true)).unwrap();
+        model.configure_backend(request);
+        (model.logits_backend(), model.fallback)
+    };
+    assert_eq!(load(InferenceBackend::Rust), (Backend::Plain, None));
+    assert_eq!(load(InferenceBackend::OneDnn(missing)), (Backend::Plain, Some(BackendFallback::OneDnnUnavailable)));
+    let (backend, reason) = load(InferenceBackend::Int8 { cache_dir: None, fallback_dll: missing });
+    assert_eq!(backend, Backend::Plain);
+    assert!(matches!(reason, Some(BackendFallback::UnsupportedCpu | BackendFallback::UnsupportedModel)));
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn packed_model_reopens_and_repairs_changed_bytes() {
+    use crate::tinylm::{BackendFallback, InferenceBackend};
+    use std::fs;
+    use std::sync::{Arc, Barrier};
+    let dir = std::env::temp_dir().join(format!("mini-packed-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let source = dir.join("source.sjtl");
+    let cache = dir.join("tinylm.sjtp");
+    fs::write(&source, random_file_dims(Store::Int8, 1, 4, 512, 16, 19)).unwrap();
+    let dll = dir.join("absent.dll");
+    let load = |mapped: bool, cache_dir: Option<&Path>| {
+        let mut model =
+            if mapped { TinyLm::load_mapped(&source, true) } else { TinyLm::load_staged(&source, true) }.unwrap();
+        model.configure_backend(InferenceBackend::Int8 { cache_dir, fallback_dll: &dll });
+        model
+    };
+    let missing = load(false, None);
+    assert_eq!(missing.logits_backend(), Backend::Plain);
+    let reason = missing.fallback;
+    drop(missing);
+    if reason == Some(BackendFallback::UnsupportedCpu) {
+        assert!(!cache.exists());
+    } else {
+        assert_eq!(reason, Some(BackendFallback::CacheUnavailable));
+        let gate = Arc::new(Barrier::new(2));
+        let models = std::thread::scope(|scope| {
+            let a = scope.spawn(|| {
+                gate.wait();
+                load(true, Some(&dir))
+            });
+            gate.wait();
+            let b = load(false, Some(&dir));
+            (a.join().unwrap(), b)
+        });
+        let scores = |m: &TinyLm| {
+            assert_eq!(m.logits_backend(), Backend::Int8);
+            assert_eq!(m.fallback, None);
+            let words = ["一丁", "丁一", "丁"];
+            let a = m.rerank_ll_with(Backend::Int8, &words, "一").unwrap();
+            assert!(a.iter().all(|v| v.is_finite()));
+            let b = m.ll_pred(&words, "一").unwrap().unwrap();
+            m.trim_memory();
+            assert_eq!(bits(&b), bits(&m.ll_pred(&words, "一").unwrap().unwrap()));
+            bits(&a)
+        };
+        let expected = scores(&models.0);
+        check_packed_logits(&models.0);
+        assert_eq!(expected, scores(&models.1));
+        drop(models);
+        let good = fs::read(&cache).unwrap();
+        let mut damaged = good.clone();
+        *damaged.last_mut().unwrap() ^= 1;
+        fs::write(&cache, damaged).unwrap();
+        assert_eq!(expected, scores(&load(false, Some(&dir))));
+        assert!(fs::read(&cache).unwrap() == good);
+        fs::write(&cache, b"short").unwrap();
+        assert_eq!(expected, scores(&load(true, Some(&dir))));
+        fs::remove_file(cache).unwrap();
+    }
+    fs::remove_file(source).unwrap();
+    fs::remove_dir(dir).unwrap();
+}
+
+#[cfg(target_arch = "x86_64")]
+fn check_packed_logits(model: &TinyLm) {
+    use crate::tinylm::weights::Weights;
+    let Weights::Q8 { at, scales } = &model.emb.w else { panic!("expected Q8") };
+    let (m, k, n) = (5, model.emb.cols, model.emb.rows);
+    let w = model.raw.read_vec(*at, k * n);
+    let mut input = vec![0.0; m * k];
+    for (r, row) in input.chunks_exact_mut(k).enumerate().skip(1) {
+        for (i, x) in row.iter_mut().enumerate() {
+            *x = match i % 128 {
+                0 => 127.0,
+                1 => -127.0,
+                _ => ((i * r) % 251) as f32 - 125.25,
+            };
+        }
+    }
+    let mut out = vec![0.5; m * n];
+    model.mul_logits(Backend::Int8, &input, &mut out, (m, k, n)).unwrap();
+    for (row, scores) in input.chunks_exact(k).zip(out.chunks_exact(n)) {
+        for ((weights, &scale), &score) in w.chunks_exact(k).zip(scales).zip(scores) {
+            let sum: f32 = row.iter().zip(weights).map(|(&x, &q)| x * q as i8 as f32).sum();
+            let expected = 0.5 + sum * scale;
+            assert!((expected - score).abs() <= 1e-4, "{score} vs {expected}");
+        }
+    }
+}
