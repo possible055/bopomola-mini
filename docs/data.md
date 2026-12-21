@@ -1,18 +1,19 @@
 # BopoMola Mini Data and Models
 
-The host reads bundled assets relative to its executable. [`Assets::load`](../crates/engine/src/api.rs) constructs a shared core with no packs enabled, then loads the main language model, TinyLM, and the colloquial table. Each engine adds its selected packs and layout-specific state. The TIP does not load these models.
+The host reads bundled assets relative to its executable. [`Assets::load_with_options`](../crates/engine/src/api.rs) constructs a shared core with no packs enabled, then loads the main language model, TinyLM (with the configured `AssetMode`, `InferenceBackend`, and `RerankThreads`), and the colloquial table. Each engine adds its selected packs and layout-specific state. The TIP does not load these models.
 
-This document covers the Windows host and the standard build. See [learning storage](security.md#learning-storage-and-clearing) and [imported schemes](security.md#settings-and-imported-files) for user data. For provenance and redistribution terms, see [Data, Model, and Asset Licenses](../LICENSES/data.md).
+This document covers the Windows host and the standard build. See [learning storage](security.md#learning-storage-and-clearing) and [settings, imported files, and caches](security.md#settings-and-imported-files) for user data. For provenance and redistribution terms, see [Data, Model, and Asset Licenses](../LICENSES/data.md).
 
 ## Source and runtime files
 
 | Repository location | What belongs here | How it reaches the host |
 |---|---|---|
 | `data/lexicon/` | Core lexicon, overlays, reading and scoring tables | Runtime tables and generated indexes copied to `dist/data/lexicon/`; raw core text sources (`mcbpmf-data.txt`, `overlay-add.tsv`, `sandhi-add.tsv`, `names-add.tsv`, `digits.tsv`) are compiled into `lexicon-core.sjlx` and omitted from standard builds (copied only with `-SkipIndexes`) |
-| `data/packs/` | Optional word packs and their supplementary tables | Copied to `dist/data/packs/`; selected at engine construction |
-| `data/opencc/` | Traditional-to-Simplified conversion tables and `SHA256SUMS` | Copied if the directory exists |
-| [`data/models.tsv`](../data/models.tsv) | Model release identifiers and checksums | Input to download and verification scripts, not runtime configuration |
-| `data/lm/` | Downloaded model binaries | Copied to `dist/data/lm/`; not tracked in Git |
+| `data/packs/` | Optional word packs and their supplementary tables | Copied to `dist/data/packs/` (`*-add.tsv`, `*-boost.tsv`, `*-protect.tsv`); selected at engine construction |
+| `data/opencc/` | Traditional-to-Simplified conversion tables and `SHA256SUMS` | `TSCharacters.txt` and `TSPhrases.txt` are required and copied to `dist/data/opencc/` (`SHA256SUMS` is omitted from `dist/`) |
+| [`data/models.tsv`](../data/models.tsv) | Model release identifiers, attribution file, and checksums | Input to download and verification scripts, not runtime configuration |
+| `data/lm/` | Downloaded model binaries and `colloquial-attribution.tsv` | Models copied to `dist/data/lm/`; `colloquial-attribution.tsv` copied to `dist/LICENSES/`; not tracked in Git |
+| `data/onednn/` | Locally built `dnnl.dll`, `.sha256`, and `.provenance.json` | Optional in `build.ps1` (verified and copied to `dist/dnnl.dll` when present); required by `setup.iss`; not tracked in Git |
 
 Keep text assets in UTF-8 with LF line endings. In particular, CRLF can cause `digits.tsv` to be rejected without a startup error. Preserve the repository's [line-ending rules](../.gitattributes).
 
@@ -95,18 +96,26 @@ Keep the prediction index in release builds even when the [prediction row](behav
 ### Validation and versioning
 
 - **Missing is not invalid.** An index the loader tries to use must open and pass its checks. A dangling link, malformed image, or incompatible binding is not a request to rebuild silently.
-- **Lexicon:** The [binary loader](../crates/engine/src/lexicon/binary/decode.rs) checks the image, layout, settings, derived sections (`CURATED_BITS` required on disk), and any present source file's byte length. Normal host startup allows built-in source files to be absent (for shipped installs without raw text), while refusing an optional source (`digits.tsv`) that appears after being marked absent, a present source whose size changed, or any non-`NotFound` I/O error. Explicit hash verification (`--lexicon-bin` and `predidx build`) requires every present-at-build source file to exist and match its SHA-256. Rebuild after a source edit even if the byte length is unchanged.
+- **Lexicon:** The [binary loader](../crates/engine/src/lexicon/binary/decode.rs) requires `.sjlx` version 3 (`SJLX0001`), checks the image, layout, settings, derived sections (`CURATED_BITS` required on disk), and any present source file's byte length. Normal host startup allows built-in source files to be absent (for shipped installs without raw text), while refusing an optional source (`digits.tsv`) that appears after being marked absent, a present source whose size changed, or any non-`NotFound` I/O error. Explicit hash verification (`--lexicon-bin` and `predidx build`) requires every present-at-build source file to exist and match its SHA-256. Rebuild after a source edit even if the byte length is unchanged.
 - **Prediction:** The loader checks structure, content, the lexicon/model bindings and the derivation version. Increment `DERIVE_VERSION` when a change to ordering, numbering, capping, or other rules changes the derived tables for the same inputs.
 - **Model:** The `.sjli` loader checks the model identity and compares offsets and back-off values directly against the model. `SJLM0002` ignores a neighboring `.sjli` and rejects an explicitly supplied one. The standard build invokes `lmidx build`, which does not support that model format.
 
 ## Loading modes and lifetime
 
-[`AssetMode`](../crates/engine/src/storage/backing.rs) is fixed when the host creates shared assets. Switching modes requires a host restart. Both modes must give the same scores.
+[`AssetMode`](../crates/engine/src/storage/backing.rs) is fixed when the host creates shared assets via `Assets::load_with_options`. Switching modes requires a host restart. Both modes give identical scores.
 
-- **`MemoryFirst` (default):** Validate large files through temporary mappings, then use open file handles and on-demand reads. The shared block cache uses 4 KiB blocks. TinyLM streams weights into reusable scratch buffers.
-- **`SpeedFirst`:** Keep read-only whole-file mappings for the lifetime of the loaded assets instead of reading through the block cache.
+- **`SpeedFirst` (`1`, host default in [`schema.rs`](../crates/config/src/schema.rs)):** Validate and keep read-only whole-file mappings for all ten large model and index files for the lifetime of the loaded assets instead of reading through `BlockCache`.
+- **`MemoryFirst` (`0`, engine enum default for CLI/tests):** Validate large files through temporary mappings, then read the nine non-TinyLM files via `BlockCache` and stream `tinylm.sjtl` via positioned direct reads (`read_direct_exact_at`, bypassing `BlockCache`) into reusable `WeightScratch` buffers.
 
 Do not truncate or rewrite an asset in place while the host can read it. Build a complete replacement set separately and restart the host when installing it. An engine rebuild for a layout or pack change reuses shared assets; it does not reload the model directory.
+
+### Runtime INT8 weight cache
+
+When `InferenceBackend::Int8` is selected, the [INT8 cache](../crates/engine/src/tinylm/compute/int8/cache.rs) stores pre-packed 128×16 weight packets in `%LOCALAPPDATA%\BopoMolaMini\cache\tinylm.sjtp` (`SJTP0001`, ~30 MiB for the shipped `d = 512` Q8 model):
+
+- Requires a paired Q8 `tinylm.sjtl` with `d == 512` (otherwise falls back with `UnsupportedModel`). The cache header embeds `tinylm.sjtl`'s 64-byte hex SHA-256 and section layout.
+- On startup, an existing file is checked for reparse points, exact byte length, header match, and packet-by-packet equivalence against `tinylm.sjtl`. Missing, stale (after a TinyLM update), or corrupt files are rebuilt atomically via a unique `.tmp` file hashed while writing, renamed into place, and verified by SHA-256 before sealing.
+- `tinylm.sjtp` stays whole-file mapped read-only for the lifetime of `TinyLm` regardless of `AssetMode` (under `MemoryFirst`, `tinylm.sjtl` is temporarily mapped only during cache verification or publication). Cache failures fall back to `OneDnn` (then `Plain`) with `CacheUnavailable`.
 
 ## Updating and rebuilding
 
@@ -114,7 +123,7 @@ Do not truncate or rewrite an asset in place while the host can read it. Build a
 |---|---|
 | Core source, variant order, or digit table | Regenerate `.sjlx` and then `.sjpi`. Keep `variant-order.tsv` in `dist/`; the other five raw sources stay in the repository. |
 | Bigram model | Obtain compatible side tables and TinyLM. Regenerate `.sjli` and `.sjpi`. |
-| KN side file or TinyLM | Check the model pairing and the Chat scoring condition. Neither change alone alters the core lexicon index. |
+| KN side file or TinyLM | Check the model pairing and the Chat scoring condition. Neither change alone alters the core lexicon index. If the INT8 backend is enabled, `tinylm.sjtp` rebuilds automatically on the next host restart. |
 | Word packs, runtime-only text tables, or OpenCC | Refresh the distributed files. These changes alone do not require new core indexes. |
 | Embedded English lists | Recompile the engine and its consumers. |
 
@@ -122,6 +131,7 @@ From the repository root, run the steps relevant to the change:
 
 1. [`pwsh scripts/fetch-models.ps1`](../scripts/fetch-models.ps1) checks local model bytes against the manifest and retrieves missing or mismatched files. Use `-LocalDir` for a local source.
 2. [`pwsh scripts/verify-checksums.ps1`](../scripts/verify-checksums.ps1) checks OpenCC files against `data/opencc/SHA256SUMS` and validates `data/models.tsv`. It does not verify the downloaded model binaries.
-3. [`pwsh scripts/build.ps1`](../scripts/build.ps1) recreates `dist/`, copies the runtime data directories, and builds the indexes (omitting the five compiled raw text sources from `dist/data/lexicon/`). `-SkipIndexes` skips index generation and copies those five raw text sources so `dist/` can still boot on the text path (any existing precompiled indexes in `data/lexicon/` are still copied).
+3. [`pwsh scripts/build-onednn.ps1`](../scripts/build-onednn.ps1) (optional for local builds, required for release packaging with `scripts/setup.iss`) builds and verifies `data/onednn/dnnl.dll` plus its `.sha256` and `.provenance.json`.
+4. [`pwsh scripts/build.ps1`](../scripts/build.ps1) recreates `dist/`, copies the runtime data directories and verified `dnnl.dll` (when present), generates Rust third-party notices, and builds the indexes (omitting the five compiled raw text sources from `dist/data/lexicon/`). `-SkipIndexes` skips index generation and copies those five raw text sources so `dist/` can still boot on the text path (any existing precompiled indexes in `data/lexicon/` are still copied). `-BinariesOnly` stages only the four Rust binaries.
 
 A required asset failure during startup stops the host before it opens the pipe. If a settings change instead fails to [rebuild the engine](../apps/host/src/service/reload.rs), the host keeps the previous build settings and engine. Independent live settings can still take effect.

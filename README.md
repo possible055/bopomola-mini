@@ -25,12 +25,12 @@ Windows 的智慧注音輸入法。依整句前後文選字，可以直接中英
 ## 系統需求
 
 - Windows 10 22H2 或 Windows 11，x64 處理器
-- 約 315 MiB 的安裝空間
+- 約 290 MiB 的安裝空間（若改用量化加速 INT8 推論後端，另需約 30 MiB 本機快取空間）
 - 安裝與移除時需要系統管理員權限
 
 ## 安裝
 
-先到 [GitHub Releases](https://github.com/possible055/bopomola-mini/releases) 查看版本。若有 `BopoMola-Mini-v版本號-Setup.exe`，請以一般使用者身分開啟安裝檔，依提示允許提升權限。安裝時可以選擇匯入原版善解的選字記憶，不會覆寫 Mini 已有的記錄。更新後請登出再登入 Windows。
+先到 [GitHub Releases](https://github.com/possible055/bopomola-mini/releases) 查看版本。若有 `BopoMola-Mini-v版本號-Setup.exe`，安裝前可依發行頁面的指令用 GitHub CLI 驗證建置來源。請以一般使用者身分開啟安裝檔，依提示允許提升權限。安裝時可以選擇匯入原版善解的選字記憶，不會覆寫 Mini 已有的記錄。更新後請登出再登入 Windows。
 
 ## 從原始碼建置與安裝
 
@@ -41,6 +41,7 @@ Windows 的智慧注音輸入法。依整句前後文選字，可以直接中英
 - [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows)
 - [Rust](https://rustup.rs/)，以及 Visual Studio Build Tools 的「使用 C++ 的桌面開發」
 - [GitHub CLI](https://cli.github.com/)，用來下載模型，第一次使用前先執行 `gh auth login`
+- [CMake](https://cmake.org/)（選用，建議搭配 Ninja），用來建置預設推論後端使用的精簡 `oneDNN` 函式庫；略過時仍可正常建置，常駐服務會改用內建的 Rust 後端
 
 接著加入 32 位元的建置目標：
 
@@ -55,6 +56,14 @@ rustup target add i686-pc-windows-msvc
 ```powershell
 pwsh scripts\fetch-models.ps1
 ```
+
+若要啟用預設的 oneDNN 加速後端（或使用 `scripts\setup.iss` 打包安裝檔），先建置 `dnnl.dll`：
+
+```powershell
+pwsh scripts\build-onednn.ps1
+```
+
+接著建置並整理執行檔、資料與預編譯索引至 `dist\`：
 
 ```powershell
 pwsh scripts\build.ps1
@@ -108,7 +117,7 @@ pwsh scripts\install.ps1 -CopyUpstreamLearning
 
 ### 調整設定
 
-在工作列的善解 Mini 圖示按右鍵，選「善解 Mini 設定…」。可以調整鍵盤排列、按鍵習慣、標點、模糊音、詞包和候選窗外觀，也可以清除選字記憶。
+在工作列的善解 Mini 圖示按右鍵，選「善解 Mini 設定…」（或從「開始」選單開啟）。設定視窗會跟隨 Windows 淺色／深色主題，可調整鍵盤排列、按鍵習慣、標點、模糊音、詞包、候選窗外觀，以及資料載入模式（速度優先、記憶體優先）、推論後端（oneDNN、Rust、量化加速 INT8）與重排執行緒（1T／2T）等效能選項，也可以查詢目前啟用的後端狀態或清除選字記憶。效能選項需重新啟動常駐服務後生效。
 
 ## 移除
 
@@ -128,7 +137,7 @@ pwsh scripts\install.ps1 -CopyUpstreamLearning
    Remove-Item -Recurse -Force "C:\Program Files\BopoMola Mini"
    ```
 
-3. 以上步驟會保留個人資料。不打算再使用的話，可以刪除選字記憶和設定，**刪除後無法復原**：
+3. 以上步驟會保留個人資料。不打算再使用的話，可以刪除選字記憶、快取和設定，**刪除後無法復原**：
 
    ```powershell
    Remove-Item -Recurse -Force "$env:LOCALAPPDATA\BopoMolaMini"
@@ -154,13 +163,20 @@ pwsh scripts\install.ps1 -CopyUpstreamLearning
 
 ## 參與開發
 
-程式架構與修改規則見 [docs/architecture.md](docs/architecture.md)。提交前的檢查使用 [prek](https://github.com/j178/prek)，需要另外安裝 `gitleaks` 和 `cargo-deny`，clone 後執行一次：
+開發文件位於 `docs/`：
+
+- [架構與修改指引](docs/architecture.md)
+- [輸入與選字行為](docs/behavior.md)
+- [資料、模型與載入模式](docs/data.md)
+- [安全性與隱私](docs/security.md)
+
+提交前的檢查使用 [prek](https://github.com/j178/prek)，需要另外安裝 `gitleaks` 和 `cargo-deny`，clone 後執行一次：
 
 ```powershell
 prek install --force
 ```
 
-提交前的測試不需要語言模型。推送前會執行 host、引擎單元與模型測試，請先執行 `pwsh scripts\fetch-models.ps1`。CI 另外會跑完整的慢速測試和 32 位元 TIP 測試。
+提交前的檢查與測試不需要語言模型。推送前會執行歷史密鑰掃描、`cargo-deny`、32 位元 TIP 的 Clippy，以及 host、引擎單元與模型測試，請先執行 `pwsh scripts\fetch-models.ps1`。CI 另外會在 Release 模式執行慢速引擎與模型測試、32 位元 TIP 測試，以及二進位檔的 Defender 與 BinSkim 掃描。
 
 ## 授權與致謝
 
@@ -175,6 +191,7 @@ prek install --force
 | 語言模型 | CC BY-SA 4.0 |
 | 詞庫與詞包 | 依檔案而異，包括 MIT、CC BY-SA 4.0、CC0 1.0、CC BY-ND 3.0 TW 和政府資料開放授權條款 |
 | OpenCC 繁簡對照表 | Apache-2.0 |
+| [oneDNN](https://github.com/uxlfoundation/oneDNN)（語意重排加速，選用打包） | [Apache-2.0](LICENSES/oneDNN-LICENSE.txt)（另附 [第三方程式聲明](LICENSES/oneDNN-THIRD-PARTY-PROGRAMS.txt)） |
 | [Slint](https://slint.dev/)（設定程式的介面） | [Slint Royalty-free License 2.0](LICENSES/Slint-Royalty-free-2.0.md) |
 
-資料來源包括小麥注音、libtabe、新酷音、OpenCC、CC-CEDICT、教育部辭典，以及 Wikipedia 與 Wiktionary 的貢獻者。完整清單與署名見 [LICENSES/data.md](LICENSES/data.md)，第三方授權全文見 [LICENSES/THIRD-PARTY-NOTICES.txt](LICENSES/THIRD-PARTY-NOTICES.txt)。
+資料來源包括小麥注音、libtabe、新酷音、OpenCC、CC-CEDICT、教育部辭典，以及 Wikipedia 與 Wiktionary 的貢獻者。完整清單與署名見 [LICENSES/data.md](LICENSES/data.md)，第三方授權全文見 [LICENSES/THIRD-PARTY-NOTICES.txt](LICENSES/THIRD-PARTY-NOTICES.txt)；建置時另會將 Rust 依賴聲明與口語語料署名打包進 `dist\LICENSES\`。

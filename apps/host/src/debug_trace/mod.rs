@@ -168,7 +168,6 @@ impl DebugTracer {
             let asset_mode_str = match meta.asset_mode {
                 AssetMode::MemoryFirst => "memory_first",
                 AssetMode::SpeedFirst => "speed_first",
-                AssetMode::Hybrid => "hybrid",
             };
             o.str("asset_mode", asset_mode_str);
             o.str("kernel", tinylm_kernel_name());

@@ -23,7 +23,7 @@ pub use bopomola_protocol::{
 pub const SUBKEY_APP_PROFILES: &str = "AppProfiles";
 pub const VAL_SHUANGPIN_CUSTOM_NAME: &str = "ShuangpinCustomName";
 pub const SHUANGPIN_SCHEME_MAX: u8 = 2;
-pub const ASSET_MODE_MAX: u8 = 2;
+pub const ASSET_MODE_MAX: u8 = 1;
 
 pub const FUZZY_ALL_MASK: u32 = 0x3F;
 pub const PACK_ALL_MASK: u32 = 0x1FF;
@@ -353,10 +353,10 @@ mod tests {
         assert!(s.prediction);
         assert!(s.mode_hint);
         assert_eq!(s.asset_mode, 1);
-        for v in 0..=2 {
+        for v in 0..=1 {
             assert_eq!(sanitize_value(SettingKey::AssetMode, v), v);
         }
-        assert_eq!(sanitize_value(SettingKey::AssetMode, 3), 1);
+        assert_eq!(sanitize_value(SettingKey::AssetMode, 2), 1);
         assert_eq!(s.inference_backend, 0);
         assert_eq!(s.rerank_thread_mode, 0);
         assert_eq!(sanitize_value(SettingKey::RerankThreadMode, 1), 1);

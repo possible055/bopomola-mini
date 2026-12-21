@@ -377,22 +377,3 @@ fn memory_first_engine_maps_no_file_and_reads_through_the_block_cache() {
         u.resident
     );
 }
-
-#[test]
-fn hybrid_engine_maps_only_tinylm_and_reads_the_rest_through_the_block_cache() {
-    if !in_child("lexicon::tests::fullmap::hybrid_engine_maps_only_tinylm_and_reads_the_rest_through_the_block_cache") {
-        return;
-    }
-    let u = engine_cache_use(AssetMode::Hybrid);
-    eprintln!("hybrid: hits {} misses {} resident {}", u.hits, u.misses, u.resident);
-    check_backings(&u, false);
-    assert_eq!(u.tinylm_mapped, Some(true), "hybrid keeps tinylm.sjtl mapped");
-    assert!(u.lexicon_block_cached, "hybrid reads lexicon-core.sjlx through BlockCache");
-    assert!(
-        u.hits + u.misses > 0 && u.resident > 0,
-        "hybrid reads non-TinyLM files through BlockCache: hits {} misses {} resident {}",
-        u.hits,
-        u.misses,
-        u.resident
-    );
-}

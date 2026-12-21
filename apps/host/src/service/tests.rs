@@ -497,9 +497,9 @@ fn asset_mode_and_backend_wait_for_a_host_restart() {
         .is_none());
     assert_eq!(config::asset_mode_of(0), AssetMode::MemoryFirst);
     assert_eq!(config::asset_mode_of(1), AssetMode::SpeedFirst);
-    assert_eq!(config::asset_mode_of(2), AssetMode::Hybrid);
+    assert_eq!(config::asset_mode_of(2), AssetMode::SpeedFirst);
     assert_eq!(svc.client_config().config_gen, before);
-    for mode in [0, 2] {
+    for mode in [0, 1] {
         store.write(SettingKey::AssetMode, mode).unwrap();
         svc.on_settings_changed();
         assert_eq!(svc.client_config().config_gen, before, "no engine is rebuilt for a setting it cannot apply");

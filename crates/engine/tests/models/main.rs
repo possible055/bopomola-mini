@@ -58,9 +58,8 @@ fn load_full_engine(mode: AssetMode) -> Engine {
 fn memory_first_and_speed_first_produce_identical_decode_rerank_and_prediction() {
     let mut mem = load_full_engine(AssetMode::MemoryFirst);
     let mut spd = load_full_engine(AssetMode::SpeedFirst);
-    let mut hyb = load_full_engine(AssetMode::Hybrid);
 
-    for e in [&mut mem, &mut spd, &mut hyb] {
+    for e in [&mut mem, &mut spd] {
         e.set_rerank(true).unwrap();
         e.set_prediction(true).unwrap();
         e.set_pred_async(true);
@@ -68,91 +67,73 @@ fn memory_first_and_speed_first_produce_identical_decode_rerank_and_prediction()
     }
 
     let script = "rup wu0 wu0 fu45p cl3";
-    let (mut last_mem, mut last_spd, mut last_hyb) = (String::new(), String::new(), String::new());
+    let (mut last_mem, mut last_spd) = (String::new(), String::new());
     let mut rerank_jobs = 0usize;
     let mut model_scored_preds = 0usize;
     for ch in script.chars() {
         let k = if ch == ' ' { Key::new(KeyKind::Space) } else { Key::ch(ch, 0) };
         let om = mem.key(k).unwrap();
         let os = spd.key(k).unwrap();
-        let oh = hyb.key(k).unwrap();
         assert_eq!(om.preedit, os.preedit);
-        assert_eq!(om.preedit, oh.preedit);
         assert_eq!(om.candidates, os.candidates);
-        assert_eq!(om.candidates, oh.candidates);
         last_mem = om.preedit;
         last_spd = os.preedit;
-        last_hyb = oh.preedit;
 
-        match (mem.take_rerank_job(), spd.take_rerank_job(), hyb.take_rerank_job()) {
-            (Some(jm), Some(js), Some(jh)) => {
+        match (mem.take_rerank_job(), spd.take_rerank_job()) {
+            (Some(jm), Some(js)) => {
                 rerank_jobs += 1;
                 let rm = jm.run();
                 let rs = js.run();
-                let rh = jh.run();
                 assert_eq!(rm.picks(), rs.picks());
-                assert_eq!(rm.picks(), rh.picks());
-                match (mem.apply_rerank(rm).unwrap(), spd.apply_rerank(rs).unwrap(), hyb.apply_rerank(rh).unwrap()) {
-                    (Some(am), Some(as_), Some(ah)) => {
+                match (mem.apply_rerank(rm).unwrap(), spd.apply_rerank(rs).unwrap()) {
+                    (Some(am), Some(as_)) => {
                         assert_eq!(am.preedit, as_.preedit);
-                        assert_eq!(am.preedit, ah.preedit);
                         last_mem = am.preedit;
                         last_spd = as_.preedit;
-                        last_hyb = ah.preedit;
                     }
-                    (None, None, None) => {}
-                    (m, s, h) => {
-                        panic!("apply_rerank diverged: mem={} spd={} hyb={}", m.is_some(), s.is_some(), h.is_some())
+                    (None, None) => {}
+                    (m, s) => {
+                        panic!("apply_rerank diverged: mem={} spd={}", m.is_some(), s.is_some())
                     }
                 }
             }
-            (None, None, None) => {}
-            (m, s, h) => {
-                panic!("take_rerank_job diverged: mem={} spd={} hyb={}", m.is_some(), s.is_some(), h.is_some())
+            (None, None) => {}
+            (m, s) => {
+                panic!("take_rerank_job diverged: mem={} spd={}", m.is_some(), s.is_some())
             }
         }
-        match (mem.take_pred_job(), spd.take_pred_job(), hyb.take_pred_job()) {
-            (Some(pm), Some(ps), Some(ph)) => {
+        match (mem.take_pred_job(), spd.take_pred_job()) {
+            (Some(pm), Some(ps)) => {
                 let rm = pm.run();
                 let rs = ps.run();
-                let rh = ph.run();
                 assert_eq!(rm.model_scored(), rs.model_scored());
-                assert_eq!(rm.model_scored(), rh.model_scored());
                 if rm.model_scored() {
                     model_scored_preds += 1;
                 }
-                match (
-                    mem.apply_pred_job(rm).unwrap(),
-                    spd.apply_pred_job(rs).unwrap(),
-                    hyb.apply_pred_job(rh).unwrap(),
-                ) {
-                    (Some(am), Some(as_), Some(ah)) => {
+                match (mem.apply_pred_job(rm).unwrap(), spd.apply_pred_job(rs).unwrap()) {
+                    (Some(am), Some(as_)) => {
                         assert_eq!(am.candidates, as_.candidates);
-                        assert_eq!(am.candidates, ah.candidates);
                     }
-                    (None, None, None) => {}
-                    (m, s, h) => {
-                        panic!("apply_pred_job diverged: mem={} spd={} hyb={}", m.is_some(), s.is_some(), h.is_some())
+                    (None, None) => {}
+                    (m, s) => {
+                        panic!("apply_pred_job diverged: mem={} spd={}", m.is_some(), s.is_some())
                     }
                 }
             }
-            (None, None, None) => {}
-            (m, s, h) => panic!("take_pred_job diverged: mem={} spd={} hyb={}", m.is_some(), s.is_some(), h.is_some()),
+            (None, None) => {}
+            (m, s) => panic!("take_pred_job diverged: mem={} spd={}", m.is_some(), s.is_some()),
         }
     }
     assert!(rerank_jobs > 0, "expected at least one rerank job");
     assert!(model_scored_preds > 0, "expected at least one TinyLM-scored prediction job");
     assert_eq!(last_mem, "今天天氣真好");
     assert_eq!(last_spd, "今天天氣真好");
-    assert_eq!(last_hyb, "今天天氣真好");
 
     let cm = mem.key(Key::new(KeyKind::Enter)).unwrap();
     let cs = spd.key(Key::new(KeyKind::Enter)).unwrap();
-    let ch = hyb.key(Key::new(KeyKind::Enter)).unwrap();
     assert_eq!(cm.commit, "今天天氣真好");
     assert_eq!(cs.commit, "今天天氣真好");
-    assert_eq!(ch.commit, "今天天氣真好");
-    assert!(cm.preedit.is_empty() && cs.preedit.is_empty() && ch.preedit.is_empty());
+    assert!(cm.preedit.is_empty() && cs.preedit.is_empty());
 }
 
 #[test]

@@ -382,15 +382,13 @@ export component GeneralPage inherits ScrollView {
 
             SettingRow {
                 title: "資料載入模式";
-                subtitle: root.asset-mode-idx == 2
-                    ? "僅常駐映射語意模型，其餘按需讀取"
-                    : root.asset-mode-idx == 1
+                subtitle: root.asset-mode-idx == 1
                     ? "預設，全部常駐映射，減少讀取開銷"
                     : "全部按需讀取，工作集最小";
 
                 ComboBox {
                     width: Theme.combo-width;
-                    model: ["記憶體優先", "速度優先", "混合模式"];
+                    model: ["記憶體優先", "速度優先"];
                     current-index <=> root.asset-mode-idx;
                     selected(_) => { root.set-int("asset_mode", root.asset-mode-idx); }
                 }

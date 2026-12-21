@@ -130,10 +130,10 @@ fn load_paired_preserves_colloquial_pairing() {
     let m = TinyLm::load_paired(&path, &lm).unwrap();
     assert_eq!(m.file_sha256(), colloquial::PAIRED_TINYLM_SHA256);
     assert!(colloquial::applies(Profile::Chat, &m));
-    let hybrid = TinyLm::load_paired_mode(&path, &lm, AssetMode::Hybrid).unwrap();
-    assert!(hybrid.is_mapped() && !hybrid.is_file_backed());
-    assert_eq!(hybrid.file_sha256(), colloquial::PAIRED_TINYLM_SHA256);
-    assert!(colloquial::applies(Profile::Chat, &hybrid));
+    let mapped = TinyLm::load_paired_mode(&path, &lm, AssetMode::SpeedFirst).unwrap();
+    assert!(mapped.is_mapped() && !mapped.is_file_backed());
+    assert_eq!(mapped.file_sha256(), colloquial::PAIRED_TINYLM_SHA256);
+    assert!(colloquial::applies(Profile::Chat, &mapped));
     assert!(TinyLm::load(&path).unwrap().file_sha256().is_empty(), "`load` pairs with nothing");
 }
 

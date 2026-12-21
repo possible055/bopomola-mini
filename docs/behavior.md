@@ -74,7 +74,12 @@ A fixed global profile takes precedence over application-specific settings. In a
 2. If a per-application override exists, use it. AppContainer clients skip this step.
 3. Use Chat for applications on the built-in chat list and Formal for all others.
 
+### Inference backends, loading modes, and threading
+
+- `AssetMode` (`SpeedFirst`, `MemoryFirst`) and `RerankThreadMode` (`Single`, `Dual`) do not change candidate scores or selection; single- and dual-thread reranking are bit-identical for each backend.
+- `InferenceBackend` trades speed against exact floating-point parity with upstream: `Rust` (`Backend::Plain`) is bit-identical to upstream's portable kernel; `OneDnn` (default) introduces small FP32 rounding differences that preserved identical candidate selections across the benchmark suites; `Int8` dynamically quantizes activations and may occasionally change candidate choices compared to FP32 backends.
+
 ## Visual hints
 
-- `ModeHint` controls the floating Chinese/English mode popup (enabled by default). When disabled, the popup is never shown while the taskbar language-bar icon continues to update normally.
+- `ModeHint` controls the floating mode popup (enabled by default) for both Chinese/English (`中`/`英` — on toggle, on the first typing key after a focus switch, and after 30 s idle while `ShiftToggle` is enabled) and Traditional/Simplified (`繁`/`簡` — on `Ctrl+Alt+G`). When disabled, the popup is never shown while the taskbar language-bar icon continues to update normally.
 - The `"空白：英文斷開"` ("Space: break English") hint is removed during English input.

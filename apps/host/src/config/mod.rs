@@ -24,9 +24,8 @@ pub fn layout_of(v: u8) -> Layout {
 /// Read once, when the host loads its `Assets`: a change takes effect at the next host start.
 pub fn asset_mode_of(v: u8) -> AssetMode {
     match v {
-        1 => AssetMode::SpeedFirst,
-        2 => AssetMode::Hybrid,
-        _ => AssetMode::MemoryFirst,
+        0 => AssetMode::MemoryFirst,
+        _ => AssetMode::SpeedFirst,
     }
 }
 

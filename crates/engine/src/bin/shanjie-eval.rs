@@ -124,8 +124,7 @@ fn run_lm(args: &[String]) -> Result<(), String> {
                 asset_mode = match val()?.as_str() {
                     "memory" => AssetMode::MemoryFirst,
                     "speed" => AssetMode::SpeedFirst,
-                    "hybrid" => AssetMode::Hybrid,
-                    _ => return Err("--asset-mode must be memory, speed, or hybrid".into()),
+                    _ => return Err("--asset-mode must be memory or speed".into()),
                 };
             }
             _ => return Err(format!("unknown argument: {a}")),
@@ -146,7 +145,6 @@ fn run_lm(args: &[String]) -> Result<(), String> {
     let mode_name = match asset_mode {
         AssetMode::MemoryFirst => "memory",
         AssetMode::SpeedFirst => "speed",
-        AssetMode::Hybrid => "hybrid",
     };
     eprintln!("asset_mode: {mode_name}");
 

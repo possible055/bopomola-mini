@@ -1,18 +1,18 @@
 # BopoMola Mini Security and Privacy
 
-The TIP runs inside the application receiving input. The resident host runs separately, owns the engine, and controls access to user learning. Settings writes user preferences directly and requests learning operations from the host. See [Architecture](architecture.md) for the process diagram and wire format.
+The TIP runs inside the application receiving input. The resident host runs separately, owns the engine, and controls access to user learning. Settings writes user preferences directly and queries status or requests learning operations from the host. See [Architecture](architecture.md) for the process diagram and wire format.
 
 Two decisions are independent: **what the caller may do** and **what the current input field permits**. A successful connection is not permission to learn, and a field marked as ordinary cannot override a restricted caller.
 
 ## Connection and identity checks
 
-The [host](../apps/host/src/server.rs) requires an unpackaged desktop process with a non-elevated, unrestricted Medium-integrity token outside AppContainer. It rejects session 0 and service accounts. The TIP applies the same restrictions to starting a missing host. A process that cannot launch the host may still be able to use an existing one.
+The [host](../apps/host/src/server.rs) requires an unpackaged desktop process with a non-elevated, unrestricted Medium-integrity token outside AppContainer. It rejects session 0 and service accounts. [Settings](../apps/settings/src/helpers.rs) enforces the same startup self-check, and the TIP applies the same restrictions to starting a missing host. A process that cannot launch the host may still be able to use an existing one.
 
 The local pipe name is `\\.\pipe\bopomola-mini-<user SID>-<session>`. The host requests the first pipe instance exclusively, rejects remote clients, and applies a pipe security descriptor. The name alone does not establish identity.
 
 ### Clients checking the host
 
-Before sending `Hello`, the [TIP](../apps/tip/src/link/client/transport.rs) and [Settings](../apps/settings/src/pipe.rs) check the pipe owner's SID and the server session against their own.
+Before sending `Hello`, the [TIP](../apps/tip/src/link/client/transport.rs) and [Settings](../apps/settings/src/pipe.rs) call the shared [`verify_host_pipe`](../crates/winutil/src/pipeio.rs) check to verify the pipe owner's SID and the server session against their own.
 
 - Settings and non-AppContainer TIP clients also check the server process token: same user, exactly Medium integrity, neither restricted nor AppContainer. The executable must match the expected host beside the client binary.
 - An AppContainer TIP uses the pipe owner and session checks without opening the server process. This exception does not grant additional host permissions.
@@ -36,6 +36,7 @@ The host allows up to 64 pipe instances and four admitted connections per client
 | Use learned entries for scoring | Yes | Yes | No |
 | Record learning or supply left context | Conditional | No | No |
 | Clear learning through the host | Yes | Yes | No |
+| Query active inference backend (`GetBackend`) | Yes | Yes | No |
 | Request language-bar menu actions | Conditional | Conditional | No |
 | Toggle the current application's Chat override | Conditional | No | No |
 
@@ -62,7 +63,7 @@ During normal operation the [TIP privacy gate](../apps/tip/src/input/privacy_gat
 
 An unsupported scope property is distinct from a failed sample. A missing property interface or `E_NOTIMPL` can mean no scope is provided. The initial value query also tolerates `E_FAIL` on a verified non-password RichEdit control. Invalid values and excessive scope counts take the restrictive failure path.
 
-When the host identifies a known password manager from the client process, it denies learning writes and left context. The TIP independently blocks learning on key requests for known password managers or an unavailable executable name. The TIP also skips surrounding-text reads when process information is missing or privacy-blocked.
+When the host identifies a known password manager (`PASSWORD_MANAGERS` in [`ids.rs`](../crates/protocol/src/ids.rs)) from the client process, it denies learning writes and left context. The TIP independently blocks learning on key requests for known password managers or an unavailable executable name. The TIP also skips surrounding-text reads when process information is missing or privacy-blocked.
 
 ### Left context
 
@@ -94,7 +95,8 @@ The [Windows store](../crates/engine/src/learn/store/io.rs) pins the directory, 
 
 - The [registry store](../crates/config/src/registry.rs) opens key paths one component at a time without following registry links. Settings values are sanitized by the schema.
 - [Shuangpin import](../apps/settings/src/shuangpin_store/mod.rs) accepts local drive paths and files of 1–65,536 bytes. It checks the final path and file type on opened handles. The source probe permits supported cloud placeholders, not arbitrary reparse points.
-- The importer validates the scheme, flushes a protected temporary file, and replaces `shuangpin-custom.dat` by handle before updating the registry. The [host reader](../apps/host/src/config/shuangpin.rs) independently verifies the directory and file, including ownership, link count, and size. If the custom scheme cannot be read or parsed, the host uses a built-in scheme.
+- The importer validates the scheme, flushes a protected temporary file, and replaces `shuangpin-custom.dat` by handle before updating the registry. The [host reader](../apps/host/src/config/shuangpin.rs) independently verifies the directory and file, including ownership, link count, and size, using shared [filesystem helpers](../crates/winutil/src/fs.rs). If the custom scheme cannot be read or parsed, the host uses a built-in scheme.
+- When the INT8 backend is enabled, the host pins `%LOCALAPPDATA%`, `BopoMolaMini`, and `cache` without following reparse points and checks directory ownership ([`learn_lock.rs`](../apps/host/src/learn_lock.rs)). The [INT8 cache](../crates/engine/src/tinylm/compute/int8/cache.rs) rejects reparse-point targets, verifies every packet against `tinylm.sjtl` on load, and publishes rebuilt caches via unique `.tmp` files checked by SHA-256 after atomic rename.
 
 ## Memory and diagnostics
 

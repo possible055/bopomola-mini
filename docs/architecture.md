@@ -27,7 +27,7 @@ flowchart LR
   SVC -->|"write menu-changed settings"| REG
   SET -->|"write settings"| REG
   REG -->|"change notification"| SVC
-  SET -->|"pipe: clear learning data"| SVC
+  SET <-->|"pipe: status, clear learning"| SVC
 ```
 
 One resident host process runs per user logon session.
@@ -46,7 +46,9 @@ Semantic reranking and prediction each run on a dedicated worker thread. Most ke
 
 1. After handling a keystroke, the host dispatches pending background work and flags in its response that asynchronous results are in flight.
 2. The TIP sends `Poll` every 30 ms for up to 600 ms. When both results are ready, reranking takes precedence. If applying the rerank schedules a new prediction, the host dispatches it before returning the snapshot. The snapshot and poll response both report the outstanding work.
-3. If the composition changes while a job is in flight, stale results are discarded.
+3. If the composition changes while a job is in flight, stale results are discarded and in-flight work is cancelled cooperatively:
+   - Rerank jobs (`RerankJob::run_cancellable`) check a shared atomic `live_token` across layers, tiles, and helper-thread joins (`tinylm/cancel.rs`), aborting when a newer job is queued, when the composition invalidates without queuing a new rerank (`discard_if_stale`), when composition ends, or on worker shutdown.
+   - Prediction jobs (`PredJob`) poll a shared generation counter (`PredJob::live`) every 512 entries during index scans and skip model scoring when stale.
 
 For the keys that wait for an in-flight rerank and the timeout behavior, see [Committing text](behavior.md#committing-text).
 
@@ -59,8 +61,11 @@ For the keys that wait for an in-flight rerank and the timeout behavior, see [Co
 
 ### 2.4 Startup and Idle Behavior
 
-- At logon, the `HKLM` `Run` entry launches the host. If the host is not running, a TIP inside a standard-privilege process starts it on demand; elevated, sandboxed, and packaged (MSIX) processes never launch it.
-- After 60 seconds without input, or under system memory pressure, the host releases rebuildable transient caches.
+- At logon, the `HKLM` `Run` entry launches the host (`--resident --logon`, exiting cleanly with code 8 if the profile is not enabled). If the host is not running, a TIP inside a standard-privilege process starts it on demand; elevated, sandboxed, and packaged (MSIX) processes never launch it.
+- On startup, the host normalizes its process and memory priority (disabling EcoQoS/power throttling), excludes itself from Windows Error Reporting (`WerAddExcludedApplication`), trims its working set once after opening the pipe, and prefetches core models and indexes on a background thread via `PrefetchVirtualMemory`.
+- The trim loop checks every 30 seconds and waits on `LowMemoryResourceNotification`:
+  - After 60 seconds without input (while not composing), it releases rebuildable transient engine caches (`BlockCache`, prediction `SeenStamp` pool, TinyLM `Scratch`/`WeightScratch`, and layout caches) without trimming the process working set.
+  - Under system memory pressure (with a 10-second cooldown), it forces cache trimming (also dropping the cached Simplified conversion table if Simplified output is disabled) and trims the process working set.
 
 ## 3. Crate Layout
 
@@ -96,20 +101,21 @@ Build-only `winres` is omitted from the diagram.
 
 ### 4.1 Public Interface
 
-The host uses `crates/engine/src/api.rs` for construction, configuration and request handling. It also uses `engine` types and methods directly for state, learning and job management, plus `lm::Profile`, `flypy::ShuangpinScheme` and `tinylm::RerankLevel`.
+The host uses `crates/engine/src/api.rs` for construction, configuration, and request handling. It also uses `engine` types and methods directly for state, learning, and job management, plus `lm::Profile`, `flypy::ShuangpinScheme`, and `tinylm::{InferenceBackend, ActiveBackend, BackendFallback, RerankThreads, RerankLevel}`.
 
 | Type or Function | Purpose |
 |---|---|
-| `Assets` | Immutable lexicons and models; loaded once and reused across engine rebuilds |
+| `Assets` | Immutable lexicons and models; loaded once via `Assets::load_with_options` (or `Assets::load` for Rust/1T tools and tests) and reused across engine rebuilds |
+| `Assets::backend_status`, `rerank_threads` | Reports active inference backend, fallback reason (if any), and active rerank thread mode |
 | `BuildConfig` | Keyboard layout and enabled word packs |
 | `LiveConfig` | All other live-updatable engine settings |
 | `KeyContext` | Per-keystroke left context before the caret and whether learning is permitted |
 | `Engine::from_assets` | Constructs an engine from `Assets` and both config structs |
 | `apply`, `apply_changes` | Applies full settings or only changed fields |
 | `handle_key`, `pick_with_context`, `set_ascii_with_context` | Key handling, candidate selection, and ASCII/Chinese mode toggle |
-| `take_rerank_job`, `take_pred_job`, `apply_job` | Dequeues background jobs and applies completed results |
+| `take_rerank_job`, `take_pred_job`, `take_job`, `apply_job`, `RerankOutcome` | Dequeues background jobs, reports completed vs. cancelled rerank runs, and applies completed results |
 
-`AssetMode` (model loading strategy) belongs to `Assets` and requires restarting the host to take effect.
+`AssetMode`, `InferenceBackend`, and `RerankThreads` all belong to `Assets` and require restarting the host to take effect.
 
 ### 4.2 Internal Modules
 
@@ -120,17 +126,19 @@ The host uses `crates/engine/src/api.rs` for construction, configuration and req
 | `language/` | Keyboard layouts and phonetic/spelling rules |
 | `lexicon/`, `assets/` | Lexicon lookup and loading of lexicons and word packs |
 | `lm/` | N-gram models and full-sentence decoding |
-| `tinylm/` | Semantic reranking model and colloquial scoring term |
-| `predict/` | Prediction index, prediction queries, and digit-run disambiguation |
+| `tinylm/` | Semantic reranking model, inference backends, dual-thread/cancellation runtime, and colloquial scoring term |
+| `predict/` | Prediction index, reusable query contexts/stamp pool, prediction queries, and digit-run disambiguation |
 | `learn/` | User selection learning and persistence |
 | `storage/` | Memory mapping, block cache, and SHA-256 |
 
-### 4.3 Rerank Arithmetic
+### 4.3 Rerank Arithmetic, Backends, and Threading
 
-- Candidate sequences are merged into a prefix tree (`tinylm/inference/tree.rs`) so shared left contexts and candidate prefixes are evaluated once per stretch while preserving exact per-candidate `f64` LL summation order.
-- Q8 weights are restored to FP32 in 128-row chunks into a reusable 1 MiB `WeightScratch` tile (reclaimed by `trim_memory`).
-- The portable fallback (`Backend::Plain`, default for `shanjie-eval` and tests) uses runtime CPU dispatch across AVX-512F, AVX2, and scalar tiled Rust kernels without FMA; all three are bit-identical. **Do not enable FMA in `Backend::Plain` kernels or compile with `target-cpu=x86-64-v3`.**
-- The Windows x64 host (`apps/host`) attempts once at `Assets` load time to load `<install_dir>\dnnl.dll` (slim sequential AVX2 `oneDNN` v3.14.2 with static CRT) via `LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)`. When loaded on an AVX2+FMA CPU, `Backend::OneDnn` executes 128-row chunked `dnnl_sgemm` on a single thread and uses an AVX2+FMA `tanh` approximation (≤ 3 ULP) for GELU. Missing/invalid DLLs or CPUs without AVX2+FMA fall back permanently to `Backend::Plain`.
+- **Prefix tree (`tinylm/inference/tree.rs`):** Candidate sequences are merged into a prefix tree so shared left contexts and candidate prefixes are evaluated once per stretch while preserving exact per-candidate `f64` LL summation order.
+- **Selectable backends (`tinylm/compute/backend.rs`):** Selected once at `Assets::load_with_options` via `InferenceBackend` and reported via `Assets::backend_status()`:
+  - **`Backend::Plain` (`InferenceBackend::Rust`, default for `Assets::load`, `shanjie-eval`, and tests):** Restores Q8 weights to FP32 in 128-row chunks into a reusable 1 MiB `WeightScratch` tile (plus a 1 MiB `q_buf` under `MemoryFirst` streaming; both reclaimed by `trim_memory`). Uses runtime CPU dispatch across AVX-512F, AVX2, and scalar tiled Rust kernels without FMA and scalar `f32::tanh` for GELU; all three are bit-identical. **Do not enable FMA in `Backend::Plain` kernels or compile with `target-cpu=x86-64-v3`.**
+  - **`Backend::OneDnn` (`InferenceBackend::OneDnn`, host default):** On Windows x64, loads `<install_dir>\dnnl.dll` (slim sequential AVX2 `oneDNN` v3.14.2 with static CRT, depending only on `KERNEL32.dll`) via `LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)` and runs a 1×1×1 self-test. On AVX2+FMA CPUs, executes 128-row chunked `dnnl_sgemm` using the reusable FP32 tile and an AVX2+FMA `tanh` approximation (≤ 3 ULP) for GELU. Missing/invalid DLLs (`OneDnnUnavailable`) or CPUs without AVX2+FMA (`UnsupportedCpu`) fall back permanently to `Backend::Plain`.
+  - **`Backend::Int8` (`InferenceBackend::Int8`, x64 opt-in):** Requires AVX2 and a paired Q8 model with `d == 512`. Selects runtime ISA in order `AvxVnni` → `Avx512Vnni` (`avx512vnni + avx512vl`) → `Avx2`. Reads pre-packed 128×16 weight packets from `%LOCALAPPDATA%\BopoMolaMini\cache\tinylm.sjtp` (`SJTP0001`, kept mapped read-only) instead of `WeightScratch`. VNNI paths use 2-pass residual activation quantization (128-wide blocks); plain `Avx2` uses 1-pass 32-wide activation groups for prefix-tree reranking and 2-pass for prediction-row scoring. Uses the AVX2+FMA `tanh` approximation when FMA is present. Failures (`UnsupportedCpu`, `UnsupportedModel`, `CacheUnavailable`) record the reason and fall through to `OneDnn`, then `Plain`.
+- **Dual-thread reranking (`tinylm/inference/dual.rs`):** Configured once via `RerankThreads` (`Single` [default] or `Dual`). `Dual` spawns one reusable panic-safe helper thread (`rerank-2t`), borrowed non-blockingly by `prefix_tree_ll` when `rows >= 8` (prediction scoring stays single-threaded). `Plain` and `OneDnn` split output columns and logits vocab chunks; `Int8` splits 4-row-aligned output rows. All three backends produce bit-identical scores between `Single` and `Dual`, and the helper inherits the caller's `tinylm/cancel.rs` token. (Upstream `rowpool.rs` remains in the crate for tests but is not used by the host.)
 
 ## 5. Host
 
@@ -138,9 +146,9 @@ The host uses `crates/engine/src/api.rs` for construction, configuration and req
 - `InputService::handle` under `service/` processes all messages. Tests call it directly without named pipes.
 - **All connections share a single engine instance**, owned by `(connection, input field)`. When ownership switches, any prior composition is discarded.
 - **Engine panics and internal errors are caught centrally in `InputService`**, which then resets the engine. Do not scatter panic/error recovery across individual call sites.
-- **Engine rebuilds:** Construct the new engine outside locks, swap it in only when no composition is active, and drop the old engine outside locks. Load learning data at swap time so selections learned while waiting are not lost.
+- **Engine rebuilds:** Construct the new engine outside locks, swap it in only when no composition is active, and drop the old engine outside locks. Load learning data at swap time so selections learned while waiting are not lost. Custom Shuangpin schemes are cached across unrelated settings reloads (`Settings::affects_shuangpin`).
 - **Lock ordering is `rebuild_lock` → `slot` → `config`.** Never hold `slot` and `config` simultaneously.
-- Asset or service initialization failures attempt to write Windows Application event 5 (source `BopoMolaMini`) with only the stage and error category, then exit with code 5. Worker creation failures, failed menu writes and unreadable Simplified conversion tables use event 6. The host does not advertise Simplified output without a loaded table. Optional [performance tracing](security.md#memory-and-diagnostics) is independent of this event.
+- Asset or service initialization failures attempt to write Windows Application event 5 (source `BopoMolaMini`) with only the stage and error category, then exit with code 5. Worker creation failures, failed menu writes, unreadable Simplified conversion tables, and settings-reload/engine-rebuild profile failures use event 6. The host does not advertise Simplified output without a loaded table. Optional [performance tracing](security.md#memory-and-diagnostics) is independent of this event.
 
 ## 6. TIP
 
@@ -163,8 +171,8 @@ The host uses `crates/engine/src/api.rs` for construction, configuration and req
 - `SettingsStore` has two implementations: `RegistryStore` for production and `MemoryStore` for tests.
 - **Write one value at a time** so concurrent edits from the language-bar menu and the Settings application do not overwrite each other.
 - `Settings` is mapped to engine and TIP settings exclusively in the host's `map_settings()`.
-- The Settings application has five pages: General, Candidates, Appearance, Learning, and About. Every change is persisted immediately.
-- The host normally clears learning data. Settings uses [offline clear](security.md#clear-requests) only when opening the host pipe reports that it does not exist.
+- The Settings application has five pages: General, Candidates, Appearance, Learning, and About. It automatically follows the Windows light/dark theme (`Theme.dark`), gates layout- and key-scheme-specific controls, watches the registry to sync external updates, and persists every change immediately. It also accepts `--clear-learning` to show a standalone confirmation dialog under its own single-instance mutex.
+- Settings queries the host over the pipe for learning status (`Welcome`) and active inference backend/thread status (`GetBackend`). The host normally clears learning data; Settings uses [offline clear](security.md#clear-requests) only when opening the host pipe reports that it does not exist.
 
 The host resolves the scoring profile for each application. See [Chat and Formal profiles](behavior.md#chat-and-formal-profiles) for the selection rules.
 
@@ -172,7 +180,7 @@ The host resolves the scoring profile for each application. See [Chat and Formal
 
 The TIP and Settings communicate with the host through a local named pipe. The [protocol codec](../crates/protocol/src/codec.rs) uses little-endian frames up to 64 KiB, including the 16-byte header: total length, protocol version, message type, and sequence number.
 
-A connection starts with `Hello` and `Welcome`. **Bump `PROTO` on any wire-format change.** A version mismatch causes refusal; restart affected applications to reload the TIP. A different build identifier with the same protocol instead puts the TIP into [compatibility mode](../apps/tip/src/link/client/compatibility.rs).
+A connection starts with `Hello` and `Welcome` (currently `PROTO = 19`). **Bump `PROTO` on any wire-format change.** A version mismatch causes refusal; restart affected applications to reload the TIP. A different build identifier with the same protocol instead puts the TIP into [compatibility mode](../apps/tip/src/link/client/compatibility.rs).
 
 The host authorizes requests using the caller's token. The TIP applies additional field-level privacy rules. See [Security and Privacy](security.md) for peer verification, the permission matrix, and protection of user data.
 
@@ -184,9 +192,10 @@ See [Data and Models](data.md) for the [source files](data.md#source-and-runtime
 
 ## 10. Build and Installation
 
-- The release workflow runs CI and packages `dist\` with [Inno Setup](../scripts/setup.iss). It checks installation, upgrade and removal before publishing the offline installer. Optional learning import runs as the original user.
-- `scripts/build.ps1` builds x64 binaries and the 32-bit WOW64 TIP, generates the three precompiled indexes, and stages everything into `dist\`. Unless `SHANJIE_BUILD_ID` or `SHANJIE_VERSION` is supplied, the script generates one build ID for all binaries in that invocation. Follow the [rebuild rules](data.md#updating-and-rebuilding) when changing data or models.
-- `scripts/install.ps1` installs into `C:\Program Files\BopoMola Mini` and registers both TIP DLLs via `System32\regsvr32.exe` and `SysWOW64\regsvr32.exe`.
+- The release workflow runs CI and security scans, builds the slim oneDNN DLL, runs Defender and BinSkim PE scans, packages `dist\` with [Inno Setup](../scripts/setup.iss), and checks installation, upgrade, and removal (including an installed oneDNN rerank check) before attesting provenance and publishing the offline installer. Optional learning import runs as the original user.
+- `scripts/build-onednn.ps1` downloads and SHA-256-verifies the `oneDNN` v3.14.2 source tarball, compiles the minimal sequential AVX2 static-CRT `data\onednn\dnnl.dll` (verifying `KERNEL32.dll`-only dependencies via `dumpbin`), and writes `dnnl.dll.sha256` and `dnnl.dll.provenance.json`.
+- `scripts/build.ps1` builds x64 binaries and the 32-bit WOW64 TIP, generates the three precompiled indexes, generates `THIRD-PARTY-RUST-NOTICES.txt`, and stages everything into `dist\`. If `data\onednn\dnnl.dll` is present, it verifies both SHA-256 and provenance (refusing experimental `-LocalDll` builds in release or without `-AllowExperimentalOneDnn`) and copies `dist\dnnl.dll`; otherwise the host falls back to `Backend::Plain`. `scripts/setup.iss` requires a full `dist\` including `dnnl.dll` and all three indexes. Unless `SHANJIE_BUILD_ID` or `SHANJIE_VERSION` is supplied, `build.ps1` generates one build ID for all binaries in that invocation. Follow the [rebuild rules](data.md#updating-and-rebuilding) when changing data or models.
+- `scripts/install.ps1` installs into `C:\Program Files\BopoMola Mini`, uses rename-then-copy for locked binaries (including `dnnl.dll`, or removes a stale `dnnl.dll` if omitted from `dist\`), replaces `data\` and `LICENSES\` whole, and registers both TIP DLLs via `System32\regsvr32.exe` and `SysWOW64\regsvr32.exe`.
 - Start `install.ps1 -CopyUpstreamLearning` unelevated. It elevates only the machine installation and copies the file as the invoking user after successful setup. It refuses to import from an already elevated shell.
 - **The C runtime is statically linked.** The TIP DLL must load on machines without the Visual C++ Redistributable installed.
 - Run Clippy on `i686-pc-windows-msvc` before pushing so the 32-bit build never regresses silently.
@@ -225,10 +234,10 @@ For changes to key handling or candidate selection, check the corresponding [inp
 | Language-bar menu | `apps/tip/src/ui/langbar/menu.rs`, `MenuAction` in `crates/protocol`, `apps/host/src/service/mod.rs` |
 | Keyboard layouts, Shuangpin schemes | `crates/engine/src/language/`, `crates/shuangpin/` |
 | Punctuation | `crates/engine/src/engine/zhuyin/punctuation.rs`, `crates/engine/src/api.rs` |
-| Mixed English input, digit runs | `crates/engine/src/engine/english/`, `crates/engine/src/engine/zhuyin/digits.rs` |
-| Prediction | `crates/engine/src/engine/jobs/prediction.rs`, `crates/engine/src/predict/` |
-| Semantic reranking | `crates/engine/src/engine/jobs/rerank.rs`, `crates/engine/src/tinylm/` |
+| Mixed English input, digit runs | `crates/engine/src/engine/english/`, `crates/engine/src/engine/zhuyin/{digits.rs,digits_run.rs}` |
+| Prediction | `crates/engine/src/engine/jobs/{prediction.rs,pred_job.rs}`, `crates/engine/src/predict/` |
+| Semantic reranking and backends | `crates/engine/src/engine/jobs/rerank.rs`, `crates/engine/src/tinylm/` (`compute/`, `inference/{tree.rs,dual.rs}`, `cancel.rs`) |
 | Caller permissions and field privacy | `apps/host/src/server.rs`, `apps/host/src/service/mod.rs`, `apps/tip/src/input/privacy_gate.rs`; see [Security and Privacy](security.md) |
 | User learning | `crates/engine/src/engine/learning.rs`, `crates/engine/src/learn/`; see [storage and clearing](security.md#learning-storage-and-clearing) |
-| Model and index loading | `crates/engine/src/assets/`, `crates/engine/src/lm/model/`, `crates/engine/src/tinylm/load.rs`; see [Data and Models](data.md) |
-| Built-in chat-app list | `BUILTIN_CHAT_APPS` in `apps/host/src/config/profile.rs` |
+| Model, index, and oneDNN loading | `crates/engine/src/assets/`, `crates/engine/src/lm/model/`, `crates/engine/src/tinylm/load.rs`, `scripts/build-onednn.ps1`; see [Data and Models](data.md) |
+| Built-in chat-app and password-manager lists | `BUILTIN_CHAT_APPS`, `PASSWORD_MANAGERS` in `crates/protocol/src/ids.rs` (profile resolution in `apps/host/src/config/profile.rs`) |

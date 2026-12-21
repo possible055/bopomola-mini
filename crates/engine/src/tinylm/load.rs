@@ -241,7 +241,7 @@ impl TinyLm {
     ) -> Result<Self, TinyLmError> {
         let model = match mode {
             AssetMode::MemoryFirst => TinyLm::load_staged(path, true)?,
-            AssetMode::SpeedFirst | AssetMode::Hybrid => TinyLm::load_mapped(path, true)?,
+            AssetMode::SpeedFirst => TinyLm::load_mapped(path, true)?,
         };
         let mut model = TinyLm::pair(model, lm)?;
         model.configure_backend(request);
