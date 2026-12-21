@@ -1,0 +1,272 @@
+use crate::tinylm::cancel;
+use crate::tinylm::compute::kernel::{bias_rows_into, exp_into, layer_norm_into};
+use crate::tinylm::inference::{ensure_len, mul_checked, Scratch};
+use crate::tinylm::load::TinyLm;
+use crate::tinylm::trace;
+use crate::tinylm::{Backend, TinyLmError, LN10};
+use std::collections::HashMap;
+
+struct TreeNode {
+    parent: Option<usize>,
+    depth: usize,
+    tok: u32,
+    logits_row: Option<usize>,
+}
+
+struct PrefixTree {
+    nodes: Vec<TreeNode>,
+    anc_off: Vec<usize>,
+    anc_flat: Vec<usize>,
+    scored_nodes: Vec<usize>,
+    row_edges: Vec<Vec<(usize, usize)>>,
+    cand_edges: Vec<Vec<usize>>,
+    n_edges: usize,
+    max_depth: usize,
+}
+
+fn build_prefix_tree(seqs: &[(Vec<u32>, usize)]) -> PrefixTree {
+    let mut nodes: Vec<TreeNode> = Vec::new();
+    let mut lookup: HashMap<(u32, u32), usize> = HashMap::new();
+    let mut scored_nodes: Vec<usize> = Vec::new();
+    let mut row_edges: Vec<Vec<(usize, usize)>> = Vec::new();
+    let mut cand_edges: Vec<Vec<usize>> = vec![Vec::new(); seqs.len()];
+    let mut n_edges = 0usize;
+    let mut max_depth = 0usize;
+
+    for (cand_idx, (q, st)) in seqs.iter().enumerate() {
+        if q.len() <= *st {
+            continue;
+        }
+        let mut parent: Option<usize> = None;
+        for pos in 0..q.len() - 1 {
+            let tok = q[pos];
+            let key = (parent.map_or(u32::MAX, |p| p as u32), tok);
+            let ni = match lookup.get(&key) {
+                Some(&idx) => idx,
+                None => {
+                    let idx = nodes.len();
+                    nodes.push(TreeNode { parent, depth: pos, tok, logits_row: None });
+                    lookup.insert(key, idx);
+                    max_depth = max_depth.max(pos);
+                    idx
+                }
+            };
+            if pos + 1 >= *st {
+                let lrow = match nodes[ni].logits_row {
+                    Some(r) => r,
+                    None => {
+                        let r = scored_nodes.len();
+                        nodes[ni].logits_row = Some(r);
+                        scored_nodes.push(ni);
+                        row_edges.push(Vec::new());
+                        r
+                    }
+                };
+                let eid = n_edges;
+                n_edges += 1;
+                row_edges[lrow].push((eid, q[pos + 1] as usize));
+                cand_edges[cand_idx].push(eid);
+            }
+            parent = Some(ni);
+        }
+    }
+
+    let n_nodes = nodes.len();
+    let mut anc_off = Vec::with_capacity(n_nodes + 1);
+    let mut anc_flat = Vec::new();
+    for ni in 0..n_nodes {
+        anc_off.push(anc_flat.len());
+        let len = nodes[ni].depth + 1;
+        let start = anc_flat.len();
+        anc_flat.resize(start + len, 0);
+        let mut cur = ni;
+        for slot in (0..len).rev() {
+            anc_flat[start + slot] = cur;
+            if let Some(p) = nodes[cur].parent {
+                cur = p;
+            }
+        }
+    }
+    anc_off.push(anc_flat.len());
+
+    PrefixTree { nodes, anc_off, anc_flat, scored_nodes, row_edges, cand_edges, n_edges, max_depth }
+}
+
+impl TinyLm {
+    pub(in crate::tinylm) fn prefix_tree_ll(
+        &self,
+        be: Backend,
+        seqs: &[(Vec<u32>, usize)],
+        scratch: &mut Scratch,
+        between_passes: impl FnOnce(),
+    ) -> Result<Vec<f64>, TinyLmError> {
+        let tree = build_prefix_tree(seqs);
+        let n_nodes = tree.nodes.len();
+        let n_scored = tree.scored_nodes.len();
+        if n_nodes == 0 || n_scored == 0 {
+            return Ok(vec![0.0; seqs.len()]);
+        }
+
+        let (d, h) = (self.d, self.n_head);
+        let dh = d / h;
+        let scale = (dh as f32).sqrt();
+        let rd = mul_checked(n_nodes, d);
+        let big_need = mul_checked(12, rd);
+
+        let t_p1 = trace::start();
+        let x = ensure_len(&mut scratch.x, rd);
+        let ln = ensure_len(&mut scratch.ln, rd);
+        let proj = ensure_len(&mut scratch.proj, rd);
+        let big = ensure_len(&mut scratch.big, big_need);
+
+        let t_emb = trace::start();
+        let mut emb_tmp = vec![0f32; d];
+        for (ni, node) in tree.nodes.iter().enumerate() {
+            self.emb_row(node.tok as usize, &mut emb_tmp);
+            let p = &self.pos[node.depth * d..][..d];
+            x[ni * d..(ni + 1) * d].iter_mut().zip(emb_tmp.iter().zip(p)).for_each(|(o, (a, b))| *o = a + b);
+        }
+        if t_emb.is_some() {
+            let dt = trace::elapsed_us(t_emb);
+            trace::record(|st| st.emb_us += dt);
+        }
+
+        let mut s = vec![0f32; tree.max_depth + 1];
+        let (seg0, rest) = big.split_at_mut(mul_checked(4, rd));
+        let (fc1, tanh_buf) = rest.split_at_mut(mul_checked(4, rd));
+
+        for l in &self.layers {
+            cancel::check()?;
+            {
+                let (qkv, att) = seg0.split_at_mut(mul_checked(3, rd));
+                bias_rows_into(&l.qkv_b, n_nodes, qkv);
+                let t_ln = trace::start();
+                layer_norm_into(x, &l.ln1_w, &l.ln1_b, ln);
+                if t_ln.is_some() {
+                    let dt = trace::elapsed_us(t_ln);
+                    trace::record(|st| st.layernorm_us += dt);
+                }
+                self.mul(be, ln, &l.qkv_w, qkv, (n_nodes, d, 3 * d))?;
+                cancel::check()?;
+
+                let t_att = trace::start();
+                att.fill(0.0);
+                for hd in 0..h {
+                    let hd_off = hd * dh;
+                    for ni in 0..n_nodes {
+                        let chain = &tree.anc_flat[tree.anc_off[ni]..tree.anc_off[ni + 1]];
+                        let q = &qkv[ni * 3 * d + hd_off..][..dh];
+                        for (tj, &aj) in chain.iter().enumerate() {
+                            let k = &qkv[aj * 3 * d + d + hd_off..][..dh];
+                            s[tj] = q.iter().zip(k).map(|(a, b)| a * b).sum::<f32>() / scale;
+                        }
+                        let len = chain.len();
+                        let m = s[..len].iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+                        s[..len].iter_mut().for_each(|e| *e = (*e - m).exp());
+                        let sum: f32 = s[..len].iter().sum();
+                        let o = &mut att[ni * d + hd_off..][..dh];
+                        for (tj, &aj) in chain.iter().enumerate() {
+                            let v = &qkv[aj * 3 * d + 2 * d + hd_off..][..dh];
+                            o.iter_mut().zip(v).for_each(|(o, v)| *o += s[tj] / sum * v);
+                        }
+                    }
+                }
+                if t_att.is_some() {
+                    let dt = trace::elapsed_us(t_att);
+                    trace::record(|st| st.attn_us += dt);
+                }
+                cancel::check()?;
+                bias_rows_into(&l.proj_b, n_nodes, proj);
+                self.mul(be, att, &l.proj_w, proj, (n_nodes, d, d))?;
+                x.iter_mut().zip(proj.iter()).for_each(|(a, b)| *a += b);
+            }
+            cancel::check()?;
+            bias_rows_into(&l.fc1_b, n_nodes, fc1);
+            let t_ln2 = trace::start();
+            layer_norm_into(x, &l.ln2_w, &l.ln2_b, ln);
+            if t_ln2.is_some() {
+                let dt = trace::elapsed_us(t_ln2);
+                trace::record(|st| st.layernorm_us += dt);
+            }
+            self.mul(be, ln, &l.fc1_w, fc1, (n_nodes, d, 4 * d))?;
+            cancel::check()?;
+            let t_gelu = trace::start();
+            Self::gelu(be, fc1, seg0, tanh_buf)?;
+            if t_gelu.is_some() {
+                let dt = trace::elapsed_us(t_gelu);
+                trace::record(|st| st.gelu_us += dt);
+            }
+            cancel::check()?;
+            bias_rows_into(&l.fc2_b, n_nodes, proj);
+            self.mul(be, fc1, &l.fc2_w, proj, (n_nodes, 4 * d, d))?;
+            x.iter_mut().zip(proj.iter()).for_each(|(a, b)| *a += b);
+        }
+
+        let rows_need = mul_checked(n_scored, d);
+        let scored_x = &mut proj[..rows_need];
+        for (lrow, &ni) in tree.scored_nodes.iter().enumerate() {
+            scored_x[lrow * d..(lrow + 1) * d].copy_from_slice(&x[ni * d..(ni + 1) * d]);
+        }
+        let logits_in = ensure_len(&mut scratch.rows, rows_need);
+        let t_lnf = trace::start();
+        layer_norm_into(scored_x, &self.lnf_w, &self.lnf_b, logits_in);
+        if t_lnf.is_some() {
+            let dt = trace::elapsed_us(t_lnf);
+            trace::record(|st| st.layernorm_us += dt);
+        }
+        if t_p1.is_some() {
+            let dt = trace::elapsed_us(t_p1);
+            trace::record(|st| {
+                st.path = "prefix_tree";
+                st.forward_calls += 1;
+                st.n_cands += seqs.len();
+                st.prefix_rows += n_nodes;
+                st.pass1_us += dt;
+            });
+        }
+
+        between_passes();
+        cancel::check()?;
+
+        let t_p3 = trace::start();
+        let v = self.v;
+        let logits_need = mul_checked(n_scored, v);
+        let logits = ensure_len(&mut scratch.big, logits_need);
+        logits.fill(0.0);
+        self.mul_logits(be, logits_in, logits, (n_scored, d, v))?;
+
+        let t_sm = trace::start();
+        let mut edge_scores = vec![0f64; tree.n_edges];
+        let mut e = vec![0f32; v];
+        for (z, edges) in logits.chunks_exact_mut(v).zip(&tree.row_edges) {
+            cancel::check()?;
+            let m = z.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+            let zts: Vec<(usize, f32)> = edges.iter().map(|&(eid, target)| (eid, z[target] - m)).collect();
+            z.iter_mut().for_each(|x| *x -= m);
+            exp_into(be, z, &mut e);
+            let sum: f64 = e.iter().map(|&x| x as f64).sum();
+            let log_sum = sum.ln();
+            for (eid, zt) in zts {
+                edge_scores[eid] = (zt as f64 - log_sum) / LN10;
+            }
+        }
+        let mut ll = vec![0f64; seqs.len()];
+        for (cand_idx, eids) in tree.cand_edges.iter().enumerate() {
+            let mut acc = 0.0f64;
+            for &eid in eids {
+                acc += edge_scores[eid];
+            }
+            ll[cand_idx] = acc;
+        }
+        if t_p3.is_some() {
+            let dt_sm = trace::elapsed_us(t_sm);
+            let dt_p3 = trace::elapsed_us(t_p3);
+            trace::record(|st| {
+                st.logits_rows += n_scored;
+                st.softmax_us += dt_sm;
+                st.pass3_logits_us += dt_p3;
+            });
+        }
+        Ok(ll)
+    }
+}

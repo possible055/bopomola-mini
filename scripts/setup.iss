@@ -2,8 +2,8 @@
 #if AppVersion == "" || AppVersion == "0.0.0"
   #error Set SHANJIE_VERSION before running scripts\build.ps1 so the installer has a release version
 #endif
-#if !FileExists("..\dist\data\lm\bigram.sjli") || !FileExists("..\dist\data\lexicon\lexicon-core.sjlx") || !FileExists("..\dist\data\lexicon\predidx-core.sjpi")
-  #error Build the full distribution with scripts\build.ps1 before packaging
+#if !FileExists("..\dist\data\lm\bigram.sjli") || !FileExists("..\dist\data\lexicon\lexicon-core.sjlx") || !FileExists("..\dist\data\lexicon\predidx-core.sjpi") || !FileExists("..\dist\dnnl.dll")
+  #error Build the full distribution (including scripts\build-onednn.ps1 and scripts\build.ps1) before packaging
 #endif
 
 [Setup]
@@ -48,6 +48,7 @@ Source: "..\dist\bopomola-mini-settings.exe"; DestDir: "{app}"; Flags: ignorever
 Source: "..\dist\bopomola_mini_tip.dll"; DestDir: "{app}"; Flags: ignoreversion 64bit regserver restartreplace uninsrestartdelete
 Source: "..\dist\bopomola_mini_tip32.dll"; DestDir: "{app}"; Flags: ignoreversion 32bit regserver restartreplace uninsrestartdelete
 Source: "..\dist\bopomola-mini-host.exe"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
+Source: "..\dist\dnnl.dll"; DestDir: "{app}"; Flags: ignoreversion 64bit restartreplace uninsrestartdelete
 
 [Registry]
 Root: HKLM64; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "BopoMolaMiniHost"; ValueData: """{app}\bopomola-mini-host.exe"" --resident --logon"; Flags: uninsdeletevalue

@@ -481,10 +481,8 @@ fn multi_rows_reader_sharded_chunked_preserves_order_and_max() {
             expected[idx].2 = expected[idx].2.max(s_dup);
         }
     }
-    let got: Vec<(String, String, f64)> = multi_rows_reader(text.as_bytes(), |c| c == '甲')
-        .unwrap()
-        .map(|(r, w, s)| (r.into_string(), w.into_string(), s))
-        .collect();
+    let got: Vec<(String, String, f64)> =
+        multi_rows_reader(text.as_bytes()).unwrap().map(|(r, w, s)| (r.into_string(), w.into_string(), s)).collect();
     assert_eq!(got.len(), expected.len());
     for (a, b) in got.iter().zip(&expected) {
         assert_eq!(a.0, b.0);

@@ -119,6 +119,12 @@ impl Lexicon {
     pub(crate) fn core_digit_table(&self) -> Option<Option<digits::DigitTable>> {
         self.core.is_mapped().then(|| digits::DigitTable::of_core(self.core.clone()))
     }
+    pub(crate) fn core_curated_mask(&self) -> Option<crate::lm::CapMask> {
+        self.core.is_mapped().then(|| super::binary::derived::read_curated_mask(&self.core))
+    }
+    pub(crate) fn core_base_mass(&self) -> Option<crate::language::zhuyin::reading::BaseMass> {
+        self.core.is_mapped().then(|| super::binary::derived::read_base_mass(&self.core))
+    }
     /// The content hash in the header of the `lexicon-core.sjlx` this lexicon's core was opened from; `None` for a core built from the text
     /// (its in-memory image has no hash). What `predidx-core.sjpi` is bound to.
     pub(crate) fn core_image_hash(&self) -> Option<[u8; 32]> {

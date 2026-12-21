@@ -74,7 +74,7 @@ impl Engine {
         // mistyped row must not quietly boost nothing). Read here only: `load_lm` gives the capped lexicon this table.
         // The pack tables (`<pack>-boost.tsv`) of this engine's packs are merged in, read at every build (`Shared` keeps `word-boost.tsv`'s table alone).
         (e.word_boost_file, e.word_boost) =
-            load_word_boosts(data_dir, packs, true, shared.and_then(|s| s.word_boost.as_ref()))
+            load_word_boosts(&e.lex, data_dir, packs, true, shared.and_then(|s| s.word_boost.as_ref()))
                 .map_err(|_| EngineError::LoadFailed)?;
         // Optional (docs/spec/english-mixed.md §7.2, §7.8): a missing or malformed table leaves the digit feature off and says nothing.
         // With the always-on lexicon mapped the table is the lexicon file's (`load_digit_table`).
@@ -413,11 +413,15 @@ impl Engine {
     /// docs/spec/models.md §3.5, §8.1). A pairing check, not an integrity check of the `.sjtl`. Leaves the rerank switch and the display as
     /// they are.
     pub fn load_tinylm(&mut self, path: &Path) -> Result<(), EngineError> {
-        self.catch_up_pred(); // docs/spec/prediction.md §12.4: `set_tinylm` clears `left_full`, which the row reads; an owed row is computed first
+        self.load_tinylm_with_onednn(path, None)
+    }
+
+    pub fn load_tinylm_with_onednn(&mut self, path: &Path, onednn_dll: Option<&Path>) -> Result<(), EngineError> {
+        self.catch_up_pred();
         self.invalidate();
         let st = self.lm.as_ref().ok_or(EngineError::LoadFailed)?;
-        // The engine's load mode (docs/spec/c-abi.md §5.6): streamed (memory first) or kept mapped (speed first); the same checks and scores.
-        let model = TinyLm::load_paired_mode(path, &st.lm, self.asset_mode).map_err(|_| EngineError::LoadFailed)?;
+        let model = TinyLm::load_paired_mode_with_onednn(path, &st.lm, self.asset_mode, onednn_dll)
+            .map_err(|_| EngineError::LoadFailed)?;
         self.set_tinylm(Some(Arc::new(model)));
         Ok(())
     }

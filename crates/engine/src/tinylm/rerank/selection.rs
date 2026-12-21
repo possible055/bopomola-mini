@@ -110,7 +110,7 @@ impl TinyLm {
             return Ok(None);
         }
         let k = if key == SENTINEL && self.left_len.is_none() { "" } else { key };
-        self.rerank_ll_with(Backend::DEFAULT, cands, k).map(Some)
+        self.rerank_ll_with(self.model_backend(), cands, k).map(Some)
     }
 
     /// docs/spec/prediction.md §3.3 step 8: the LLs of any number of candidates under one key, through the rerank jobs' shared-prefix path on the
@@ -190,7 +190,7 @@ impl TinyLm {
                 out.resize(out.len() + part.len(), 0.0);
                 continue;
             }
-            match self.shared_prefix_ll(Backend::DEFAULT, part, loan.as_mut(), true, || {}) {
+            match self.shared_prefix_ll(self.model_backend(), part, loan.as_mut(), true, || {}) {
                 Ok(ll) => out.extend(ll),
                 Err(e) => return Some(Err(e)),
             }
@@ -293,13 +293,6 @@ impl TinyLm {
         }
     }
 
-    /// ITEM-E §3.1–§3.3: scores `cands` under shared key `k` by grouping non-empty candidates with
-    /// the same truncated prefix `&seq[..st]` (`[BOS] + k_eff`), running one packed prefix forward
-    /// pass writing per-layer prefix K/V into the model's reusable `Scratch` buffer, one packed
-    /// suffix forward pass reading those K/V values then suffix K/V in exact ascending `tj` order,
-    /// and one combined `mul_logits` pass that computes shared first-token logits (`p = st - 1`)
-    /// once per group. `between_passes` is a no-op in production and lets tests force purgeable
-    /// slabs empty between prefix and suffix.
     pub(in crate::tinylm) fn rerank_ll_with_hook(
         &self,
         be: Backend,
@@ -308,12 +301,11 @@ impl TinyLm {
         between_passes: impl FnOnce(),
     ) -> Result<Vec<f64>, TinyLmError> {
         let seqs = cands.iter().map(|c| self.sequence(k, c)).collect::<Result<Vec<_>, _>>()?;
-        // SEC-11: no scored position (every candidate empty): return all 0 without pinning any slab or creating Scratch.
         if seqs.iter().all(|(q, st)| q.len() <= *st) {
             return Ok(vec![0.0; seqs.len()]);
         }
         let mut loan = self.borrow_scratch();
-        self.shared_prefix_ll(be, &seqs, loan.as_mut(), false, between_passes)
+        self.prefix_tree_ll(be, &seqs, loan.as_mut(), between_passes)
     }
 }
 
@@ -407,4 +399,33 @@ pub fn pick_masked_penalized(
     } else {
         0
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fused_scores_and_eligible(
+    ng: &[f64],
+    ll: &[f64],
+    alpha: f64,
+    tau: f64,
+    masked: &[bool],
+    learn: &[f64],
+    broken: &[u16],
+) -> (Vec<f64>, Vec<bool>) {
+    let n = ng.len().min(ll.len());
+    let l = |i: usize| learn.get(i).copied().unwrap_or(0.0);
+    let usable = |i: usize| masked.get(i) != Some(&true);
+    let sure = n >= 2 && ng[0] - ng[1] >= tau;
+    let taught = |i: usize| l(i) > l(0);
+    let mut scores = Vec::with_capacity(n);
+    let mut eligible = Vec::with_capacity(n);
+    if n > 0 {
+        scores.push(ng[0] + alpha * ll[0]);
+        eligible.push(true);
+    }
+    for i in 1..n {
+        let bc = broken.get(i).copied().unwrap_or(0) as f64;
+        scores.push(ng[i] + alpha * ll[i] + (l(i) - l(0)) - GAMMA_SPLIT * bc);
+        eligible.push(usable(i) && (!sure || taught(i)));
+    }
+    (scores, eligible)
 }

@@ -51,6 +51,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: ./scripts/fetch-models.ps1
 
+      - name: Build slim oneDNN DLL
+        run: ./scripts/build-onednn.ps1
+
       - name: Build and scan installer binaries
         uses: ./.github/actions/build-and-scan
         with:

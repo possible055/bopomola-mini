@@ -133,7 +133,29 @@ fn assets_load_install_dir_and_background_rerank_lifecycle() {
     let r = root();
     let assets = Assets::load(&r, AssetMode::MemoryFirst).unwrap();
     assert_eq!(assets.install_dir(), r.as_path());
+    check_background_rerank(&assets);
+}
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+#[ignore = "requires a packaged installation; run by scripts/check-installer.ps1"]
+fn installed_onednn_rerank() {
+    use bopomola_engine::tinylm::LogitsBackend;
+
+    let dir = PathBuf::from(std::env::var_os("BOPOMOLA_TEST_INSTALL_DIR").expect("missing installation path"));
+    let dll = dir.join("dnnl.dll");
+    assert!(dll.is_file());
+    let supported = std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma");
+    let expected = if supported { LogitsBackend::OneDnn } else { LogitsBackend::Plain };
+    for mode in [AssetMode::MemoryFirst, AssetMode::SpeedFirst] {
+        let assets = Assets::load_with_onednn(&dir, mode, Some(&dll)).unwrap();
+        assert_eq!(assets.tinylm_backend(), expected, "{mode:?}");
+        check_background_rerank(&assets);
+        println!("Installed TinyLM backend ({mode:?}): {}", assets.tinylm_backend().as_str());
+    }
+}
+
+fn check_background_rerank(assets: &Assets) {
     let live = LiveConfig {
         keys: KeyConfig { key_scheme: 0, space_behavior: 0, ctrl_punct: false },
         punct: PunctConfig { punct_layout: 0, half_punct_mask: 0 },
@@ -151,7 +173,7 @@ fn assets_load_install_dir_and_background_rerank_lifecycle() {
         demote_sensitive: true,
         profile: Profile::Chat,
     };
-    let mut e = Engine::from_assets(&assets, &BuildConfig::new(Layout::Standard, 0), &live).unwrap();
+    let mut e = Engine::from_assets(assets, &BuildConfig::new(Layout::Standard, 0), &live).unwrap();
 
     type_keys(&mut e, "su3cl3");
     let stale_job = e.take_rerank_job().expect("LiveConfig rerank must produce a background job");

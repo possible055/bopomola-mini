@@ -1,10 +1,10 @@
 use super::validate::{container, content_hash, one_str, strings, syls_of, CoreView};
 use super::{
-    digits, LexbinError, Meta, BASE_POOL_AT, DELTA_AT, ELEM, HASH_AT, MAX_FILE, MAX_KEY_LEN, MAX_MANUAL,
-    MAX_OVERLAY_EXTRA, MAX_SYLS, MAX_VARIANTS, MAX_WORD_BYTES, NAMES_AT, R, REQUIRED_SOURCES, SEG_BY_WORD, SEG_COLLOQ,
-    SEG_COLLOQ_NAMES, SEG_DIGITS, SEG_ENTS, SEG_KEY_POOL, SEG_MAIN_ENTS, SEG_MANUAL, SEG_OVERLAY_BITS,
-    SEG_OVERLAY_EXTRA, SEG_READINGS, SEG_SYL_NAMES, SEG_VARIANTS, SEG_WORDS, SOURCES, SOURCES_AT, SRC_PRESENT_AT,
-    TOOL_AT,
+    derived, digits, LexbinError, Meta, BASE_POOL_AT, DELTA_AT, ELEM, HASH_AT, MAX_FILE, MAX_KEY_LEN, MAX_MANUAL,
+    MAX_OVERLAY_EXTRA, MAX_SYLS, MAX_VARIANTS, MAX_WORD_BYTES, NAMES_AT, R, REQUIRED_SOURCES, SEG_BASE_MASS,
+    SEG_BY_WORD, SEG_COLLOQ, SEG_COLLOQ_NAMES, SEG_CURATED_BITS, SEG_DIGITS, SEG_ENTS, SEG_KEY_POOL, SEG_MAIN_ENTS,
+    SEG_MANUAL, SEG_OVERLAY_BITS, SEG_OVERLAY_EXTRA, SEG_PRED_EXCL, SEG_READINGS, SEG_SYL_NAMES, SEG_VARIANTS,
+    SEG_WORDS, SOURCES, SOURCES_AT, SRC_PRESENT_AT, TOOL_AT,
 };
 use crate::lexicon::{
     le32, le64, reading_at, Core, CoreBytes, CoreParts, Ent, ManualSet, OwnedBytes, Reading, Tab, VariantRow,
@@ -75,6 +75,7 @@ fn decode_with_bytes(b: &[u8], bytes: CoreBytes) -> R<Core> {
     let (ents, words, by_word, colloq, overlay_bits) =
         (tab(SEG_ENTS), tab(SEG_WORDS), tab(SEG_BY_WORD), tab(SEG_COLLOQ), tab(SEG_OVERLAY_BITS));
     let digits: digits::Secs = std::array::from_fn(|i| segs[SEG_DIGITS + i]);
+    let (curated_bits, pred_excl, base_mass) = (tab(SEG_CURATED_BITS), tab(SEG_PRED_EXCL), tab(SEG_BASE_MASS));
     Ok(Core {
         bytes,
         max_len,
@@ -94,6 +95,9 @@ fn decode_with_bytes(b: &[u8], bytes: CoreBytes) -> R<Core> {
         overlay_extra,
         base_pool,
         digits,
+        curated_bits,
+        pred_excl,
+        base_mass,
         digits_head: None,
         meta,
         image_hash: None,
@@ -154,21 +158,21 @@ impl Core {
     #[cfg(test)]
     pub(crate) fn validate(&self) -> R<()> {
         let img = self.image();
-        CoreView { core: self, b: &img }.validate().map(|_| ())
+        CoreView { core: self, b: &img }.validate(false).map(|_| ())
     }
 
     /// Runs `validate` against `self`'s bytes and caches the validated `digits::Head` on `self`.
     fn validate_mut(&mut self) -> R<()> {
         let (head, dirs) = match &self.bytes {
             CoreBytes::Owned(b) => {
-                let h = CoreView { core: self, b }.validate()?;
+                let h = CoreView { core: self, b }.validate(true)?;
                 let d = self.compute_lookup_dirs(b);
                 (h, d)
             }
             CoreBytes::Cached(bf) => {
                 let mut v = vec![0u8; bf.len()];
                 bf.read_direct_exact_at(0, &mut v);
-                let h = CoreView { core: self, b: &v }.validate()?;
+                let h = CoreView { core: self, b: &v }.validate(true)?;
                 let d = self.compute_lookup_dirs(&v);
                 (h, d)
             }
@@ -182,7 +186,7 @@ impl Core {
     /// Runs `validate` against an external slice `b` (used by `lexbin::open` to validate `&TempMapped` before dropping it),
     /// caching the validated `digits::Head` and L1 lookup directories on `self`.
     fn validate_on(&mut self, b: &[u8]) -> R<()> {
-        self.digits_head = CoreView { core: self, b }.validate()?;
+        self.digits_head = CoreView { core: self, b }.validate(true)?;
         self.build_lookup_dirs(b);
         Ok(())
     }
@@ -195,6 +199,7 @@ impl Core {
                 let words =
                     String::from_utf8_lossy(b.get(self.words.off..self.words.off + self.words.n).unwrap_or(&[]))
                         .into_owned();
+                let (curated_bits, pred_excl, base_mass) = derived::decode_parts(self);
                 CoreParts {
                     max_len: self.max_len,
                     syl_ids: self.syl_ids.clone(),
@@ -220,6 +225,9 @@ impl Core {
                     digits: self
                         .digits
                         .map(|(off, len)| b.get(off..).and_then(|r| r.get(..len)).unwrap_or(&[]).to_vec()),
+                    curated_bits,
+                    pred_excl,
+                    base_mass,
                 }
             }
             CoreBytes::Cached(bf) => {
@@ -271,6 +279,7 @@ impl Core {
                     .map(|c| u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]))
                     .collect();
                 let digits = self.digits.map(|(off, len)| read_sec(off, len, 1));
+                let (curated_bits, pred_excl, base_mass) = derived::decode_parts(self);
                 CoreParts {
                     max_len: self.max_len,
                     syl_ids: self.syl_ids.clone(),
@@ -289,6 +298,9 @@ impl Core {
                     overlay_extra: self.overlay_extra.clone(),
                     base_pool: self.base_pool,
                     digits,
+                    curated_bits,
+                    pred_excl,
+                    base_mass,
                 }
             }
         }
@@ -397,6 +409,7 @@ fn check_mapped(b: &[u8], data_dir: &Path, names: bool, neutral_delta: f64, veri
         }
         let (f, meta) = match open_source(&p) {
             OpenSource::File(f, meta) => (f, meta),
+            OpenSource::NotFound if !verify_hashes => continue,
             OpenSource::NotFound | OpenSource::NotRegular | OpenSource::Io(_) => return Err(LexbinError::Stale(file)),
         };
         if meta.len() != core.meta.sources[i].0 {

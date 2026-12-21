@@ -4,8 +4,9 @@ use crate::colloquial::{self, Colloquial};
 use crate::engine::composition::PathWord;
 use crate::engine::flypy::{FlypyCandView, FlypyDecodedWord};
 use crate::engine::{Engine, EngineError, Layout, Output};
+use crate::lm::Profile;
 use crate::tinylm::trace::{self as tl_trace, TinyLmTraceStats};
-use crate::tinylm::{Learning, RerankLevel, TinyLm, TinyLmError, TOPK};
+use crate::tinylm::{fused_scores_and_eligible, Learning, RerankLevel, TinyLm, TinyLmError, TOPK};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
@@ -83,6 +84,10 @@ pub struct StretchTrace {
     pub tinylm: Option<TinyLmTraceStats>,
     pub ng: Vec<f64>,
     pub ll: Option<Vec<f64>>,
+    pub winner_pos: usize,
+    pub delta: f64,
+    pub eligible: Vec<bool>,
+    pub fused: Option<Vec<f64>>,
 }
 
 #[derive(Clone)]
@@ -179,15 +184,15 @@ impl RerankJob {
             let key = self.model.key_for_len(&before, max_cand_chars);
             let learn = Learning { layer: s.layer, b: b.clone(), scale: self.eps_sinit };
             let alpha = if self.colloquial.is_some() { colloquial::cell(self.level).0 } else { self.params.0 };
-            let (picked, tl_stats) = tl_trace::scope(|| match &self.colloquial {
-                Some(co) => {
-                    let words: Vec<Vec<&str>> =
-                        view.iter().map(|&i| s.paths[i].iter().map(|w| w.0.as_str()).collect()).collect();
-                    self.model.rerank_colloquial_with_broken(
-                        &ng, &cands, &words, &key, co, self.level, &masked, &learn, &broken,
-                    )
-                }
-                None => self.model.rerank_with_broken(&ng, &cands, &key, self.params, &masked, &learn, &broken),
+            let words: Option<Vec<Vec<&str>>> = self
+                .colloquial
+                .as_ref()
+                .map(|_| view.iter().map(|&i| s.paths[i].iter().map(|w| w.0.as_str()).collect()).collect());
+            let (picked, tl_stats) = tl_trace::scope(|| match (&self.colloquial, &words) {
+                (Some(co), Some(words)) => self
+                    .model
+                    .rerank_colloquial_with_broken(&ng, &cands, words, &key, co, self.level, &masked, &learn, &broken),
+                _ => self.model.rerank_with_broken(&ng, &cands, &key, self.params, &masked, &learn, &broken),
             });
             let (pick, at, ll) = match picked {
                 Ok((p, ll)) => match view.get(p) {
@@ -205,11 +210,32 @@ impl RerankJob {
             });
             let pick = if pick < s.paths.len() { pick } else { 0 };
             before.push_str(&surfaces[pick]);
-            let words = if pick == s.shown { Vec::new() } else { s.paths[pick].clone() };
+            let pick_words = if pick == s.shown { Vec::new() } else { s.paths[pick].clone() };
             let expect = s.paths[s.shown].iter().map(|w| w.0.clone()).collect();
             let overturned = b.first().is_some_and(|&b0| b0 > 0.0) && b[at] == 0.0;
             if let Some(t0) = t_st {
                 let n_top = cands.len().min(TOPK);
+                let (delta, eligible, fused) = if let Some(ll_v) = &ll {
+                    let n = ll_v.len();
+                    let (a, t, d, ll_eff) = match (&self.colloquial, &words) {
+                        (Some(co), Some(ws)) => {
+                            let col: Vec<f64> = ws[..n].iter().map(|w| co.col(w)).collect();
+                            if col.iter().all(|c| c.is_finite()) {
+                                let (ca, ct, cd) = colloquial::cell(self.level);
+                                (ca, ct, cd, colloquial::fuse(ll_v, &col, ca))
+                            } else {
+                                let (pa, pt, pd) = self.model.params(Profile::Chat, self.level);
+                                (pa, pt, pd, ll_v.clone())
+                            }
+                        }
+                        _ => (self.params.0, self.params.1, self.params.2, ll_v.clone()),
+                    };
+                    let term = learn.term(ll_v);
+                    let (scores, elig) = fused_scores_and_eligible(&ng[..n], &ll_eff, a, t, &masked, &term, &broken);
+                    (d, elig, Some(scores))
+                } else {
+                    (0.0, Vec::new(), None)
+                };
                 stretch_traces.push(StretchTrace {
                     n_cands: n_top,
                     left_chars: key.chars().count(),
@@ -225,9 +251,22 @@ impl RerankJob {
                     tinylm: tl_stats,
                     ng: ng.iter().take(n_top).copied().collect(),
                     ll,
+                    winner_pos: at,
+                    delta,
+                    eligible,
+                    fused,
                 });
             }
-            choices.push(Choice { at: s.at, expect, pick, shown: s.shown, words, key, overturned, sinit_diag });
+            choices.push(Choice {
+                at: s.at,
+                expect,
+                pick,
+                shown: s.shown,
+                words: pick_words,
+                key,
+                overturned,
+                sinit_diag,
+            });
         }
         let trace = build_trace(t_all, stretch_traces);
         if crate::tinylm::cancel::is_cancelled() {

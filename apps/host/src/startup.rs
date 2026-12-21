@@ -301,4 +301,101 @@ mod tests {
         assert!(!rate_limit_allow(&mut last_w, t0 + Duration::from_millis(149), Duration::from_millis(150)));
         assert!(rate_limit_allow(&mut last_w, t0 + Duration::from_millis(150), Duration::from_millis(150)));
     }
+
+    #[test]
+    fn install_upgrade_without_onednn_removes_stale_dll() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::path::Path;
+        use std::process::Command;
+
+        const FILE_SHARE_READ: u32 = 0x1;
+        const FILE_SHARE_DELETE: u32 = 0x4;
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
+        let script = root.join("scripts/install.ps1");
+        let base = std::env::temp_dir().join(format!("bopomola-install-upgrade-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let with_dll = base.join("dist-with-dll");
+        let without_dll = base.join("dist-without-dll");
+        let install_dir = base.join("installed");
+
+        let rejected = Command::new("pwsh")
+            .args(["-NoProfile", "-NonInteractive", "-File"])
+            .arg(&script)
+            .arg("-DistDir")
+            .arg(&without_dll)
+            .arg("-InstallDir")
+            .arg(&install_dir)
+            .output()
+            .expect("spawn pwsh");
+        assert!(!rejected.status.success());
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains("-DistDir requires -FilesOnly"));
+        assert!(!install_dir.exists());
+
+        let seed_dist = |dir: &Path, include_dll: bool| {
+            std::fs::create_dir_all(dir.join("data")).unwrap();
+            std::fs::create_dir_all(dir.join("LICENSES")).unwrap();
+            for f in [
+                "bopomola-mini-host.exe",
+                "bopomola-mini-settings.exe",
+                "bopomola_mini_tip.dll",
+                "bopomola_mini_tip32.dll",
+                "LICENSE",
+                "data/lexicon.bin",
+                "LICENSES/notice.txt",
+            ] {
+                std::fs::write(dir.join(f), b"stub").unwrap();
+            }
+            if include_dll {
+                std::fs::write(dir.join("dnnl.dll"), b"onednn-v1").unwrap();
+            }
+        };
+        seed_dist(&with_dll, true);
+        seed_dist(&without_dll, false);
+
+        let run_install = |dist: &Path| {
+            let out = Command::new("pwsh")
+                .args(["-NoProfile", "-NonInteractive", "-File"])
+                .arg(&script)
+                .arg("-DistDir")
+                .arg(dist)
+                .arg("-InstallDir")
+                .arg(&install_dir)
+                .arg("-FilesOnly")
+                .output()
+                .expect("spawn pwsh");
+            assert!(
+                out.status.success(),
+                "install.ps1 failed: stdout={} stderr={}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+
+        let installed_dll = install_dir.join("dnnl.dll");
+        run_install(&with_dll);
+        assert_eq!(std::fs::read(&installed_dll).unwrap(), b"onednn-v1");
+
+        run_install(&without_dll);
+        assert!(!installed_dll.exists(), "upgrade without dnnl.dll must remove old dnnl.dll");
+
+        run_install(&with_dll);
+        assert!(installed_dll.exists());
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+            .open(&installed_dll)
+            .unwrap();
+        run_install(&without_dll);
+        assert!(!installed_dll.exists(), "locked old dnnl.dll must be moved out of the loadable path");
+        drop(lock);
+
+        let leftover_old = install_dir.join("dnnl.dll.old-previous");
+        std::fs::write(&leftover_old, b"stale").unwrap();
+        run_install(&without_dll);
+        assert!(!installed_dll.exists());
+        assert!(!leftover_old.exists(), "subsequent upgrade must clean up unlocked dnnl.dll.old-*");
+
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 }

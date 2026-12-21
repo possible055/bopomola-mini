@@ -1,11 +1,22 @@
 use std::path::Path;
+use std::sync::Mutex;
 
 use super::fixtures::{bits, random_file, random_file_dims, random_file_v6, Store};
 use crate::learn::SENTINEL;
-use crate::tinylm::inference::prefix::{
-    group_by_effective_prefix, prefix_kv_counter, saved_prefix_rows, MIN_SAVED_PREFIX_ROWS,
-};
+use crate::tinylm::inference::prefix::{group_by_effective_prefix, prefix_kv_counter, saved_prefix_rows};
+use crate::tinylm::trace::{self, TinyLmTraceStats};
 use crate::tinylm::{Backend, TinyLm, TinyLmError, BOS, PRED_KEY_MAX, SEP_CHAR};
+
+static TRACE_LOCK: Mutex<()> = Mutex::new(());
+
+fn with_trace<R>(f: impl FnOnce() -> R) -> (R, TinyLmTraceStats) {
+    let _guard = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let prev = trace::is_enabled();
+    trace::set_enabled(true);
+    let (res, stats) = trace::scope(f);
+    trace::set_enabled(prev);
+    (res, stats.expect("trace stats recorded"))
+}
 
 /// SEC-11: a batch with no scored position (every candidate empty) is all 0, as before, without running the model: no slab is pinned and no Scratch is created.
 #[test]
@@ -91,24 +102,18 @@ fn item_e_prefix_kv_grouping() {
     assert_eq!(g_v6[1].prefix, vec![BOS, 5, 6, 39, 7, 8, 9]); // truncated past first [SEP]
 }
 
-/// ITEM-E §3.1–§3.3 / §5 #3 (rev 6.5): prefix-KV + shared first-token logits matches
-/// per-candidate `ll_many_with` bit-for-bit across v1 & v6 models (`F32` & `Int8`), short &
-/// long keys, mixed/singleton/shared groups, UNK, `[SEP]`, empty candidates, `ctx - 1`
-/// boundary, and `TooLong`:
-/// - `Backend::Plain` (all platforms): both `d = 64` and `d = 256` random v1 & v6 models.
-/// - Apple `RouteA` & `Sme`: `d = 512` random v1 & v6 models (`d >= APPLE_PREFIX_KV_MIN_D`)
-///   plus shipped `data/lm/tinylm.sjtl` (`d = 512`).
+/// Prefix-tree `rerank_ll_with` matches per-candidate `ll_many_with` bit-for-bit across v1 & v6
+/// models (`F32` & `Int8`, `d = 64` & `d = 256`), short & long keys, mixed/singleton/shared
+/// groups, UNK, `[SEP]`, empty candidates, `ctx - 1` boundary, and `TooLong`.
 #[test]
-fn item_e_prefix_kv_matches_per_candidate_bit_for_bit() {
+fn prefix_tree_matches_per_candidate_bit_for_bit() {
     let ch = |i: u32| char::from_u32(0x4e00 + i).unwrap();
     let word = |ids: &[u32]| -> String { ids.iter().map(|&i| ch(i)).collect() };
 
     let check_model = |label: &str, m: &TinyLm, be: Backend, is_v6: bool| {
         let ctx = m.ctx();
-        // 7 chars -> pre_len = 8; with 6 cands, saved = 5 * 8 = 40 >= MIN_SAVED_PREFIX_ROWS (32).
         let short_k = word(&[0, 1, 2, 3, 4, 5, 6]);
         let long_k: String = (0..ctx - 1).map(|i| ch((i % 30) as u32)).collect();
-        // 8 chars -> pre_len = 9; with 5 cands, saved = 4 * 9 = 36 >= MIN_SAVED_PREFIX_ROWS (32).
         let unk_k: String = [ch(1), '\u{9fff}', ch(2), ch(3), '\u{9fff}', ch(4), ch(5), ch(6)].into_iter().collect();
 
         let c1a = word(&[10]);
@@ -123,77 +128,45 @@ fn item_e_prefix_kv_matches_per_candidate_bit_for_bit() {
         let c_unk2: String = [ch(10), '\u{9fff}', ch(11)].into_iter().collect();
         let c_max: String = (0..ctx - 1).map(|i| ch((20 + i % 30) as u32)).collect();
 
-        // (case_name, expect_shared_path_call, k, cands)
-        let mut cases: Vec<(&str, usize, String, Vec<String>)> = vec![
-            // Single shared group: short k, mixed lengths 1..4, shared first token (saved = 40 >= 32)
+        let mut cases: Vec<(&str, String, Vec<String>)> = vec![
             (
                 "short_k_shared",
-                1,
                 short_k.clone(),
                 vec![c1a.clone(), c1b.clone(), c2a.clone(), c3a.clone(), c4a.clone(), c2b.clone()],
             ),
-            // Mixed multi-candidate groups + singleton group under full-length k (saved >= 92)
             (
                 "long_k_mixed",
-                1,
                 long_k.clone(),
                 vec![c1a.clone(), c2a.clone(), c1b.clone(), c3a.clone(), c2b.clone(), c4a.clone(), c1c.clone()],
             ),
-            // All-singleton groups (exercises singleton fast path -> delta == 0)
-            ("long_k_singletons", 0, long_k.clone(), vec![c1a.clone(), c2a.clone(), c3a.clone(), c4a.clone()]),
-            // UNK in k and c + shared first token across 5 candidates (saved = 36 >= 32)
-            ("unk_and_shared_first", 1, unk_k, vec![c1a.clone(), c2a.clone(), c2b.clone(), c_unk1, c_unk2]),
-            // Empty candidate mixed with shared-prefix non-empty candidates (saved >= 61)
-            ("empty_mixed", 1, long_k.clone(), vec![String::new(), c1a.clone(), c1b.clone(), c2a.clone(), c2b.clone()]),
-            // SEC-11 all-empty candidates (short-circuits before counter -> delta == 0)
-            ("all_empty", 0, long_k.clone(), vec![String::new(), String::new()]),
-            // Exact ctx - 1 candidate (k truncated to empty => [BOS] only) alongside shorter candidates (saved >= 59)
-            (
-                "ctx_minus_1_boundary",
-                1,
-                long_k.clone(),
-                vec![c_max, c2a.clone(), c2b.clone(), c3a.clone(), c3b.clone()],
-            ),
+            ("long_k_singletons", long_k.clone(), vec![c1a.clone(), c2a.clone(), c3a.clone(), c4a.clone()]),
+            ("unk_and_shared_first", unk_k, vec![c1a.clone(), c2a.clone(), c2b.clone(), c_unk1, c_unk2]),
+            ("empty_mixed", long_k.clone(), vec![String::new(), c1a.clone(), c1b.clone(), c2a.clone(), c2b.clone()]),
+            ("all_empty", long_k.clone(), vec![String::new(), String::new()]),
+            ("ctx_minus_1_boundary", long_k.clone(), vec![c_max, c2a.clone(), c2b.clone(), c3a.clone(), c3b.clone()]),
         ];
 
         if is_v6 {
-            // 11 chars -> pre_len = 12; with 4 cands, saved = 3 * 12 = 36 >= MIN_SAVED_PREFIX_ROWS (32).
             let k_sep_short: String =
                 [ch(0), SEP_CHAR, ch(1), ch(2), ch(3), SEP_CHAR, ch(4), ch(5), ch(6), ch(7), ch(8)]
                     .into_iter()
                     .collect();
             let k_sep_long: String =
                 (0..ctx - 1).map(|i| if i % 4 == 1 { SEP_CHAR } else { ch((i % 30) as u32) }).collect();
-            // Candidate containing '\0' (must map to UNK in candidate, NOT [SEP], matching `sequence`)
             let c_nul: String = [ch(10), SEP_CHAR, ch(11)].into_iter().collect();
-            cases.push(("v6_sep_short", 1, k_sep_short, vec![c1a.clone(), c2a.clone(), c3a.clone(), c_nul.clone()]));
+            cases.push(("v6_sep_short", k_sep_short, vec![c1a.clone(), c2a.clone(), c3a.clone(), c_nul.clone()]));
             cases.push((
                 "v6_sep_long",
-                1,
                 k_sep_long,
                 vec![c1a.clone(), c1b.clone(), c2a.clone(), c2b.clone(), c3a.clone(), c_nul],
             ));
         }
 
-        for (case_name, want_shared, k, owned_cands) in &cases {
+        for (case_name, k, owned_cands) in &cases {
             let cands: Vec<&str> = owned_cands.iter().map(String::as_str).collect();
-            if *want_shared == 1 {
-                let seqs: Vec<_> = cands.iter().map(|c| m.sequence(k, c).unwrap()).collect();
-                let saved = saved_prefix_rows(&group_by_effective_prefix(&seqs));
-                assert!(
-                    saved >= MIN_SAVED_PREFIX_ROWS,
-                    "{label} [{be:?}] case={case_name}: test input saved={saved} < MIN_SAVED_PREFIX_ROWS={MIN_SAVED_PREFIX_ROWS}"
-                );
-            }
             let items: Vec<(&str, &str)> = cands.iter().map(|&c| (k.as_str(), c)).collect();
             let want = m.ll_many_with(be, &items).unwrap();
-            let before = prefix_kv_counter::count();
             let got = m.rerank_ll_with(be, &cands, k).unwrap();
-            let delta = prefix_kv_counter::count() - before;
-            assert_eq!(
-                delta, *want_shared,
-                "{label} [{be:?}] case={case_name}: shared prefix-KV counter delta={delta} != expected {want_shared}"
-            );
             assert_eq!(bits(&got), bits(&want), "{label} [{be:?}] case={case_name} bit mismatch");
         }
 
@@ -313,16 +286,12 @@ fn item_e_saved_prefix_rows_formula() {
     assert_eq!(saved_prefix_rows(&g_v6), 17);
 }
 
-/// ITEM-E §3.2 / §5 #3 (rev 6.5): verifies the cross-platform short-prefix gate
-/// (`MIN_SAVED_PREFIX_ROWS = 32`):
-/// - `saved < 32` (`empty_k_8_cands` -> 7, `saved_31_below_threshold` -> 31) falls back to
-///   `ll_batch` (`delta == 0`);
-/// - `saved >= 32` (`saved_32_single_group` -> 32, `saved_32_multi_group` -> 32) enters the
-///   shared prefix-KV path (`delta == 1`);
-/// - All four cases match `ll_many_with` bit-for-bit on `Backend::Plain` (all platforms) and
-///   on Apple `d = 512` `RouteA` & `Sme`.
+/// Verifies that `rerank_ll_with` routes through `prefix_tree`, merges duplicate prefix and
+/// candidate nodes (`prefix_rows`), omits non-scored prefix rows from logits (`logits_rows`),
+/// and matches `ll_many_with` bit-for-bit across empty, single-group, multi-group, and shared
+/// candidate prefix inputs.
 #[test]
-fn item_e_short_prefix_gate() {
+fn prefix_tree_merges_nodes_and_omits_unscored_logits_rows() {
     let ch = |i: u32| char::from_u32(0x4e00 + i).unwrap();
     let word = |ids: &[u32]| -> String { ids.iter().map(|&i| ch(i)).collect() };
 
@@ -342,79 +311,61 @@ fn item_e_short_prefix_gate() {
     let c25b: String = (0..25).map(|i| ch((61 + i) as u32)).collect();
     let cands_multi = vec![c23a, c23b, c25a, c25b];
 
-    let cases: [(&str, &str, &[String], usize, usize); 4] = [
-        ("empty_k_8_cands", &k_empty, &cands_8, 7, 0),
-        ("saved_31_below_threshold", &k_30, &cands_2, 31, 0),
-        ("saved_32_single_group", &k_7, &cands_5, 32, 1),
-        ("saved_32_multi_group", &k_39, &cands_multi, 32, 1),
+    let cands_shared = vec![word(&[40, 41, 42]), word(&[40, 41, 43]), word(&[40, 41, 42]), word(&[40, 41])];
+
+    let cases: [(&str, &str, &[String], usize, usize); 5] = [
+        ("empty_k_8_cands", &k_empty, &cands_8, 1, 1),
+        ("long_k_2_cands", &k_30, &cands_2, 31, 1),
+        ("short_k_5_cands", &k_7, &cands_5, 8, 1),
+        ("truncated_multi_group", &k_39, &cands_multi, 123, 94),
+        ("shared_cand_prefix", &k_7, &cands_shared, 10, 3),
     ];
 
-    let check_gate = |label: &str, m: &TinyLm, be: Backend| {
-        for &(case_name, k, owned_cands, want_saved, want_delta) in &cases {
-            let cands: Vec<&str> = owned_cands.iter().map(String::as_str).collect();
-            let seqs: Vec<_> = cands.iter().map(|c| m.sequence(k, c).unwrap()).collect();
-            let saved = saved_prefix_rows(&group_by_effective_prefix(&seqs));
-            assert_eq!(saved, want_saved, "{label} [{be:?}] case={case_name}: saved={saved} != expected {want_saved}");
-            let items: Vec<(&str, &str)> = cands.iter().map(|&c| (k, c)).collect();
-            let want = m.ll_many_with(be, &items).unwrap();
-            let before = prefix_kv_counter::count();
-            let got = m.rerank_ll_with(be, &cands, k).unwrap();
-            let delta = prefix_kv_counter::count() - before;
-            assert_eq!(
-                delta, want_delta,
-                "{label} [{be:?}] case={case_name}: shared prefix-KV counter delta={delta} != expected {want_delta} (MIN_SAVED_PREFIX_ROWS={MIN_SAVED_PREFIX_ROWS})"
-            );
-            assert_eq!(bits(&got), bits(&want), "{label} [{be:?}] case={case_name} bit mismatch");
-        }
-    };
-
-    // Mandatory on all platforms: Backend::Plain
     let d64_bytes = random_file_dims(Store::Int8, 2, 4, 64, 40, 120);
-    check_gate("d64_q8_plain", &TinyLm::parse(&d64_bytes).unwrap(), Backend::Plain);
+    let m = TinyLm::parse(&d64_bytes).unwrap();
+    for &(case_name, k, owned_cands, want_nodes, want_logits) in &cases {
+        let cands: Vec<&str> = owned_cands.iter().map(String::as_str).collect();
+        let naive_rows: usize = cands.iter().map(|c| m.sequence(k, c).unwrap().0.len() - 1).sum();
+        assert!(want_nodes < naive_rows, "case={case_name}: expected tree merging");
+        let items: Vec<(&str, &str)> = cands.iter().map(|&c| (k, c)).collect();
+        let want = m.ll_many_with(Backend::Plain, &items).unwrap();
+        let (got, st) = with_trace(|| m.rerank_ll_with(Backend::Plain, &cands, k).unwrap());
+        assert_eq!(bits(&got), bits(&want), "case={case_name} bit mismatch");
+        assert_eq!(st.path, "prefix_tree", "case={case_name} path");
+        assert_eq!(st.prefix_rows, want_nodes, "case={case_name} merged node count");
+        assert_eq!(st.logits_rows, want_logits, "case={case_name} scored logits rows");
+    }
 }
 
-/// docs/spec/semantic-rerank.md §2.4: the suffix pass skips each candidate's final token, so one-character candidates leave it empty
-/// (`r_suf == 0`: no suffix pass at all), and the short-prefix fallback runs up to `ONE_PASS_MAX` (9) sequences in one `ll_batch`
-/// (`ll_many_with` runs them 8 + 1); both give the bits of `ll_many_with`.
+/// One-character candidates share one scored logits row at the end of their prefix, and nine
+/// two-character candidates with an empty key share the single `[BOS]` root; both match
+/// `ll_many_with` bit-for-bit.
 #[test]
-fn one_character_suffixes_and_nine_short_prefix_sequences_match_bit_for_bit() {
+fn one_character_and_nine_empty_key_candidates_match_bit_for_bit() {
     let ch = |i: u32| char::from_u32(0x4e00 + i).unwrap();
     let word = |ids: &[u32]| -> String { ids.iter().map(|&i| ch(i)).collect() };
     let k = word(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
     let ones: Vec<String> = (20..24u32).map(|i| word(&[i])).collect();
     let nine: Vec<String> = (0..9u32).map(|i| word(&[30 + i, 31 + i])).collect();
-    let check = |label: &str, bytes: &[u8], be: Backend, expect_prefix_kv: bool| {
+    let check = |label: &str, bytes: &[u8], be: Backend| {
         let m = TinyLm::parse(bytes).unwrap();
-        // Four one-character candidates sharing the 12-character key: pre_len 13, saved 39 >= MIN_SAVED_PREFIX_ROWS, r_suf 0.
         let cands: Vec<&str> = ones.iter().map(String::as_str).collect();
-        let before = prefix_kv_counter::count();
-        let got = m.rerank_ll_with(be, &cands, &k).unwrap();
-        if expect_prefix_kv {
-            assert_eq!(
-                prefix_kv_counter::count() - before,
-                1,
-                "{label}: one-character candidates must enter prefix-KV"
-            );
-        }
+        let (got, st_ones) = with_trace(|| m.rerank_ll_with(be, &cands, &k).unwrap());
         let items: Vec<(&str, &str)> = cands.iter().map(|&c| (k.as_str(), c)).collect();
         let want = TinyLm::parse(bytes).unwrap().ll_many_with(be, &items).unwrap();
-        assert_eq!(bits(&got), bits(&want), "{label}: r_suf == 0 mismatch");
-        // Nine candidates under the empty key: saved 8 < MIN_SAVED_PREFIX_ROWS, the short-prefix fallback, one batch of 9.
+        assert_eq!(bits(&got), bits(&want), "{label}: one-character candidates mismatch");
+        assert_eq!((st_ones.path, st_ones.prefix_rows, st_ones.logits_rows), ("prefix_tree", 13, 1), "{label}: ones");
+
         let cands: Vec<&str> = nine.iter().map(String::as_str).collect();
-        let before = prefix_kv_counter::count();
-        let got = m.rerank_ll_with(be, &cands, "").unwrap();
-        assert_eq!(
-            prefix_kv_counter::count() - before,
-            0,
-            "{label}: nine short-prefix sequences must take the fallback"
-        );
+        let (got, st_nine) = with_trace(|| m.rerank_ll_with(be, &cands, "").unwrap());
         let items: Vec<(&str, &str)> = cands.iter().map(|&c| ("", c)).collect();
         let want = TinyLm::parse(bytes).unwrap().ll_many_with(be, &items).unwrap();
-        assert_eq!(bits(&got), bits(&want), "{label}: one batch of 9 mismatch");
+        assert_eq!(bits(&got), bits(&want), "{label}: nine candidates mismatch");
+        assert_eq!((st_nine.path, st_nine.prefix_rows, st_nine.logits_rows), ("prefix_tree", 10, 10), "{label}: nine");
     };
     let bytes_d64 = random_file_dims(Store::Int8, 2, 4, 64, 16, 120);
-    check("d64/plain", &bytes_d64, Backend::Plain, true);
-    check("d64/default", &bytes_d64, Backend::DEFAULT, true);
+    check("d64/plain", &bytes_d64, Backend::Plain);
+    check("d64/default", &bytes_d64, Backend::DEFAULT);
 }
 
 /// docs/spec/prediction.md §3.3 step 8: `key_for_pred` keeps a text of `PRED_KEY_MAX` characters or fewer whole and cuts a longer one's front by the
@@ -509,7 +460,7 @@ fn ll_pred_at_checks_the_epoch_first_and_scores_a_large_set_in_chunks() {
 
 #[test]
 fn cancel_between_passes_aborts_before_pass2_and_pass3() {
-    use crate::tinylm::{cancel, trace};
+    use crate::tinylm::cancel;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
 
@@ -523,21 +474,16 @@ fn cancel_between_passes_aborts_before_pass2_and_pass3() {
 
     let live = Arc::new(AtomicU64::new(7));
     let live_hook = Arc::clone(&live);
-    let was_trace = trace::is_enabled();
-    trace::set_enabled(true);
-    let (res, stats) = cancel::scope(Arc::clone(&live), 7, || {
-        trace::scope(|| {
+    let (res, st) = with_trace(|| {
+        cancel::scope(Arc::clone(&live), 7, || {
             m.rerank_ll_with_hook(Backend::Plain, &cands, &k7, || {
                 live_hook.store(8, Ordering::Release);
             })
         })
     });
-    trace::set_enabled(was_trace);
 
     assert_eq!(res, Err(TinyLmError::Cancelled));
-    let st = stats.expect("trace stats recorded");
-    assert_eq!(st.path, "shared_prefix");
-    assert_eq!(st.pass2_us, 0, "Pass 2 must not run after cancellation between passes");
+    assert_eq!(st.path, "prefix_tree");
     assert_eq!(st.pass3_logits_us, 0, "Pass 3 must not run after cancellation between passes");
     assert_eq!(st.logits_rows, 0, "logits must not be computed after cancellation");
 
@@ -558,4 +504,45 @@ fn cancel_between_passes_aborts_before_pass2_and_pass3() {
         let live = cancel::scope(Arc::new(AtomicU64::new(1)), 1, score);
         assert_eq!(bits(&live), bits(&expected));
     }
+}
+
+#[test]
+fn prefix_tree_edge_cases_match_ll_many_bit_for_bit() {
+    let ch = |i: u32| char::from_u32(0x4e00 + i).unwrap();
+    let m = TinyLm::parse(&random_file_v6(Store::Int8, 2, 4, 64, 64, 120, 62, 4)).unwrap();
+
+    // Repeated char truncation: 80x char0 context with 1..=7 char0 candidates creates overlapping
+    // truncated prefixes whose scored nodes are encountered in decreasing depth order across candidates.
+    let rep_char = ch(0);
+    let rep_k: String = std::iter::repeat_n(rep_char, 80).collect();
+    let rep_cands_owned: Vec<String> = (1..=7).map(|n| std::iter::repeat_n(rep_char, n).collect()).collect();
+    let rep_cands: Vec<&str> = rep_cands_owned.iter().map(String::as_str).collect();
+    let rep_items: Vec<(&str, &str)> = rep_cands.iter().map(|&c| (rep_k.as_str(), c)).collect();
+    assert_eq!(
+        bits(&m.rerank_ll_with(Backend::Plain, &rep_cands, &rep_k).unwrap()),
+        bits(&m.ll_many_with(Backend::Plain, &rep_items).unwrap()),
+        "repeated-char truncation summation order mismatch"
+    );
+
+    // Mixed edge cases: empty, duplicates, shared candidate prefixes, unknown chars, SEP_CHAR in key.
+    let sep_k = format!("{}{}{}{}", ch(1), ch(2), SEP_CHAR, ch(3));
+    let unk = '\u{9fff}';
+    let shared_a = format!("{}{}{}", ch(10), ch(11), ch(12));
+    let shared_b = format!("{}{}{}", ch(10), ch(11), ch(13));
+    let shared_short = format!("{}{}", ch(10), ch(11));
+    let with_unk = format!("{}{unk}{}", ch(10), ch(14));
+    let edge_cands =
+        ["", shared_a.as_str(), shared_b.as_str(), shared_a.as_str(), shared_short.as_str(), with_unk.as_str(), ""];
+    let edge_items: Vec<(&str, &str)> = edge_cands.iter().map(|&c| (sep_k.as_str(), c)).collect();
+    assert_eq!(
+        bits(&m.rerank_ll_with(Backend::Plain, &edge_cands, &sep_k).unwrap()),
+        bits(&m.ll_many_with(Backend::Plain, &edge_items).unwrap()),
+        "edge cases mismatch"
+    );
+
+    let too_long: String = std::iter::repeat_n(ch(1), m.ctx()).collect();
+    assert_eq!(
+        m.rerank_ll_with(Backend::Plain, &[shared_a.as_str(), too_long.as_str()], &sep_k),
+        Err(TinyLmError::TooLong)
+    );
 }

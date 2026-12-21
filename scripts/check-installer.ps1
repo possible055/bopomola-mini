@@ -47,11 +47,20 @@ function Assert-Installed {
     if (-not $displayVersion -or $displayVersion -eq '0.0.0') {
         throw "Invalid DisplayVersion: '$displayVersion'"
     }
-    foreach ($unexpected in @('opencc\SHA256SUMS', 'lexicon\tw-conv.tsv', 'lexicon\chewing-symbols.dat')) {
+    foreach ($unexpected in @(
+            'opencc\SHA256SUMS',
+            'lexicon\tw-conv.tsv',
+            'lexicon\chewing-symbols.dat',
+            'lexicon\mcbpmf-data.txt',
+            'lexicon\overlay-add.tsv',
+            'lexicon\sandhi-add.tsv',
+            'lexicon\names-add.tsv',
+            'lexicon\digits.tsv'
+        )) {
         $path = Join-Path $app "data\$unexpected"
         if (Test-Path -LiteralPath $path) { throw "Unexpected build-time data file installed: $path" }
     }
-    foreach ($requiredNotice in @('colloquial-attribution.tsv', 'THIRD-PARTY-RUST-NOTICES.txt')) {
+    foreach ($requiredNotice in @('colloquial-attribution.tsv', 'THIRD-PARTY-RUST-NOTICES.txt', 'oneDNN-LICENSE.txt', 'oneDNN-THIRD-PARTY-PROGRAMS.txt')) {
         $path = Join-Path $app "LICENSES\$requiredNotice"
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing required license file: $path" }
     }
@@ -59,6 +68,17 @@ function Assert-Installed {
     foreach ($file in Get-ChildItem -LiteralPath $dist -File -Recurse) {
         $dest = Join-Path $app ([IO.Path]::GetRelativePath($dist, $file.FullName))
         if ((Get-Item -LiteralPath $dest).Length -ne $file.Length) { throw "Incorrect size: $dest" }
+    }
+    $previousInstallDir = $env:BOPOMOLA_TEST_INSTALL_DIR
+    try {
+        $env:BOPOMOLA_TEST_INSTALL_DIR = $app
+        $result = & cargo test --locked --release -p bopomola-engine --test models -- --ignored --exact installed_onednn_rerank --nocapture
+        $result | Write-Host
+        if ($LASTEXITCODE -ne 0 -or -not ($result -match '^test result: ok\. 1 passed;')) {
+            throw 'Installed oneDNN rerank check failed or did not run'
+        }
+    } finally {
+        $env:BOPOMOLA_TEST_INSTALL_DIR = $previousInstallDir
     }
 }
 

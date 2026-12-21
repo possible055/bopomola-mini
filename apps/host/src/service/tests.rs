@@ -525,7 +525,7 @@ fn words_learned_while_a_rebuilt_engine_waits_are_kept() {
 fn asset_mode_waits_for_a_host_restart() {
     let (svc, store) = make_service(Settings::default());
     let before = svc.client_config().config_gen;
-    store.write(SettingKey::AssetMode, 1).unwrap();
+    store.write(SettingKey::AssetMode, 0).unwrap();
     svc.on_settings_changed();
     assert_eq!(svc.client_config().config_gen, before, "no engine is rebuilt for a setting it cannot apply");
 }
@@ -822,16 +822,15 @@ fn cancellable_worker_flips_live_token_on_put_and_drop() {
         WorkerOutcome::Completed(run_job(job))
     });
 
-    // Job 0 starts running; putting job 1 flips live_token so job 0 cancels and job 1 completes.
+    let replacement = background_job();
     worker.put(me, background_job());
     assert_eq!(started_rx.recv_timeout(WAIT).unwrap(), 0);
-    worker.put(me, background_job());
+    worker.put(me, replacement);
     assert_eq!(started_rx.recv_timeout(WAIT).unwrap(), 1);
     assert!(!worker.wait_until_ready(me, WAIT));
     assert!(worker.take_done(me).is_some(), "job 1 result must be delivered");
     assert_eq!(cancelled_count.load(Ordering::SeqCst), 1);
 
-    // Job 2 starts running; dropping the worker flips live_token and joins promptly.
     worker.put(me, background_job());
     assert_eq!(started_rx.recv_timeout(WAIT).unwrap(), 2);
     drop(worker);

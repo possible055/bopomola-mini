@@ -1,11 +1,9 @@
-use crate::tinylm::inference::mul_checked;
+use crate::tinylm::inference::{mul_checked, Q8_TILE_ROWS};
 use crate::tinylm::Backend;
 
 /// The kernels of `Backend::Plain` (docs/spec/semantic-rerank.md §2.4). Every one computes the same numbers, bit for bit:
 /// - not transposed: c[i][j] takes a[i][p] * b[p][j] for p = 0, 1, ... in that order, one multiplication and one addition each (no FMA);
-/// - transposed: c[i][j] += dot(a[i], b[j]) with `dot` as `scalar::dot` defines it (16 partial sums, a fixed merge order, a scalar tail).
-///
-/// The vector kernels only change how many elements one instruction handles, never the order of the operations on one element.
+/// - transposed: c[i][j] += dot(a[i], b[j]) with `dot` as `tiled::dot16` defines it (16 partial sums, a fixed merge order, a scalar tail).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::tinylm) enum Kernel {
     Scalar,
@@ -29,11 +27,32 @@ pub(in crate::tinylm) fn selected_kernel() -> Kernel {
     Kernel::Scalar
 }
 
-/// The length precondition of every matrix product here, checked in release too: the vector kernels' loads
-/// rely on it. `checked_mul`, so a product that wraps cannot pass.
+/// The length precondition of every matrix product here, checked in release too.
 pub(in crate::tinylm) fn check_gemm(a: &[f32], b: &[f32], c: &[f32], (m, k, n): (usize, usize, usize)) {
     assert!(
         m.checked_mul(k) == Some(a.len()) && k.checked_mul(n) == Some(b.len()) && m.checked_mul(n) == Some(c.len()),
+        "gemm: matrix lengths do not match"
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::tinylm) fn check_gemm_strided(
+    a: &[f32],
+    a_off: usize,
+    a_stride: usize,
+    b: &[f32],
+    c: &[f32],
+    c_off: usize,
+    c_stride: usize,
+    (m, k, n): (usize, usize, usize),
+) {
+    assert!(
+        k.checked_mul(n) == Some(b.len())
+            && (m == 0
+                || (a_off.checked_add(k).is_some_and(|end| end <= a_stride)
+                    && m.checked_mul(a_stride).is_some_and(|tot| tot <= a.len())
+                    && c_off.checked_add(n).is_some_and(|end| end <= c_stride)
+                    && m.checked_mul(c_stride).is_some_and(|tot| tot <= c.len()))),
         "gemm: matrix lengths do not match"
     );
 }
@@ -49,15 +68,14 @@ pub(in crate::tinylm) fn gemm(
 ) {
     check_gemm(a, b, c, (m, k, n));
     match be {
-        Backend::Plain => {
+        Backend::Plain | Backend::OneDnn => {
             let ran = gemm_kernel(selected_kernel(), a, b, c, (m, k, n), trans_b);
             assert!(ran, "the selected kernel is one this CPU has");
         }
     }
 }
 
-/// `check_gemm` for a product whose b is int8 rows plus one f32 scale per row (`gemm_q8`): b holds k * n bytes, and the scales are one per
-/// row of b as stored, n when transposed (b is n x k), else k. In release too.
+/// `check_gemm` for a product whose b is int8 rows plus one f32 scale per row (`gemm_q8`).
 pub(in crate::tinylm) fn check_gemm_q8(
     a: &[f32],
     bq: &[u8],
@@ -75,24 +93,86 @@ pub(in crate::tinylm) fn check_gemm_q8(
     );
 }
 
-/// Rows of int8 `q` (each `cols` bytes) restored into `out` as f32, row r times `scales[r]`: `(q as i8 as f32) * scale`, the one product the
-/// export's dequantization defines (and what the f32 matrices of earlier builds held), computed once per element and never folded into another
-/// product (docs/spec/semantic-rerank.md §2.4).
+#[inline(always)]
+fn restore_rows_loop(q: &[u8], scales: &[f32], cols: usize, out: &mut [f32]) {
+    for ((row, o), &s) in q.chunks_exact(cols).zip(out.chunks_exact_mut(cols)).zip(scales) {
+        let mut qc = row.chunks_exact(16);
+        let mut oc = o.chunks_exact_mut(16);
+        for (o16, q16) in oc.by_ref().zip(qc.by_ref()) {
+            for l in 0..16 {
+                o16[l] = (q16[l] as i8 as f32) * s;
+            }
+        }
+        for (dst, &x) in oc.into_remainder().iter_mut().zip(qc.remainder()) {
+            *dst = (x as i8 as f32) * s;
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn restore_rows_avx2(q: &[u8], scales: &[f32], cols: usize, out: &mut [f32]) {
+    restore_rows_loop(q, scales, cols, out);
+}
+
+/// Rows of int8 `q` (each `cols` bytes) restored into `out` as f32, row r times `scales[r]`: `(q as i8 as f32) * scale`.
 pub(in crate::tinylm) fn restore_rows(q: &[u8], scales: &[f32], cols: usize, out: &mut [f32]) {
     assert!(q.len() == out.len() && cols.checked_mul(scales.len()) == Some(q.len()), "restore: lengths do not match");
     if cols == 0 {
         return;
     }
-    for ((row, o), s) in q.chunks_exact(cols).zip(out.chunks_exact_mut(cols)).zip(scales) {
-        o.iter_mut().zip(row).for_each(|(o, &x)| *o = x as i8 as f32 * s);
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: the CPU has AVX2 (checked on the line above).
+        unsafe { restore_rows_avx2(q, scales, cols, out) };
+        return;
     }
+    restore_rows_loop(q, scales, cols, out);
 }
 
-/// docs/spec/semantic-rerank.md §2.4: the portable product with an int8 b (the matrices are never expanded whole). A few rows of b at a time are
-/// restored (`restore_rows`) into one heap tile of at most 128 KiB (`MAX_D` wide: never on the stack of a 512 KiB worker thread), then every row of a
-/// goes through `gemm_kernel` against that tile: not transposed, 4 rows of b (as the vector kernels block them), so each c[i][j] still takes its
-/// products with p in order; transposed, `32_768 / k` rows (1 to 32), each c[i][j] one independent dot product. Every element therefore sees the
-/// same operations in the same order as the product with the expanded f32 b: the same bits on every kernel. False when this CPU lacks `kernel`.
+/// Chunked int8 matrix product restoring `Q8_TILE_ROWS` rows of `b` at a time into `tile`.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::tinylm) fn gemm_q8_with_tile(
+    kernel: Kernel,
+    a: &[f32],
+    bq: &[u8],
+    b_scale: &[f32],
+    c: &mut [f32],
+    (m, k, n): (usize, usize, usize),
+    trans_b: bool,
+    tile: &mut [f32],
+) -> bool {
+    check_gemm_q8(a, bq, b_scale, c, (m, k, n), trans_b);
+    if m == 0 || n == 0 {
+        return true;
+    }
+    if k == 0 {
+        if trans_b {
+            return gemm_strided_kernel(kernel, a, 0, 0, &[], c, 0, n, (m, 0, n), true);
+        }
+        return true;
+    }
+    let (len, rows) = if trans_b { (k, n) } else { (n, k) };
+    let per = Q8_TILE_ROWS.min(rows);
+    assert!(tile.len() >= mul_checked(per, len), "gemm_q8: tile too small");
+    for r0 in (0..rows).step_by(per) {
+        let r1 = (r0 + per).min(rows);
+        let chunk = r1 - r0;
+        let t = &mut tile[..chunk * len];
+        restore_rows(&bq[r0 * len..r1 * len], &b_scale[r0..r1], len, t);
+        let ran = if trans_b {
+            gemm_strided_kernel(kernel, a, 0, k, t, c, r0, n, (m, k, chunk), true)
+        } else {
+            gemm_strided_kernel(kernel, a, r0, k, t, c, 0, n, (m, chunk, n), false)
+        };
+        if !ran {
+            return false;
+        }
+    }
+    true
+}
+
+/// Portable int8 product with a heap-allocated 128-row FP32 restore tile.
 pub(in crate::tinylm) fn gemm_q8(
     kernel: Kernel,
     a: &[f32],
@@ -103,33 +183,59 @@ pub(in crate::tinylm) fn gemm_q8(
     trans_b: bool,
 ) -> bool {
     check_gemm_q8(a, bq, b_scale, c, (m, k, n), trans_b);
-    if m == 0 {
+    if m == 0 || n == 0 {
         return true;
     }
-    // (rows of b per tile, length of a row of b, rows of b)
-    let (per, len, rows) = if trans_b { ((32_768 / k.max(1)).clamp(1, 32), k, n) } else { (4, n, k) };
-    let mut tile = vec![0f32; per * len];
-    for r0 in (0..rows).step_by(per) {
-        let r1 = (r0 + per).min(rows);
-        let t = &mut tile[..(r1 - r0) * len];
-        restore_rows(&bq[r0 * len..r1 * len], &b_scale[r0..r1], len, t);
-        for i in 0..m {
-            let ran = if trans_b {
-                gemm_kernel(kernel, &a[i * k..][..k], t, &mut c[i * n + r0..i * n + r1], (1, k, r1 - r0), true)
-            } else {
-                gemm_kernel(kernel, &a[i * k + r0..i * k + r1], t, &mut c[i * n..][..n], (1, r1 - r0, n), false)
-            };
-            if !ran {
+    if k == 0 {
+        if trans_b {
+            return gemm_strided_kernel(kernel, a, 0, 0, &[], c, 0, n, (m, 0, n), true);
+        }
+        return true;
+    }
+    let (len, rows) = if trans_b { (k, n) } else { (n, k) };
+    let per = Q8_TILE_ROWS.min(rows);
+    let mut tile = vec![0f32; mul_checked(per, len)];
+    gemm_q8_with_tile(kernel, a, bq, b_scale, c, (m, k, n), trans_b, &mut tile)
+}
+
+/// Runs one strided kernel; false when this CPU does not have it.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::tinylm) fn gemm_strided_kernel(
+    kernel: Kernel,
+    a: &[f32],
+    a_off: usize,
+    a_stride: usize,
+    b: &[f32],
+    c: &mut [f32],
+    c_off: usize,
+    c_stride: usize,
+    dims: (usize, usize, usize),
+    trans_b: bool,
+) -> bool {
+    check_gemm_strided(a, a_off, a_stride, b, c, c_off, c_stride, dims);
+    match kernel {
+        Kernel::Scalar => tiled::gemm_strided(a, a_off, a_stride, b, c, c_off, c_stride, dims, trans_b),
+        #[cfg(target_arch = "x86_64")]
+        Kernel::Avx2 => {
+            if !std::arch::is_x86_feature_detected!("avx2") {
                 return false;
             }
+            // SAFETY: the CPU has AVX2 (checked on the line above).
+            unsafe { tiled::gemm_strided_avx2(a, a_off, a_stride, b, c, c_off, c_stride, dims, trans_b) }
+        }
+        #[cfg(target_arch = "x86_64")]
+        Kernel::Avx512 => {
+            if !std::arch::is_x86_feature_detected!("avx512f") {
+                return false;
+            }
+            // SAFETY: the CPU has AVX-512F (checked on the line above).
+            unsafe { tiled::gemm_strided_avx512(a, a_off, a_stride, b, c, c_off, c_stride, dims, trans_b) }
         }
     }
     true
 }
 
-/// Runs one kernel; false (and nothing computed) when this CPU does not have it. The one place the vector kernels are called from: it
-/// checks the lengths and, for the x86-64 kernels, the CPU feature itself, so no caller can run a vector kernel on a CPU without it
-/// (the NEON kernel is compiled only where NEON is part of the build).
+/// Runs one contiguous kernel; false when this CPU does not have it.
 pub(in crate::tinylm) fn gemm_kernel(
     kernel: Kernel,
     a: &[f32],
@@ -139,36 +245,26 @@ pub(in crate::tinylm) fn gemm_kernel(
     trans_b: bool,
 ) -> bool {
     check_gemm(a, b, c, (m, k, n));
-    match kernel {
-        Kernel::Scalar => scalar::gemm(a, b, c, (m, k, n), trans_b),
-        #[cfg(target_arch = "x86_64")]
-        Kernel::Avx2 => {
-            if !std::arch::is_x86_feature_detected!("avx2") {
-                return false;
-            }
-            // SAFETY: the CPU has AVX2 (checked on the line above).
-            unsafe { x86::gemm_avx2(a, b, c, (m, k, n), trans_b) }
-        }
-        #[cfg(target_arch = "x86_64")]
-        Kernel::Avx512 => {
-            if !std::arch::is_x86_feature_detected!("avx512f") {
-                return false;
-            }
-            // SAFETY: the CPU has AVX-512F (checked on the line above).
-            unsafe { x86::gemm_avx512(a, b, c, (m, k, n), trans_b) }
-        }
-    }
-    true
+    gemm_strided_kernel(kernel, a, 0, k, b, c, 0, n, (m, k, n), trans_b)
 }
 
-/// The reference kernel: plain Rust, the definition the vector kernels are compared with bit for bit, and what runs where no vector
-/// kernel does: an x86-64 CPU without AVX2, aarch64 Windows, 32-bit x86, an aarch64 build without NEON. The compiler vectorizes it with
-/// the target's baseline (SSE2, NEON).
-mod scalar {
-    /// dot(x, y): 16 partial sums over the whole blocks of 16 (element q goes to sum q mod 16), merged 16 -> 8 -> 4 -> 2 -> 1 by adding
-    /// sum l + half to sum l, then the tail (fewer than 16 elements) summed in order and added last.
-    #[inline]
-    pub(super) fn dot(x: &[f32], y: &[f32]) -> f32 {
+/// Pure-Rust tiled GEMM compiled for Scalar, AVX2 (no FMA), and AVX-512F (no FMA).
+/// All three execute the exact same IEEE-754 multiply/add and 16-lane merge order per output element.
+mod tiled {
+    use super::Q8_TILE_ROWS;
+
+    #[inline(always)]
+    fn merge16(mut s: [f32; 16]) -> f32 {
+        for half in [8, 4, 2, 1] {
+            for l in 0..half {
+                s[l] += s[l + half];
+            }
+        }
+        s[0]
+    }
+
+    #[inline(always)]
+    fn dot16(x: &[f32], y: &[f32]) -> f32 {
         let mut s = [0f32; 16];
         let (xc, yc) = (x.chunks_exact(16), y.chunks_exact(16));
         let (xr, yr) = (xc.remainder(), yc.remainder());
@@ -177,282 +273,325 @@ mod scalar {
                 s[l] += cx[l] * cy[l];
             }
         }
-        for half in [8, 4, 2, 1] {
-            for l in 0..half {
-                s[l] += s[l + half];
-            }
-        }
         let mut t = 0f32;
         for (p, q) in xr.iter().zip(yr) {
             t += p * q;
         }
-        s[0] + t
+        merge16(s) + t
     }
 
-    pub(super) fn gemm(a: &[f32], b: &[f32], c: &mut [f32], (m, k, n): (usize, usize, usize), trans_b: bool) {
-        if trans_b {
-            for i in 0..m {
-                let ai = &a[i * k..][..k];
-                for (j, cj) in c[i * n..][..n].iter_mut().enumerate() {
-                    *cj += dot(ai, &b[j * k..][..k]);
-                }
+    #[inline(always)]
+    fn dot2x2_16(x0: &[f32], x1: &[f32], y0: &[f32], y1: &[f32]) -> (f32, f32, f32, f32) {
+        let (mut s00, mut s01, mut s10, mut s11) = ([0f32; 16], [0f32; 16], [0f32; 16], [0f32; 16]);
+        let (x0c, x1c) = (x0.chunks_exact(16), x1.chunks_exact(16));
+        let (y0c, y1c) = (y0.chunks_exact(16), y1.chunks_exact(16));
+        let (x0r, x1r, y0r, y1r) = (x0c.remainder(), x1c.remainder(), y0c.remainder(), y1c.remainder());
+        for ((a0, a1), (b0, b1)) in x0c.zip(x1c).zip(y0c.zip(y1c)) {
+            for l in 0..16 {
+                let (va0, va1, vb0, vb1) = (a0[l], a1[l], b0[l], b1[l]);
+                s00[l] += va0 * vb0;
+                s01[l] += va0 * vb1;
+                s10[l] += va1 * vb0;
+                s11[l] += va1 * vb1;
             }
-        } else {
-            for i in 0..m {
-                for p in 0..k {
-                    let av = a[i * k + p];
-                    for (cj, bj) in c[i * n..][..n].iter_mut().zip(&b[p * n..][..n]) {
-                        *cj += av * bj;
+        }
+        let (mut t00, mut t01, mut t10, mut t11) = (0f32, 0f32, 0f32, 0f32);
+        for ((&va0, &va1), (&vb0, &vb1)) in x0r.iter().zip(x1r).zip(y0r.iter().zip(y1r)) {
+            t00 += va0 * vb0;
+            t01 += va0 * vb1;
+            t10 += va1 * vb0;
+            t11 += va1 * vb1;
+        }
+        (merge16(s00) + t00, merge16(s01) + t01, merge16(s10) + t10, merge16(s11) + t11)
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn gemm_notrans_block(
+        a: &[f32],
+        a_off: usize,
+        a_stride: usize,
+        b: &[f32],
+        c: &mut [f32],
+        c_off: usize,
+        c_stride: usize,
+        m: usize,
+        kb: usize,
+        n: usize,
+    ) {
+        let whole_n = n - n % 16;
+        let mut i = 0;
+        while i + 4 <= m {
+            let a0 = &a[i * a_stride + a_off..][..kb];
+            let a1 = &a[(i + 1) * a_stride + a_off..][..kb];
+            let a2 = &a[(i + 2) * a_stride + a_off..][..kb];
+            let a3 = &a[(i + 3) * a_stride + a_off..][..kb];
+            let (c_head, c_rest) = c[i * c_stride..].split_at_mut(c_stride);
+            let (c1_row, c_rest) = c_rest.split_at_mut(c_stride);
+            let (c2_row, c_rest) = c_rest.split_at_mut(c_stride);
+            let c3_row = &mut c_rest[..c_stride];
+            let c0 = &mut c_head[c_off..c_off + n];
+            let c1 = &mut c1_row[c_off..c_off + n];
+            let c2 = &mut c2_row[c_off..c_off + n];
+            let c3 = &mut c3_row[c_off..c_off + n];
+
+            let mut j = 0;
+            while j < whole_n {
+                let mut acc0 = [0f32; 16];
+                let mut acc1 = [0f32; 16];
+                let mut acc2 = [0f32; 16];
+                let mut acc3 = [0f32; 16];
+                acc0.copy_from_slice(&c0[j..j + 16]);
+                acc1.copy_from_slice(&c1[j..j + 16]);
+                acc2.copy_from_slice(&c2[j..j + 16]);
+                acc3.copy_from_slice(&c3[j..j + 16]);
+                for p in 0..kb {
+                    let va0 = a0[p];
+                    let va1 = a1[p];
+                    let va2 = a2[p];
+                    let va3 = a3[p];
+                    let bp = &b[p * n + j..][..16];
+                    for l in 0..16 {
+                        let bv = bp[l];
+                        acc0[l] += va0 * bv;
+                        acc1[l] += va1 * bv;
+                        acc2[l] += va2 * bv;
+                        acc3[l] += va3 * bv;
+                    }
+                }
+                c0[j..j + 16].copy_from_slice(&acc0);
+                c1[j..j + 16].copy_from_slice(&acc1);
+                c2[j..j + 16].copy_from_slice(&acc2);
+                c3[j..j + 16].copy_from_slice(&acc3);
+                j += 16;
+            }
+            if whole_n < n {
+                for p in 0..kb {
+                    let (va0, va1, va2, va3) = (a0[p], a1[p], a2[p], a3[p]);
+                    let bp = &b[p * n + whole_n..p * n + n];
+                    for (q, &bv) in bp.iter().enumerate() {
+                        let col = whole_n + q;
+                        c0[col] += va0 * bv;
+                        c1[col] += va1 * bv;
+                        c2[col] += va2 * bv;
+                        c3[col] += va3 * bv;
                     }
                 }
             }
+            i += 4;
         }
+        while i < m {
+            let ai = &a[i * a_stride + a_off..][..kb];
+            let ci = &mut c[i * c_stride + c_off..][..n];
+            let mut j = 0;
+            while j < whole_n {
+                let mut acc = [0f32; 16];
+                acc.copy_from_slice(&ci[j..j + 16]);
+                for p in 0..kb {
+                    let va = ai[p];
+                    let bp = &b[p * n + j..][..16];
+                    for l in 0..16 {
+                        acc[l] += va * bp[l];
+                    }
+                }
+                ci[j..j + 16].copy_from_slice(&acc);
+                j += 16;
+            }
+            if whole_n < n {
+                for p in 0..kb {
+                    let va = ai[p];
+                    for (cj, &bv) in ci[whole_n..].iter_mut().zip(&b[p * n + whole_n..p * n + n]) {
+                        *cj += va * bv;
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn gemm_strided_impl(
+        a: &[f32],
+        a_off: usize,
+        a_stride: usize,
+        b: &[f32],
+        c: &mut [f32],
+        c_off: usize,
+        c_stride: usize,
+        (m, k, n): (usize, usize, usize),
+        trans_b: bool,
+    ) {
+        if m == 0 || n == 0 {
+            return;
+        }
+        if trans_b {
+            const TILE: usize = 32;
+            for j0 in (0..n).step_by(TILE) {
+                let j1 = (j0 + TILE).min(n);
+                let mut i = 0;
+                while i + 2 <= m {
+                    let a0 = &a[i * a_stride + a_off..][..k];
+                    let a1 = &a[(i + 1) * a_stride + a_off..][..k];
+                    let (r0, rest) = c[i * c_stride..].split_at_mut(c_stride);
+                    let c0 = &mut r0[c_off..c_off + n];
+                    let c1 = &mut rest[c_off..c_off + n];
+                    let mut j = j0;
+                    while j + 2 <= j1 {
+                        let b0 = &b[j * k..][..k];
+                        let b1 = &b[(j + 1) * k..][..k];
+                        let (d00, d01, d10, d11) = dot2x2_16(a0, a1, b0, b1);
+                        c0[j] += d00;
+                        c0[j + 1] += d01;
+                        c1[j] += d10;
+                        c1[j + 1] += d11;
+                        j += 2;
+                    }
+                    if j < j1 {
+                        let bj = &b[j * k..][..k];
+                        c0[j] += dot16(a0, bj);
+                        c1[j] += dot16(a1, bj);
+                    }
+                    i += 2;
+                }
+                if i < m {
+                    let ai = &a[i * a_stride + a_off..][..k];
+                    let ci = &mut c[i * c_stride + c_off..][..n];
+                    for (j, cj) in (j0..j1).zip(&mut ci[j0..j1]) {
+                        *cj += dot16(ai, &b[j * k..][..k]);
+                    }
+                }
+            }
+        } else {
+            for p0 in (0..k).step_by(Q8_TILE_ROWS) {
+                let p1 = (p0 + Q8_TILE_ROWS).min(k);
+                gemm_notrans_block(a, a_off + p0, a_stride, &b[p0 * n..p1 * n], c, c_off, c_stride, m, p1 - p0, n);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn gemm_strided(
+        a: &[f32],
+        a_off: usize,
+        a_stride: usize,
+        b: &[f32],
+        c: &mut [f32],
+        c_off: usize,
+        c_stride: usize,
+        dims: (usize, usize, usize),
+        trans_b: bool,
+    ) {
+        gemm_strided_impl(a, a_off, a_stride, b, c, c_off, c_stride, dims, trans_b);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn gemm_strided_avx2(
+        a: &[f32],
+        a_off: usize,
+        a_stride: usize,
+        b: &[f32],
+        c: &mut [f32],
+        c_off: usize,
+        c_stride: usize,
+        dims: (usize, usize, usize),
+        trans_b: bool,
+    ) {
+        gemm_strided_impl(a, a_off, a_stride, b, c, c_off, c_stride, dims, trans_b);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx512f")]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn gemm_strided_avx512(
+        a: &[f32],
+        a_off: usize,
+        a_stride: usize,
+        b: &[f32],
+        c: &mut [f32],
+        c_off: usize,
+        c_stride: usize,
+        dims: (usize, usize, usize),
+        trans_b: bool,
+    ) {
+        gemm_strided_impl(a, a_off, a_stride, b, c, c_off, c_stride, dims, trans_b);
     }
 }
 
-/// The AVX2 and AVX-512F kernels. Each is a safe `#[target_feature]` function: an intrinsic of a feature that is not enabled does not
-/// compile. `unsafe` is only the unaligned loads and stores, each on a slice of exactly the vector's length (`chunks_exact`, or a
-/// range of a checked slice), so no load or store can leave its slice; tails are scalar. No aligned access, no masked load, no pointer
-/// arithmetic on the matrices, no `get_unchecked`, no FMA (it rounds once where the definition rounds twice).
 #[cfg(target_arch = "x86_64")]
-mod x86 {
+#[target_feature(enable = "avx2,fma")]
+fn tanh_avx2_fma(x: &[f32], y: &mut [f32]) {
     use std::arch::x86_64::*;
 
-    /// Rows of b per tile of the transposed product (32 rows of the model's width are 48 KiB; 128 rows measured no faster).
-    const TILE: usize = 32;
-    /// Rows of b per block of the product that is not transposed: a multiple of 4 (the row kernels take four rows at a time, so only the
-    /// last block has single rows). 4 rows of the widest layer (1,536 columns) are 24 KiB and stay in the first-level cache while every
-    /// row of c takes them. Measured on an i5-12600K (AVX2), 200 rows in one process: 4 rows 11.2-11.3 s, 8 rows 11.6-11.8 s, 16 rows
-    /// 12.4-12.6 s, 32 rows 12.7-12.9 s; the old loop 40.1-41.7 s.
-    const BLOCK: usize = 4;
+    let sign_mask = _mm256_set1_ps(-0.0f32);
+    let split = _mm256_set1_ps(0.45f32);
+    let clamp = _mm256_set1_ps(9.011f32);
+    let neg_two = _mm256_set1_ps(-2.0f32);
+    let one = _mm256_set1_ps(1.0f32);
+    let half = _mm256_set1_ps(0.5f32);
+    let inv_ln2 = _mm256_set1_ps(std::f32::consts::LOG2_E);
+    let neg_ln2_hi = _mm256_set1_ps(-0.693_145_75_f32);
+    let neg_ln2_lo = _mm256_set1_ps(-1.428_606_8e-6_f32);
+    let c7 = _mm256_set1_ps(1.0f32 / 5040.0f32);
+    let c6 = _mm256_set1_ps(1.0f32 / 720.0f32);
+    let c5 = _mm256_set1_ps(1.0f32 / 120.0f32);
+    let c4 = _mm256_set1_ps(1.0f32 / 24.0f32);
+    let c3 = _mm256_set1_ps(1.0f32 / 6.0f32);
+    let s6 = _mm256_set1_ps(21_844.0f32 / 6_081_075.0f32);
+    let s5 = _mm256_set1_ps(-1382.0f32 / 155_925.0f32);
+    let s4 = _mm256_set1_ps(62.0f32 / 2835.0f32);
+    let s3 = _mm256_set1_ps(-17.0f32 / 315.0f32);
+    let s2 = _mm256_set1_ps(2.0f32 / 15.0f32);
+    let s1 = _mm256_set1_ps(-1.0f32 / 3.0f32);
+    let bias = _mm256_set1_epi32(127);
 
-    /// The 8 sums `v` merged as `scalar::dot` merges its sums 0..8: 8 -> 4 -> 2 -> 1.
-    #[inline]
-    #[target_feature(enable = "avx2")]
-    fn merge8(v: __m256) -> f32 {
-        let q = _mm_add_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps::<1>(v)); // s[l] += s[l + 4]
-        let d = _mm_add_ps(q, _mm_movehl_ps(q, q)); // s[l] += s[l + 2]
-        _mm_cvtss_f32(_mm_add_ss(d, _mm_shuffle_ps::<1>(d, d))) // s[0] += s[1]
+    let mut xc = x.chunks_exact(8);
+    let mut yc = y.chunks_exact_mut(8);
+    for (xi, yi) in xc.by_ref().zip(yc.by_ref()) {
+        // SAFETY: `xi` is a slice of 8 `f32` (`chunks_exact(8)`).
+        let vx = unsafe { _mm256_loadu_ps(xi.as_ptr()) };
+        let sign = _mm256_and_ps(vx, sign_mask);
+        let ax = _mm256_andnot_ps(sign_mask, vx);
+
+        // Small branch (|x| <= 0.45): odd Taylor polynomial avoids 1 - exp(-2|x|) cancellation.
+        let x2 = _mm256_mul_ps(ax, ax);
+        let x3 = _mm256_mul_ps(x2, ax);
+        let ps = _mm256_fmadd_ps(s6, x2, s5);
+        let ps = _mm256_fmadd_ps(ps, x2, s4);
+        let ps = _mm256_fmadd_ps(ps, x2, s3);
+        let ps = _mm256_fmadd_ps(ps, x2, s2);
+        let ps = _mm256_fmadd_ps(ps, x2, s1);
+        let small = _mm256_fmadd_ps(x3, ps, ax);
+
+        // Large branch (|x| > 0.45): tanh(|x|) = (1 - exp(-2|x|)) / (1 + exp(-2|x|)).
+        // Keeping `ax` as the second operand of `vminps` preserves NaN while clamping +Inf to 9.011.
+        let t = _mm256_min_ps(clamp, ax);
+        let z = _mm256_mul_ps(neg_two, t);
+        let n = _mm256_round_ps(_mm256_mul_ps(z, inv_ln2), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+        let r = _mm256_fmadd_ps(n, neg_ln2_hi, z);
+        let r = _mm256_fmadd_ps(n, neg_ln2_lo, r);
+        let pe = _mm256_fmadd_ps(c7, r, c6);
+        let pe = _mm256_fmadd_ps(pe, r, c5);
+        let pe = _mm256_fmadd_ps(pe, r, c4);
+        let pe = _mm256_fmadd_ps(pe, r, c3);
+        let pe = _mm256_fmadd_ps(pe, r, half);
+        let pe = _mm256_fmadd_ps(pe, r, one);
+        let pe = _mm256_fmadd_ps(pe, r, one);
+        let ni = _mm256_cvtps_epi32(n);
+        let scale = _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_add_epi32(ni, bias), 23));
+        let e = _mm256_mul_ps(pe, scale);
+        let large = _mm256_div_ps(_mm256_sub_ps(one, e), _mm256_add_ps(one, e));
+
+        let is_small = _mm256_cmp_ps::<_CMP_LE_OQ>(ax, split);
+        let mag = _mm256_blendv_ps(large, small, is_small);
+        let out = _mm256_or_ps(mag, sign);
+        // SAFETY: `yi` is a slice of 8 `f32` (`chunks_exact_mut(8)`).
+        unsafe { _mm256_storeu_ps(yi.as_mut_ptr(), out) };
     }
-
-    #[inline]
-    fn tail(xr: &[f32], yr: &[f32]) -> f32 {
-        let mut t = 0f32;
-        for (p, q) in xr.iter().zip(yr) {
-            t += p * q;
-        }
-        t
-    }
-
-    #[inline]
-    #[target_feature(enable = "avx2")]
-    fn dot_avx2(x: &[f32], y: &[f32]) -> f32 {
-        let (mut lo, mut hi) = (_mm256_setzero_ps(), _mm256_setzero_ps()); // sums 0..8 and 8..16
-        let (xc, yc) = (x.chunks_exact(16), y.chunks_exact(16));
-        let (xr, yr) = (xc.remainder(), yc.remainder());
-        for (cx, cy) in xc.zip(yc) {
-            let (x0, x1) = cx.split_at(8);
-            let (y0, y1) = cy.split_at(8);
-            // SAFETY: each of x0, x1, y0, y1 is a slice of exactly 8 f32; loadu reads 8 f32 and needs no alignment.
-            let (a0, a1, b0, b1) = unsafe {
-                (
-                    _mm256_loadu_ps(x0.as_ptr()),
-                    _mm256_loadu_ps(x1.as_ptr()),
-                    _mm256_loadu_ps(y0.as_ptr()),
-                    _mm256_loadu_ps(y1.as_ptr()),
-                )
-            };
-            lo = _mm256_add_ps(lo, _mm256_mul_ps(a0, b0));
-            hi = _mm256_add_ps(hi, _mm256_mul_ps(a1, b1));
-        }
-        merge8(_mm256_add_ps(lo, hi)) + tail(xr, yr) // s[l] += s[l + 8], then the rest of the merge, then the tail
-    }
-
-    #[inline]
-    #[target_feature(enable = "avx512f")]
-    fn dot_avx512(x: &[f32], y: &[f32]) -> f32 {
-        let mut s = _mm512_setzero_ps(); // the 16 sums
-        let (xc, yc) = (x.chunks_exact(16), y.chunks_exact(16));
-        let (xr, yr) = (xc.remainder(), yc.remainder());
-        for (cx, cy) in xc.zip(yc) {
-            // SAFETY: cx and cy are slices of exactly 16 f32; loadu reads 16 f32 and needs no alignment.
-            let (a, b) = unsafe { (_mm512_loadu_ps(cx.as_ptr()), _mm512_loadu_ps(cy.as_ptr())) };
-            s = _mm512_add_ps(s, _mm512_mul_ps(a, b));
-        }
-        // the upper 8 sums with AVX-512F only (extractf32x8 would need AVX-512DQ)
-        let hi = _mm256_castpd_ps(_mm512_extractf64x4_pd::<1>(_mm512_castps_pd(s)));
-        merge8(_mm256_add_ps(_mm512_castps512_ps256(s), hi)) + tail(xr, yr)
-    }
-
-    /// One row of the product that is not transposed: ci[j] takes ai[p] * b[p][j] for p in order, as the scalar kernel does; the
-    /// rows of b are read front to back, four at a time.
-    #[inline]
-    #[target_feature(enable = "avx2")]
-    fn row_avx2(ai: &[f32], b: &[f32], ci: &mut [f32], n: usize) {
-        const W: usize = 8;
-        let whole = n - n % W;
-        let (cv, ct) = ci.split_at_mut(whole);
-        let mut p = 0;
-        // four rows of b per pass over the row of c: each element still takes its products one at a time, p in order
-        while p + 4 <= ai.len() {
-            let (a0, a1, a2, a3) = (
-                _mm256_set1_ps(ai[p]),
-                _mm256_set1_ps(ai[p + 1]),
-                _mm256_set1_ps(ai[p + 2]),
-                _mm256_set1_ps(ai[p + 3]),
-            );
-            let (b0, b1, b2, b3) =
-                (&b[p * n..][..n], &b[(p + 1) * n..][..n], &b[(p + 2) * n..][..n], &b[(p + 3) * n..][..n]);
-            let rows = b0[..whole]
-                .chunks_exact(W)
-                .zip(b1[..whole].chunks_exact(W))
-                .zip(b2[..whole].chunks_exact(W).zip(b3[..whole].chunks_exact(W)));
-            for (cc, ((x0, x1), (x2, x3))) in cv.chunks_exact_mut(W).zip(rows) {
-                // SAFETY: cc, x0, x1, x2 and x3 are slices of exactly 8 f32 (chunks_exact); the loads and the store need no alignment.
-                unsafe {
-                    let mut acc = _mm256_loadu_ps(cc.as_ptr());
-                    acc = _mm256_add_ps(acc, _mm256_mul_ps(a0, _mm256_loadu_ps(x0.as_ptr())));
-                    acc = _mm256_add_ps(acc, _mm256_mul_ps(a1, _mm256_loadu_ps(x1.as_ptr())));
-                    acc = _mm256_add_ps(acc, _mm256_mul_ps(a2, _mm256_loadu_ps(x2.as_ptr())));
-                    acc = _mm256_add_ps(acc, _mm256_mul_ps(a3, _mm256_loadu_ps(x3.as_ptr())));
-                    _mm256_storeu_ps(cc.as_mut_ptr(), acc);
-                }
-            }
-            for (q, cj) in ct.iter_mut().enumerate() {
-                let j = whole + q;
-                *cj += ai[p] * b0[j];
-                *cj += ai[p + 1] * b1[j];
-                *cj += ai[p + 2] * b2[j];
-                *cj += ai[p + 3] * b3[j];
-            }
-            p += 4;
-        }
-        while p < ai.len() {
-            let (av, va, brow) = (ai[p], _mm256_set1_ps(ai[p]), &b[p * n..][..n]);
-            for (cc, x) in cv.chunks_exact_mut(W).zip(brow[..whole].chunks_exact(W)) {
-                // SAFETY: cc and x are slices of exactly 8 f32 (chunks_exact).
-                unsafe {
-                    _mm256_storeu_ps(
-                        cc.as_mut_ptr(),
-                        _mm256_add_ps(_mm256_loadu_ps(cc.as_ptr()), _mm256_mul_ps(va, _mm256_loadu_ps(x.as_ptr()))),
-                    )
-                };
-            }
-            for (cj, bj) in ct.iter_mut().zip(&brow[whole..]) {
-                *cj += av * bj;
-            }
-            p += 1;
-        }
-    }
-
-    /// As `row_avx2` with 16-element vectors.
-    #[inline]
-    #[target_feature(enable = "avx512f")]
-    fn row_avx512(ai: &[f32], b: &[f32], ci: &mut [f32], n: usize) {
-        const W: usize = 16;
-        let whole = n - n % W;
-        let (cv, ct) = ci.split_at_mut(whole);
-        let mut p = 0;
-        // four rows of b per pass over the row of c: each element still takes its products one at a time, p in order
-        while p + 4 <= ai.len() {
-            let (a0, a1, a2, a3) = (
-                _mm512_set1_ps(ai[p]),
-                _mm512_set1_ps(ai[p + 1]),
-                _mm512_set1_ps(ai[p + 2]),
-                _mm512_set1_ps(ai[p + 3]),
-            );
-            let (b0, b1, b2, b3) =
-                (&b[p * n..][..n], &b[(p + 1) * n..][..n], &b[(p + 2) * n..][..n], &b[(p + 3) * n..][..n]);
-            let rows = b0[..whole]
-                .chunks_exact(W)
-                .zip(b1[..whole].chunks_exact(W))
-                .zip(b2[..whole].chunks_exact(W).zip(b3[..whole].chunks_exact(W)));
-            for (cc, ((x0, x1), (x2, x3))) in cv.chunks_exact_mut(W).zip(rows) {
-                // SAFETY: cc, x0, x1, x2 and x3 are slices of exactly 16 f32 (chunks_exact); the loads and the store need no alignment.
-                unsafe {
-                    let mut acc = _mm512_loadu_ps(cc.as_ptr());
-                    acc = _mm512_add_ps(acc, _mm512_mul_ps(a0, _mm512_loadu_ps(x0.as_ptr())));
-                    acc = _mm512_add_ps(acc, _mm512_mul_ps(a1, _mm512_loadu_ps(x1.as_ptr())));
-                    acc = _mm512_add_ps(acc, _mm512_mul_ps(a2, _mm512_loadu_ps(x2.as_ptr())));
-                    acc = _mm512_add_ps(acc, _mm512_mul_ps(a3, _mm512_loadu_ps(x3.as_ptr())));
-                    _mm512_storeu_ps(cc.as_mut_ptr(), acc);
-                }
-            }
-            for (q, cj) in ct.iter_mut().enumerate() {
-                let j = whole + q;
-                *cj += ai[p] * b0[j];
-                *cj += ai[p + 1] * b1[j];
-                *cj += ai[p + 2] * b2[j];
-                *cj += ai[p + 3] * b3[j];
-            }
-            p += 4;
-        }
-        while p < ai.len() {
-            let (av, va, brow) = (ai[p], _mm512_set1_ps(ai[p]), &b[p * n..][..n]);
-            for (cc, x) in cv.chunks_exact_mut(W).zip(brow[..whole].chunks_exact(W)) {
-                // SAFETY: cc and x are slices of exactly 16 f32 (chunks_exact).
-                unsafe {
-                    _mm512_storeu_ps(
-                        cc.as_mut_ptr(),
-                        _mm512_add_ps(_mm512_loadu_ps(cc.as_ptr()), _mm512_mul_ps(va, _mm512_loadu_ps(x.as_ptr()))),
-                    )
-                };
-            }
-            for (cj, bj) in ct.iter_mut().zip(&brow[whole..]) {
-                *cj += av * bj;
-            }
-            p += 1;
-        }
-    }
-
-    /// The caller has checked the lengths (`check_gemm`) and that the CPU has AVX2.
-    #[target_feature(enable = "avx2")]
-    pub(super) fn gemm_avx2(a: &[f32], b: &[f32], c: &mut [f32], (m, k, n): (usize, usize, usize), trans_b: bool) {
-        if trans_b {
-            // tiles of rows of b stay in the cache while every row of a passes over them; each c[i][j] is one independent dot product
-            for j0 in (0..n).step_by(TILE) {
-                let j1 = (j0 + TILE).min(n);
-                for i in 0..m {
-                    let ai = &a[i * k..][..k];
-                    for (j, cj) in (j0..j1).zip(&mut c[i * n + j0..i * n + j1]) {
-                        *cj += dot_avx2(ai, &b[j * k..][..k]);
-                    }
-                }
-            }
-        } else {
-            // blocks of BLOCK rows of b stay in the cache while every row of c takes them; an element still gets its products with p in order
-            for p0 in (0..k).step_by(BLOCK) {
-                let p1 = (p0 + BLOCK).min(k);
-                for i in 0..m {
-                    row_avx2(&a[i * k + p0..i * k + p1], &b[p0 * n..p1 * n], &mut c[i * n..][..n], n);
-                }
-            }
-        }
-    }
-
-    /// The caller has checked the lengths (`check_gemm`) and that the CPU has AVX-512F.
-    #[target_feature(enable = "avx512f")]
-    pub(super) fn gemm_avx512(a: &[f32], b: &[f32], c: &mut [f32], (m, k, n): (usize, usize, usize), trans_b: bool) {
-        if trans_b {
-            // tiles of rows of b stay in the cache while every row of a passes over them; each c[i][j] is one independent dot product
-            for j0 in (0..n).step_by(TILE) {
-                let j1 = (j0 + TILE).min(n);
-                for i in 0..m {
-                    let ai = &a[i * k..][..k];
-                    for (j, cj) in (j0..j1).zip(&mut c[i * n + j0..i * n + j1]) {
-                        *cj += dot_avx512(ai, &b[j * k..][..k]);
-                    }
-                }
-            }
-        } else {
-            // blocks of BLOCK rows of b stay in the cache while every row of c takes them; an element still gets its products with p in order
-            for p0 in (0..k).step_by(BLOCK) {
-                let p1 = (p0 + BLOCK).min(k);
-                for i in 0..m {
-                    row_avx512(&a[i * k + p0..i * k + p1], &b[p0 * n..p1 * n], &mut c[i * n..][..n], n);
-                }
-            }
-        }
+    for (o, &v) in yc.into_remainder().iter_mut().zip(xc.remainder()) {
+        *o = v.tanh();
     }
 }
 
@@ -461,6 +600,15 @@ pub(in crate::tinylm) fn tanh_into(be: Backend, x: &[f32], y: &mut [f32]) {
     assert!(x.len() == y.len() && x.len() < i32::MAX as usize, "tanh: lengths do not match");
     match be {
         Backend::Plain => y.iter_mut().zip(x).for_each(|(o, v)| *o = v.tanh()),
+        Backend::OneDnn => {
+            #[cfg(target_arch = "x86_64")]
+            if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+                // SAFETY: the CPU has AVX2 and FMA (checked on the line above).
+                unsafe { tanh_avx2_fma(x, y) };
+                return;
+            }
+            y.iter_mut().zip(x).for_each(|(o, v)| *o = v.tanh());
+        }
     }
 }
 
@@ -468,7 +616,7 @@ pub(in crate::tinylm) fn tanh_into(be: Backend, x: &[f32], y: &mut [f32]) {
 pub(in crate::tinylm) fn exp_into(be: Backend, x: &[f32], y: &mut [f32]) {
     assert!(x.len() == y.len() && x.len() < i32::MAX as usize, "exp: lengths do not match");
     match be {
-        Backend::Plain => y.iter_mut().zip(x).for_each(|(o, v)| *o = v.exp()),
+        Backend::Plain | Backend::OneDnn => y.iter_mut().zip(x).for_each(|(o, v)| *o = v.exp()),
     }
 }
 

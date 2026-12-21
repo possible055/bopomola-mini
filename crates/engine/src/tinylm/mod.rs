@@ -13,6 +13,7 @@ mod weights;
 pub use compute::rowpool;
 pub use inference::RerankPending;
 pub use load::TinyLm;
+pub(crate) use rerank::fused_scores_and_eligible;
 pub use rerank::{broken_curated_counts, manual_mask, pick, pick_masked, pick_masked_penalized, Learning, GAMMA_SPLIT};
 pub use trace::TinyLmTraceStats;
 
@@ -151,10 +152,11 @@ pub(in crate::tinylm) fn valid_params((alpha, tau, delta): (f64, f64, f64)) -> b
     alpha.is_finite() && !tau.is_nan() && (0.0..=MAX_DELTA).contains(&delta)
 }
 
-/// How the matrix products and the tanh / exp vectors are computed (`Plain` is the portable x86_64/scalar path).
+/// How the matrix products and the tanh / exp vectors are computed (`Plain` is the portable exact fallback path).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Backend {
     Plain,
+    OneDnn,
 }
 
 impl Backend {
@@ -165,12 +167,14 @@ impl Backend {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LogitsBackend {
     Plain,
+    OneDnn,
 }
 
 impl LogitsBackend {
     pub fn as_str(self) -> &'static str {
         match self {
             LogitsBackend::Plain => "plain",
+            LogitsBackend::OneDnn => "onednn",
         }
     }
 }

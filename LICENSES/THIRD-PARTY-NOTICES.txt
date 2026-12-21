@@ -20,6 +20,9 @@ Additional license and attribution documents in this directory:
 - `MOE-dict-revised-terms.txt` and `MOE-dict-concised-terms.txt`: Mandatory
   verbatim public license notices for Ministry of Education (R.O.C.)
   dictionaries.
+- `oneDNN-LICENSE.txt` and `oneDNN-THIRD-PARTY-PROGRAMS.txt`: Apache-2.0
+  license and third-party program notices (including XByak BSD-3-Clause) for
+  the optional x64 `dnnl.dll` matrix-multiply backend.
 
 ================================================================================
 1. BopoMola (Upstream Project)
@@ -306,3 +309,21 @@ upstream license files not bundled in `.crate` archives, stored under
 `LICENSES/upstream-rust/`, such as AccessKit's `LICENSE.chromium` and Google
 Skia's `SKIA-LICENSE.txt`) are generated into
 `LICENSES/THIRD-PARTY-RUST-NOTICES.txt` during `scripts/build.ps1`.
+
+================================================================================
+13. oneAPI Deep Neural Network Library (oneDNN)
+================================================================================
+
+Source:  https://github.com/uxlfoundation/oneDNN (release v3.14.2,
+         source tarball SHA-256
+         ed509c84b9d73bacabff00e6aaedbde570568e26dedb129030fee9c8c196f168)
+File:    `dnnl.dll` (x64 host-only runtime-loaded `dnnl_sgemm` backend; built
+         from unmodified v3.14.2 sources with `ONEDNN_CPU_RUNTIME=SEQ`,
+         `ONEDNN_ENABLE_GEMM_KERNELS_ISA=AVX2`,
+         `ONEDNN_ENABLE_PRIMITIVE_CPU_ISA=AVX2`,
+         `ONEDNN_ENABLE_PRIMITIVE=MATMUL`,
+         `ONEDNN_ENABLE_WORKLOAD=INFERENCE`, `ONEDNN_BUILD_GRAPH=OFF`, and
+         static MSVC CRT)
+License: Apache-2.0 (see `LICENSES/oneDNN-LICENSE.txt`); bundled third-party
+         components (including XByak under 3-Clause BSD) are listed in
+         `LICENSES/oneDNN-THIRD-PARTY-PROGRAMS.txt`.

@@ -1,7 +1,7 @@
 use super::{
-    digits, LexbinError, BASE_POOL_AT, DELTA_AT, ELEM, HASH_AT, HEADER_LEN, MAGIC, MAX_FILE, MAX_KEY_LEN, MAX_MANUAL,
-    MAX_OVERLAY_EXTRA, MAX_SYL_BYTES, MAX_VARIANTS, NAMES_AT, NSEG, R, REQUIRED_SOURCES, SEGS_AT, SEG_MAIN_ENTS,
-    SOURCES, SOURCES_AT, SRC_DIGITS, SRC_PRESENT_AT, SRC_PRESENT_MASK, TOOL_AT, TOOL_MAX, VERSION,
+    derived, digits, LexbinError, BASE_POOL_AT, DELTA_AT, ELEM, HASH_AT, HEADER_LEN, MAGIC, MAX_FILE, MAX_KEY_LEN,
+    MAX_MANUAL, MAX_OVERLAY_EXTRA, MAX_SYL_BYTES, MAX_VARIANTS, NAMES_AT, NSEG, R, REQUIRED_SOURCES, SEGS_AT,
+    SEG_MAIN_ENTS, SOURCES, SOURCES_AT, SRC_DIGITS, SRC_PRESENT_AT, SRC_PRESENT_MASK, TOOL_AT, TOOL_MAX, VERSION,
 };
 use crate::lexicon::{key_at, le32, le64, reading_at, search, Core, Ent, KeyIds, Reading};
 use crate::storage::sha256::sha256_zeroed;
@@ -224,7 +224,7 @@ impl<'a> CoreView<'a> {
         Ok(())
     }
 
-    pub(crate) fn validate(&self) -> R<Option<digits::Head>> {
+    pub(crate) fn validate(&self, require_derived: bool) -> R<Option<digits::Head>> {
         use LexbinError as E;
         let b = self.b;
         let core = self.core;
@@ -371,6 +371,7 @@ impl<'a> CoreView<'a> {
         if head.is_some() && core.meta.src_present >> (SRC_DIGITS - REQUIRED_SOURCES) & 1 == 0 {
             return Err(E::DigitPresence);
         }
+        derived::validate(b, core, require_derived)?;
         Ok(head)
     }
 }

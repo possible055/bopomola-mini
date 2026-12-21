@@ -4,10 +4,11 @@ use crate::mmap::{MapError, TempMapped};
 use crate::storage::backing::AssetMode;
 use crate::storage::sha256::sha256_hex;
 use crate::tinylm::compute::kernel::restore_rows;
+use crate::tinylm::compute::onednn::{self, OneDnn};
 use crate::tinylm::inference::{ScratchSlot, WeightScratchSlot};
 use crate::tinylm::weights::{Layer, Matrix, SjtlBytes, Weights};
 use crate::tinylm::{
-    valid_params, KnPairing, LogitsBackend, RerankLevel, TinyLmError, HEADER, HEADER_V2, HEADER_V3, HEADER_V4,
+    valid_params, Backend, KnPairing, LogitsBackend, RerankLevel, TinyLmError, HEADER, HEADER_V2, HEADER_V3, HEADER_V4,
     HEADER_V5, HEADER_V6, MAGIC, MAGIC_V2, MAGIC_V3, MAGIC_V4, MAGIC_V5, MAGIC_V6, MAX_CTX, MAX_D, MAX_FILE,
     MAX_LAYERS, MAX_V, PRED_KEY_MAX, PRED_KEY_STEP, SEP_CHAR, VERSION, VERSION_V2, VERSION_V3, VERSION_V4, VERSION_V5,
     VERSION_V6,
@@ -59,6 +60,8 @@ pub struct TinyLm {
     /// docs/spec/privacy.md §5.2: moves on every `forget_pred_prefix`; the row's cache keeps only this epoch's text, and a row job planned in an
     /// earlier one does not run the model.
     pub(in crate::tinylm) pred_epoch: std::sync::atomic::AtomicU64,
+    /// Optional runtime-loaded oneDNN SGEMM backend (immutable after model load).
+    pub(in crate::tinylm) onednn: Option<std::sync::Arc<OneDnn>>,
     /// The file the int8 matrices point into; declared last so it outlives nothing that reads it.
     pub(in crate::tinylm) raw: SjtlBytes,
 }
@@ -225,10 +228,20 @@ impl TinyLm {
     /// `load_paired` reading the file as `mode` says (docs/spec/c-abi.md §5.6): memory first streams it (`load_paired`), speed first keeps it
     /// mapped. The checks and the pairing are the same; so are the scores.
     pub fn load_paired_mode(path: &Path, lm: &Lm, mode: AssetMode) -> Result<TinyLm, TinyLmError> {
-        let model = match mode {
+        Self::load_paired_mode_with_onednn(path, lm, mode, None)
+    }
+
+    pub fn load_paired_mode_with_onednn(
+        path: &Path,
+        lm: &Lm,
+        mode: AssetMode,
+        onednn_dll: Option<&Path>,
+    ) -> Result<TinyLm, TinyLmError> {
+        let mut model = match mode {
             AssetMode::MemoryFirst => TinyLm::load_staged(path, true)?,
             AssetMode::SpeedFirst => TinyLm::load_mapped(path, true)?,
         };
+        model.onednn = onednn_dll.and_then(onednn::try_load);
         TinyLm::pair(model, lm)
     }
 
@@ -421,6 +434,7 @@ impl TinyLm {
             weight_scratch: WeightScratchSlot::new(),
             rerank_pending: std::sync::atomic::AtomicUsize::new(0),
             pred_epoch: std::sync::atomic::AtomicU64::new(0),
+            onednn: None,
             raw,
         }
     }
@@ -436,9 +450,21 @@ impl TinyLm {
         self.raw.is_file()
     }
 
-    /// Which logits matrix-multiply backend this model uses (ITEM-E §3.7 F8; immutable after load).
+    /// Which logits matrix-multiply backend this model uses (immutable after load).
     pub fn logits_backend(&self) -> LogitsBackend {
-        LogitsBackend::Plain
+        if self.onednn.is_some() {
+            LogitsBackend::OneDnn
+        } else {
+            LogitsBackend::Plain
+        }
+    }
+
+    pub(in crate::tinylm) fn model_backend(&self) -> Backend {
+        if self.onednn.is_some() {
+            Backend::OneDnn
+        } else {
+            Backend::Plain
+        }
     }
 
     /// The context window in characters (a candidate longer than `ctx - 1` is `TooLong`).

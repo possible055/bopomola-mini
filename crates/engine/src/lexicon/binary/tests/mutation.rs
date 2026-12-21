@@ -135,6 +135,23 @@ fn a_stale_file_or_other_settings_are_refused() {
     std::fs::write(d.join("sandhi-add.tsv"), "ㄅㄚ\t捌\t-7\t0\n").unwrap();
     assert!(open(&bin, &d, true, delta, false).is_ok(), "premise: the sizes match");
     assert_eq!(open(&bin, &d, true, delta, true).err(), Some(LexbinError::SourceHash("sandhi-add.tsv")));
+    // Missing source file: allowed on normal load, refused when verifying hashes.
+    std::fs::remove_file(d.join("sandhi-add.tsv")).unwrap();
+    assert!(open(&bin, &d, true, delta, false).is_ok());
+    assert_eq!(crate::engine::load_lexicon_packs_detailed(&d, None).unwrap().0.core_source(), "mmap");
+    assert_eq!(open(&bin, &d, true, delta, true).err(), Some(LexbinError::Stale("sandhi-add.tsv")));
+    std::fs::write(d.join("sandhi-add.tsv"), "ㄅㄚ\t捌\t-6\t0\n").unwrap();
+    // An image without derived sections (`CURATED_BITS` empty) is refused identically by `check_image` and `open`.
+    let mut bare = open(&bin, &d, true, delta, false).unwrap().to_parts();
+    bare.curated_bits.clear();
+    bare.pred_excl.clear();
+    bare.base_mass.clear();
+    let bare_bytes = encode(bare, &open(&bin, &d, true, delta, false).unwrap().meta);
+    assert_eq!(check_image(&bare_bytes), Err(LexbinError::CuratedBits));
+    let bare_bin = d.join("bare.sjlx");
+    write_atomic(&bare_bin, &bare_bytes).unwrap();
+    assert_eq!(open(&bare_bin, &d, true, delta, false).err(), Some(LexbinError::CuratedBits));
+    std::fs::remove_file(&bare_bin).unwrap();
     // Without the file the text route.
     std::fs::remove_file(&bin).unwrap();
     assert_eq!(crate::engine::load_lexicon_packs_detailed(&d, None).unwrap().0.core_source(), "text");
@@ -181,6 +198,9 @@ fn the_shipped_core_mapped_equals_the_core_built_from_the_text() {
         "digit_p_outer",
         "digit_p_inner",
         "digit_c",
+        "curated_bits",
+        "pred_excl",
+        "base_mass",
     ];
     for (name, (off, len)) in names.iter().zip(container(&image).unwrap()) {
         println!("lexbin: section {name} at {off}, {len} bytes");
@@ -242,6 +262,14 @@ fn the_shipped_core_mapped_equals_the_core_built_from_the_text() {
     assert_eq!(encode(kept.to_parts(), &kept.meta), image, "speed first: serialize(parse(f)) == f");
     assert_eq!(&*kept.image(), &*mapped.image(), "the two modes read the same image");
     crate::digits::DigitTable::of_core(kept.clone()).unwrap().same_as(&from_file).unwrap();
-    drop((from_file, mapped, kept));
+    let text_cur = crate::engine::load_curated_mask(&text, &dir, true).unwrap();
+    let mapped_lex = Lexicon::over(mapped.clone());
+    let mapped_cur = crate::engine::load_curated_mask(&mapped_lex, &dir, true).unwrap();
+    assert_eq!(text_cur.curated_bits, mapped_cur.curated_bits, "curated_bits parity");
+    let mut text_pe = text_cur.pred_excl;
+    text_pe.sort_unstable();
+    text_pe.dedup();
+    assert_eq!(text_pe, mapped_cur.pred_excl, "pred_excl parity");
+    drop((mapped_lex, from_file, mapped, kept));
     std::fs::remove_dir_all(&d).unwrap();
 }

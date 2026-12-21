@@ -125,6 +125,13 @@ impl Engine {
         let (mut out, mut path) = (String::new(), Vec::new());
         // docs/spec/semantic-rerank.md §6.1: alpha and tau hold only for the scores with the demotion table on.
         let jobs = self.jobs_on();
+        // The conditions of docs/spec/semantic-rerank.md §4: a table is loaded, and `colloquial::applies` (chat, the
+        // measured small model; any strength, docs/spec/semantic-rerank.md §4.4).
+        let rerank_model = self.tinylm.clone().map(|model| {
+            let params = model.params(self.profile, self.rerank_level);
+            let colloquial = self.colloquial.clone().filter(|_| colloquial::applies(self.profile, &model));
+            (model, params, colloquial)
+        });
         // docs/spec/decoder.md §7: the manual mask needs the readings of the first path only when the lexicon has `manual` words.
         let manual = self.lex.manual().clone();
         // docs/spec/semantic-rerank.md §3.1.1: the pool weight needs the decoder's term too.
@@ -304,7 +311,6 @@ impl Engine {
                         let cand = pick_tentative_shown(&prev_words, start, stop, prev_total_syls, &top);
                         if cand != 0 {
                             display_idx = cand;
-                            reused_rerank = true;
                             shown_words = Some(&top[cand].1);
                         }
                     }
@@ -336,7 +342,7 @@ impl Engine {
                     let word_paths: Vec<Vec<&str>> =
                         top.iter().map(|(_, ws)| ws.iter().map(|w| w.0.as_str()).collect()).collect();
                     let broken_curated = stretch_broken_curated(&word_paths, &order, &st.capped);
-                    stretches.push(Stretch {
+                    let mut stretch = Stretch {
                         at: path.len(),
                         paths: top
                             .iter()
@@ -355,9 +361,26 @@ impl Engine {
                         broken_curated,
                         b: top.iter().map(|(_, ws)| sinit_b(ws, &sinit_chars)).collect(),
                         layer: sinit_layer,
-                        shown: display_idx,
+                        shown: 0,
                         gap: gap_text,
-                    });
+                    };
+                    if display_idx != 0
+                        && rerank_model.as_ref().is_some_and(|(model, params, colloquial)| {
+                            stretch_is_confident_noop(
+                                &stretch,
+                                model,
+                                *params,
+                                colloquial.as_deref(),
+                                self.rerank_level,
+                            )
+                        })
+                    {
+                        display_idx = 0;
+                        shown_words = None;
+                    }
+                    stretch.shown = display_idx;
+                    reused_rerank |= display_idx != 0;
+                    stretches.push(stretch);
                 }
                 for (w, lp, delta, l, _, sinit, mixed) in shown_words.unwrap_or(&best[0].1) {
                     out.push_str(w);
@@ -399,23 +422,20 @@ impl Engine {
         self.path = path;
         self.prev_reranked = reused_rerank;
         self.mixed_sync();
-        if let (false, Some(model)) = (stretches.is_empty(), &self.tinylm) {
+        if let (false, Some((model, params, colloquial))) = (stretches.is_empty(), rerank_model) {
             // `left_full` holds at most this model's L characters: it is cleared whenever the model changes (`set_tinylm`).
             let left = if model.left_len().is_some() { self.left_full.clone() } else { self.left.clone() };
-            let params = model.params(self.profile, self.rerank_level);
-            // The conditions of docs/spec/semantic-rerank.md §4: a table is loaded, and `colloquial::applies` (chat, the
-            // measured small model; any strength, docs/spec/semantic-rerank.md §4.4).
-            let colloquial = self.colloquial.clone().filter(|_| colloquial::applies(self.profile, model));
             // PROP-3AB-RERANK-PRED: a job whose every stretch is a confident no-op is not made (no `RerankPending`, the row may use the model).
             if stretches
                 .iter()
-                .all(|s| stretch_is_confident_noop(s, model, params, colloquial.as_deref(), self.rerank_level))
+                .all(|s| stretch_is_confident_noop(s, &model, params, colloquial.as_deref(), self.rerank_level))
             {
                 return Ok(());
             }
+            let pending = crate::tinylm::RerankPending::new(&model);
             self.rerank_job = Some(RerankJob {
                 generation: self.generation,
-                model: model.clone(),
+                model,
                 params,
                 colloquial,
                 level: self.rerank_level,
@@ -423,7 +443,7 @@ impl Engine {
                 left,
                 stretches,
                 pool: self.rerank_pool,
-                pending: crate::tinylm::RerankPending::new(model),
+                pending,
             });
         }
         Ok(())

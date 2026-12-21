@@ -123,9 +123,6 @@ impl TinyLm {
             }
             return Ok(out);
         }
-        #[cfg(test)]
-        prefix_kv_counter::inc();
-
         let (d, h) = (self.d, self.n_head);
         let dh = d / h;
         let scale = (dh as f32).sqrt();
@@ -685,23 +682,9 @@ impl TinyLm {
     }
 }
 
-/// Test-only (ITEM-E §5 #3 rev 6.4): thread-local counter of invocations that actually enter
-/// the §3.2/§3.3 shared prefix-KV + shared first-token logits path (not `pub`, not in `PurgeableStats`).
 #[cfg(test)]
 pub(in crate::tinylm) mod prefix_kv_counter {
     use std::cell::Cell;
-
-    std::thread_local! {
-        static SHARED_PATH_CALLS: Cell<usize> = const { Cell::new(0) };
-    }
-
-    pub(in crate::tinylm) fn inc() {
-        SHARED_PATH_CALLS.with(|c| c.set(c.get() + 1));
-    }
-
-    pub(in crate::tinylm) fn count() -> usize {
-        SHARED_PATH_CALLS.with(|c| c.get())
-    }
 
     std::thread_local! {
         /// The prefix rows the row's last `pass1_cached` computed (the rest came from the kept prefix).

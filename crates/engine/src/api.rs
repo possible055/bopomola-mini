@@ -13,7 +13,7 @@ pub use crate::tinylm::trace::{
     is_enabled as is_debug_trace_enabled, selected_kernel_name as tinylm_kernel_name,
     set_enabled as set_debug_trace_enabled, TinyLmTraceStats,
 };
-use crate::tinylm::RerankLevel;
+use crate::tinylm::{LogitsBackend, RerankLevel};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -49,15 +49,28 @@ pub struct Assets {
 impl Assets {
     /// Loads the core lexicon, bigram LM, TinyLM, and colloquial model from `install_dir`.
     pub fn load(install_dir: &Path, mode: AssetMode) -> Result<Arc<Assets>, EngineError> {
+        Self::load_with_onednn(install_dir, mode, None)
+    }
+
+    /// Loads assets like [`Assets::load`], optionally enabling oneDNN SGEMM from `onednn_dll` with graceful fallback.
+    pub fn load_with_onednn(
+        install_dir: &Path,
+        mode: AssetMode,
+        onednn_dll: Option<&Path>,
+    ) -> Result<Arc<Assets>, EngineError> {
         let lex_dir = install_dir.join("data/lexicon");
         let lm_dir = install_dir.join("data/lm");
         let packs_dir = install_dir.join("data/packs");
         let mut eng = Engine::new_with_mode(&lex_dir, Layout::Standard, Some((&packs_dir, 0)), mode)?;
         eng.load_lm(&lm_dir.join("bigram.sjlm"))?;
-        eng.load_tinylm(&lm_dir.join("tinylm.sjtl"))?;
+        eng.load_tinylm_with_onednn(&lm_dir.join("tinylm.sjtl"), onednn_dll)?;
         eng.load_colloquial(&lm_dir.join("colloquial.sjlm"))?;
         let shared = eng.share().ok_or(EngineError::Internal)?;
         Ok(Arc::new(Assets { shared, install_dir: install_dir.to_path_buf(), mode }))
+    }
+
+    pub fn tinylm_backend(&self) -> LogitsBackend {
+        self.shared.tinylm_backend()
     }
 
     /// Wraps an already-extracted `Shared` handle (used when warming up an engine at startup).

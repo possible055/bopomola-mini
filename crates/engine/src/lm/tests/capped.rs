@@ -473,6 +473,38 @@ fn pred_excl_is_the_same_on_every_load_path() {
     let w = lv.find_wix("北").unwrap();
     assert!(want.has_word(w) && !want.contains(w, lv.find(&[lex.syl_id("ㄅㄟˇ").unwrap()]).unwrap() as u32));
     assert!(!want.has_word(lv.find_wix("播").unwrap()) && !want.has_word(u32::MAX));
+    // Index path: pred_excl stored in lexicon-core.sjlx matches bit for bit without overlay text on disk.
+    let dir = std::env::temp_dir().join(format!("shanjie-predexcl-idx-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("mcbpmf-data.txt"), "ㄅㄟˇ 北 -3.0\nㄅㄛˋ 播 -4.0\nㄉㄚˋ 大 -3.0\n").unwrap();
+    std::fs::write(
+        dir.join("overlay-add.tsv"),
+        "ㄅㄛˋ\t北\t-6.8\trefill\nㄉㄞˋ\t大\t-3.5\trefill-pred\nㄊㄞˊ\t台\t-3.0\tmanual\n",
+    )
+    .unwrap();
+    for f in ["sandhi-add.tsv", "names-add.tsv", "variant-order.tsv", "rerank-protect.tsv"] {
+        std::fs::write(dir.join(f), "").unwrap();
+    }
+    let image = crate::lexbin::build_image(&dir).unwrap();
+    let bin = dir.join(crate::engine::LEXICON_BIN_FILE);
+    crate::lexbin::write_atomic(&bin, &image).unwrap();
+    std::fs::remove_file(dir.join("overlay-add.tsv")).unwrap();
+    std::fs::remove_file(dir.join("names-add.tsv")).unwrap();
+    let (mapped_lex, _) = crate::engine::load_lexicon_packs_detailed(&dir, None).unwrap();
+    assert_eq!(mapped_lex.core_source(), "mmap");
+    let from_idx = crate::engine::load_curated_mask(&mapped_lex, &dir, true).unwrap();
+    let mlv = mapped_lex.startup_view();
+    let want_idx = PredExcl::new(vec![(
+        mlv.find_wix("北").unwrap(),
+        mlv.find(&[mapped_lex.syl_id("ㄅㄛˋ").unwrap()]).unwrap() as u32,
+    )]);
+    let mut idx_core = CappedCore::with_word_masks(&mapped_lex, &CapMask::new(&mapped_lex), &lm, None);
+    idx_core.set_curated(&from_idx);
+    assert_eq!(*idx_core.pred_excl, want_idx);
+    drop(mlv);
+    drop((idx_core, mapped_lex));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

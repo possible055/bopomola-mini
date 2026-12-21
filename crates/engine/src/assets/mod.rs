@@ -8,7 +8,7 @@ pub use lexicon::{
 };
 pub(crate) use lexicon::{
     load_capped_core_mode, load_lexicon_core_text, load_lexicon_engine, stream_capping_word_bits,
-    stretch_broken_curated,
+    stream_curated_word_bits, stretch_broken_curated,
 };
 #[cfg(test)]
 pub(crate) use packs::stream_packs_into_layer;

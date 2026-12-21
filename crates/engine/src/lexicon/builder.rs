@@ -519,6 +519,9 @@ impl Builder {
             overlay_extra: overlay_extra.into_boxed_slice(),
             base_pool,
             digits: Default::default(),
+            curated_bits: Vec::new(),
+            pred_excl: Vec::new(),
+            base_mass: Vec::new(),
         };
         core.variants = variants
             .map_or(&[][..], |v| &v.rows[..])

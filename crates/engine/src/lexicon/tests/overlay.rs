@@ -270,6 +270,29 @@ fn reading_table_streamed_equals_the_whole_text() {
         let _ = std::fs::remove_dir_all(&crlf);
         assert!(from_crlf.unwrap() == a, "mask {mask}: crlf");
     }
+    // Index path: without mcbpmf-data.txt on disk, reading table built from SEG_BASE_MASS matches bit for bit.
+    let idx_dir = std::env::temp_dir().join(format!("shanjie-readingidx-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&idx_dir);
+    std::fs::create_dir_all(&idx_dir).unwrap();
+    let image = crate::lexbin::build_image(&dir).unwrap();
+    crate::lexbin::write_atomic(&idx_dir.join(engine::LEXICON_BIN_FILE), &image).unwrap();
+    for f in [engine::VARIANT_ORDER_FILE, engine::RERANK_PROTECT_FILE, engine::READING_EXEMPT_FILE] {
+        std::fs::copy(dir.join(f), idx_dir.join(f)).unwrap();
+    }
+    for mask in [0, engine::PACK_ALL] {
+        let (lex_text, _) = engine::load_lexicon_packs(&dir, Some((&packs, mask))).unwrap();
+        let (lex_idx, _) = engine::load_lexicon_packs(&idx_dir, Some((&packs, mask))).unwrap();
+        assert_eq!(lex_idx.core_source(), "mmap");
+        let whole = reading::ReadingDecode::new(&lex_text, &base)
+            .with_exempt(&exempt)
+            .unwrap()
+            .with_mass(&lex_text, &base)
+            .with_syllable_norm(&lex_text);
+        let from_idx = engine::load_reading_decode(&lex_idx, &idx_dir).unwrap();
+        assert!(whole.dump_table(&lex_text) == from_idx.dump_table(&lex_idx), "mask {mask}: index dump");
+        assert_eq!(whole.tag(), from_idx.tag(), "mask {mask}: index tag");
+    }
+    let _ = std::fs::remove_dir_all(&idx_dir);
 }
 
 /// A `mcbpmf-data.txt` that is not UTF-8 fails the load although the lexicon has no character the table counts (no floor pair, so the table is built

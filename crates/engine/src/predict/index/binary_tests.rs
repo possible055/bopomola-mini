@@ -83,15 +83,18 @@ fn write_dir(name: &str, base: &str) -> PathBuf {
         ..Default::default()
     };
     // The five sources the lexicon needs; no `digits.tsv` here, so the optional source stays marked absent.
+    let mut base_bytes = Vec::new();
     for (i, file) in crate::lexbin::SOURCES.iter().enumerate().take(crate::lexbin::REQUIRED_SOURCES) {
         let text = std::fs::read(d.join(file)).unwrap();
         meta.sources[i] = (text.len() as u64, sha256(&text));
+        if i == 0 {
+            base_bytes = text;
+        }
     }
-    crate::lexbin::write_atomic(
-        &d.join(crate::engine::LEXICON_BIN_FILE),
-        &crate::lexbin::encode(lex.core.to_parts(), &meta),
-    )
-    .unwrap();
+    let mut parts = lex.core.to_parts();
+    crate::lexbin::derived::populate_parts(&lex, &d, &base_bytes, &mut parts).unwrap();
+    crate::lexbin::write_atomic(&d.join(crate::engine::LEXICON_BIN_FILE), &crate::lexbin::encode(parts, &meta))
+        .unwrap();
     d
 }
 

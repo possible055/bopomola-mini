@@ -198,6 +198,12 @@ pub struct Output {
     pub active_span_utf16_len: u32,
 }
 
+impl Shared {
+    pub fn tinylm_backend(&self) -> crate::tinylm::LogitsBackend {
+        self.tinylm.as_ref().map_or(crate::tinylm::LogitsBackend::Plain, |t| t.logits_backend())
+    }
+}
+
 /// What an engine hands over to build the next one without reading the model files again (docs/spec/c-abi.md §5.4, `Engine::share`,
 /// `Engine::new_shared`): the loaded n-gram model (its `.sjlm` model, `.sjli` index, `classes.sjc`, `kn.sjkn` and the two trigram tables
 /// `trigram*.sjt3` inside it are `BlockFile` handles read through the shared 4 KiB `BlockCache`, sharing O(1) FDs), the small model

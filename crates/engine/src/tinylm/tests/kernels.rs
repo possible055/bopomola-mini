@@ -1,5 +1,5 @@
 use super::fixtures::{as_pairs, bits, random_file, random_file_as, random_file_dims, rnd, test_items, Store};
-use crate::tinylm::compute::kernel::{gemm, gemm_kernel, gemm_q8, restore_rows, selected_kernel, Kernel};
+use crate::tinylm::compute::kernel::{gemm, gemm_kernel, gemm_q8, restore_rows, selected_kernel, tanh_into, Kernel};
 use crate::tinylm::weights::Weights;
 use crate::tinylm::{Backend, TinyLm, MAX_D};
 
@@ -332,4 +332,42 @@ fn mode_a_synthetic_d768_q8_matches_dequant() {
     let want_plain = bits(&f.ll_many_with(Backend::Plain, &pairs).unwrap());
     let got_plain = bits(&q.ll_many_with(Backend::Plain, &pairs).unwrap());
     assert_eq!(got_plain, want_plain, "d=768 Plain Q8 vs Dequant mismatch");
+}
+
+#[test]
+fn tanh_onednn_matches_std_within_3_ulp() {
+    let mut xs: Vec<f32> = (-12000..=12000).map(|i| i as f32 * 0.001).collect();
+    xs.extend_from_slice(&[-0.0, 0.0, f32::INFINITY, f32::NEG_INFINITY, f32::NAN, 1e-7, -1e-7, 0.35, -0.35]);
+    let mut plain = vec![0.0f32; xs.len()];
+    let mut fast = vec![0.0f32; xs.len()];
+    tanh_into(Backend::Plain, &xs, &mut plain);
+    tanh_into(Backend::OneDnn, &xs, &mut fast);
+    for (&x, (&p, &f)) in xs.iter().zip(plain.iter().zip(&fast)) {
+        if x.is_nan() {
+            assert!(f.is_nan(), "NaN must stay NaN");
+            continue;
+        }
+        assert_eq!(p.is_sign_negative(), f.is_sign_negative(), "sign mismatch at x={x}");
+        let ulp = p.to_bits().abs_diff(f.to_bits());
+        assert!(ulp <= 3, "x={x}: plain={p} fast={f} ulp={ulp}");
+    }
+}
+
+#[test]
+fn onednn_load_rejects_missing_corrupt_and_directory_paths() {
+    use crate::tinylm::compute::onednn;
+
+    let tmp = std::env::temp_dir().join(format!("bopomola-onednn-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let missing = tmp.join("missing.dll");
+    assert!(onednn::try_load(&missing).is_none(), "missing DLL must fall back cleanly");
+    assert!(onednn::try_load(&tmp).is_none(), "directory path must be rejected");
+
+    let corrupt = tmp.join("corrupt.dll");
+    std::fs::write(&corrupt, b"not a valid PE DLL image").unwrap();
+    assert!(onednn::try_load(&corrupt).is_none(), "corrupt DLL must fall back cleanly");
+
+    let _ = std::fs::remove_dir_all(&tmp);
 }

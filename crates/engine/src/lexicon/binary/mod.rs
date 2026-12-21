@@ -1,4 +1,5 @@
 mod decode;
+pub(crate) mod derived;
 pub(crate) mod digits;
 mod encode;
 mod sharded_words;
@@ -21,9 +22,8 @@ pub(crate) use validate::content_hash;
 use std::path::Path;
 
 pub const MAGIC: &[u8; 8] = b"SJLX0001";
-/// 2: the digit table joined the file (a sixth source, the optional-source bits, eight more sections, a longer header). A file of version
-/// 1 is refused (`Version`).
-pub const VERSION: u32 = 2;
+/// 3: curated bits, refill prediction exclusions, and base multi-character masses joined the file.
+pub const VERSION: u32 = 3;
 /// The builder's version string in the header (no date or host: two builds of one commit are the same bytes).
 pub const TOOL: &str = concat!("shanjie lexbin ", env!("CARGO_PKG_VERSION"));
 /// Invariant 1: the largest file accepted, 64 MiB: 2.6 times the shipped file (25,345,848 bytes when this format was made; docs/spec/lexicon-binary.md §4).
@@ -54,7 +54,7 @@ pub const MAX_SYLS: usize = 8192;
 /// to `MAX_KEY_LEN` syllables (`syls_of`), both before the string is split; neither needs a byte cap, since a string is at most its section.
 pub const MAX_WORD_BYTES: usize = MAX_KEY_LEN * 4;
 
-pub(crate) const HEADER_LEN: usize = 720;
+pub(crate) const HEADER_LEN: usize = 768;
 pub(crate) const TOOL_AT: usize = 16;
 pub(crate) const TOOL_MAX: usize = 64;
 pub(crate) const SOURCES_AT: usize = 80;
@@ -63,7 +63,7 @@ pub(crate) const NAMES_AT: usize = 328;
 pub(crate) const DELTA_AT: usize = 336;
 pub(crate) const BASE_POOL_AT: usize = 344;
 pub(crate) const SEGS_AT: usize = 352;
-pub(crate) const HASH_AT: usize = 688;
+pub(crate) const HASH_AT: usize = 736;
 // The source table ends where the optional-source bits start, the section table where the hash field starts, and the hash field ends the header.
 const _: () = assert!(
     SOURCES_AT + SOURCES.len() * 40 == SRC_PRESENT_AT && SEGS_AT + NSEG * 16 == HASH_AT && HASH_AT + 32 == HEADER_LEN
@@ -85,13 +85,23 @@ pub(crate) const SEG_OVERLAY_BITS: usize = 11;
 pub(crate) const SEG_OVERLAY_EXTRA: usize = 12;
 /// The digit table's eight sections (`digits::ELEM`: meta, arena, `d`, `w`, `q`, `p_outer`, `p_inner`, `c`), all empty for no table.
 pub(crate) const SEG_DIGITS: usize = 13;
-pub(crate) const NSEG: usize = SEG_DIGITS + digits::NSEC;
+pub(crate) const SEG_CURATED_BITS: usize = SEG_DIGITS + digits::NSEC;
+pub(crate) const SEG_PRED_EXCL: usize = SEG_CURATED_BITS + 1;
+pub(crate) const SEG_BASE_MASS: usize = SEG_PRED_EXCL + 1;
+pub(crate) const NSEG: usize = SEG_BASE_MASS + 1;
 pub(crate) const ELEM: [usize; NSEG] = {
     let mut e = [1; NSEG];
     let lex = [1, 1, 4, 12, 16, 1, 4, 1, 1, 12, 8, 8, 1];
+    let derived = [8, 8, 32];
     let mut i = 0;
     while i < NSEG {
-        e[i] = if i < SEG_DIGITS { lex[i] } else { digits::ELEM[i - SEG_DIGITS] };
+        e[i] = if i < SEG_DIGITS {
+            lex[i]
+        } else if i < SEG_CURATED_BITS {
+            digits::ELEM[i - SEG_DIGITS]
+        } else {
+            derived[i - SEG_CURATED_BITS]
+        };
         i += 1;
     }
     e
@@ -208,6 +218,9 @@ pub enum LexbinError {
     DigitCounts,
     /// 38: the `W`, `L`, `C` or `P` counts do not sum within 64 bits.
     DigitOverflow,
+    CuratedBits,
+    PredExcl,
+    BaseMass,
     /// Loading: the size of this data file differs from the header's, or the file is there and the header says it was not, or the other way
     /// round (the file is stale).
     Stale(&'static str),

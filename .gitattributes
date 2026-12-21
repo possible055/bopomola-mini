@@ -1,3 +1,5 @@
 # Git for Windows checks out CRLF by default (core.autocrlf=true). One CRLF in data/lexicon/digits.tsv makes
 # `DigitTable::parse` fail, and the digit layer switches off without an error. Golden files are compared byte for byte.
 * text=auto eol=lf
+# Preserve the upstream notice byte for byte.
+LICENSES/oneDNN-THIRD-PARTY-PROGRAMS.txt whitespace=-blank-at-eol

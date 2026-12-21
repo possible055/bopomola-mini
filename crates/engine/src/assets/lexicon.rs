@@ -92,7 +92,7 @@ pub(crate) fn load_capped_core_mode(
         return capped_core_streamed(core, data_dir, lm, demote).map_err(|_| None);
     }
     let mut mapped = crate::predidx::open_mode(&path, Arc::new(core.core_view()), lm, demote, mode).map_err(Some)?;
-    let cap = stream_curated_word_bits(&core.core_view(), data_dir, true).map_err(|_| None)?;
+    let cap = load_curated_word_bits(&core.core_view(), data_dir, true).map_err(|_| None)?;
     mapped.set_curated(&cap);
     Ok(mapped)
 }
@@ -306,8 +306,11 @@ pub(crate) fn stream_capping_word_bits(lex: &Lexicon, data_dir: &Path) -> Result
     Ok(cap)
 }
 
-/// Curated-only streaming over `overlay-add.tsv` (`slang`) and optionally `names-add.tsv` (`names`), for mapped `load_capped_core` and `load_curated_mask`.
-fn stream_curated_word_bits(core: &Lexicon, data_dir: &Path, names: bool) -> Result<crate::lm::CapMask, LoadError> {
+pub(crate) fn stream_curated_word_bits(
+    core: &Lexicon,
+    data_dir: &Path,
+    names: bool,
+) -> Result<crate::lm::CapMask, LoadError> {
     let lv = core.startup_view();
     let mut cap = crate::lm::CapMask::new(core);
     let mut colloq: Option<HashSet<String>> = None;
@@ -321,12 +324,18 @@ fn stream_curated_word_bits(core: &Lexicon, data_dir: &Path, names: bool) -> Res
     Ok(cap)
 }
 
-/// Public CLI helper: build the curated anti-split word mask from `data_dir` (`overlay-add.tsv` `slang` rows and, when `names`, `names-add.tsv`).
+fn load_curated_word_bits(core: &Lexicon, data_dir: &Path, names: bool) -> Result<crate::lm::CapMask, LoadError> {
+    if let Some(cap) = core.core_curated_mask() {
+        return Ok(cap);
+    }
+    stream_curated_word_bits(core, data_dir, names)
+}
+
 pub fn load_curated_mask(lex: &Lexicon, data_dir: &Path, names: bool) -> Result<crate::lm::CapMask, LoadError> {
     if lex.has_layer() {
-        stream_curated_word_bits(&lex.core_view(), data_dir, names)
+        load_curated_word_bits(&lex.core_view(), data_dir, names)
     } else {
-        stream_curated_word_bits(lex, data_dir, names)
+        load_curated_word_bits(lex, data_dir, names)
     }
 }
 

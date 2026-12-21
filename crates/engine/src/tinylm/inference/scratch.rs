@@ -17,6 +17,14 @@ impl ScratchBuf {
         Self { storage: v, len: 0 }
     }
 
+    pub(in crate::tinylm) fn with_exact_capacity(cap: Option<usize>) -> Self {
+        let mut v = Vec::new();
+        if let Some(n) = cap {
+            let _ = v.try_reserve_exact(n);
+        }
+        Self { storage: v, len: 0 }
+    }
+
     #[inline]
     pub(in crate::tinylm) fn ensure_len(&mut self, need: usize) -> &mut [f32] {
         if need > self.storage.len() {
@@ -358,15 +366,20 @@ impl ScratchBufU8 {
     }
 }
 
+/// Rows of Q8 weights restored to FP32 per chunk (128 * 2048 * 4 = 1 MiB for d = 512).
+pub(in crate::tinylm) const Q8_TILE_ROWS: usize = 128;
+
 /// Reusable per-model weight streaming working memory (`docs/spec/privacy.md` §5.2, `SEC-3B-01`, `SEC-3B-05`).
 pub(in crate::tinylm) struct WeightScratch {
     pub(in crate::tinylm) q_buf: ScratchBufU8,
+    pub(in crate::tinylm) f32_tile: ScratchBuf,
 }
 
 impl WeightScratch {
     pub(in crate::tinylm) fn new(d: usize) -> Self {
         let mat_elems = d.checked_mul(d).and_then(|dd| dd.checked_mul(4));
-        Self { q_buf: ScratchBufU8::with_capacity(mat_elems) }
+        let tile_elems = Q8_TILE_ROWS.checked_mul(d).and_then(|x| x.checked_mul(4));
+        Self { q_buf: ScratchBufU8::with_capacity(mat_elems), f32_tile: ScratchBuf::with_exact_capacity(tile_elems) }
     }
 }
 

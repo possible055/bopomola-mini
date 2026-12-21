@@ -202,6 +202,14 @@ impl Image {
             Image::Cached(_) => None,
         }
     }
+
+    #[inline]
+    pub(crate) fn bytes(&self) -> Option<&[u8]> {
+        match self {
+            Image::Owned(b) => Some(b),
+            Image::Cached(bf) => bf.mapped_slice(),
+        }
+    }
 }
 
 /// What a file is bound to (docs/spec/prediction-index-binary.md §2), taken from what this run loaded. The capped core is not among it: it

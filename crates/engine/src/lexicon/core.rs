@@ -44,6 +44,9 @@ pub(crate) struct CoreParts {
     /// The digit table's eight sections (`digits::DigitTable::sections`), all empty for none: what `lexbin build` adds from `digits.tsv`. The
     /// lexicon's own text gives none (the engine reads `digits.tsv` itself on the text route).
     pub(crate) digits: [Vec<u8>; digits::NSEC],
+    pub(crate) curated_bits: Vec<u64>,
+    pub(crate) pred_excl: Vec<(u32, u32)>,
+    pub(crate) base_mass: Vec<lexbin::derived::BaseMassRow>,
 }
 
 /// The bytes a core reads its large tables from: one `SJLX0001` image (docs/spec/lexicon-binary.md), built in memory from the text
@@ -85,6 +88,9 @@ pub(crate) struct Core {
     /// Where the digit table's eight sections sit in the image (docs/spec/lexicon-binary.md §4.4); all empty for an image without a table.
     /// `digits::DigitTable::of_core` reads them in place.
     pub(crate) digits: digits::Secs,
+    pub(crate) curated_bits: Tab,
+    pub(crate) pred_excl: Tab,
+    pub(crate) base_mass: Tab,
     /// The digit table's `Head` computed once during `CoreView::validate` (`digits::check`), cached so `DigitTable::of_core` needs no
     /// second scan of `SEC_W`/`SEC_P_INNER` on the sealed mapping.
     pub(crate) digits_head: Option<digits::Head>,

@@ -27,7 +27,7 @@ fn the_hash_with_a_zeroed_range_is_the_hash_of_a_zeroed_copy() {
 fn an_image_round_trips_and_the_text_core_passes_the_same_checks() {
     let l = small();
     l.core.validate().unwrap();
-    let b = image_of(&l);
+    let bare = encode(l.core.to_parts(), &l.core.meta);
     assert_eq!(
         encode_unhashed(l.core.to_parts(), &l.core.meta),
         &*l.core.image(),
@@ -35,9 +35,15 @@ fn an_image_round_trips_and_the_text_core_passes_the_same_checks() {
     );
     assert!(
         l.core.image()[HASH_AT..HASH_AT + 32].iter().all(|&c| c == 0)
-            && b[HEADER_LEN..] == l.core.image()[HEADER_LEN..],
-        "the in-memory image differs from the file's only in the hash"
+            && bare[HEADER_LEN..] == l.core.image()[HEADER_LEN..],
+        "the in-memory image differs from the hashed bare encoding only in the hash"
     );
+    assert_eq!(
+        check_image(&bare),
+        Err(LexbinError::CuratedBits),
+        "shippable image check rejects a bare image without derived sections"
+    );
+    let b = image_of(&l);
     let core = parse(CoreBytes::Owned(b.clone().into_boxed_slice().into())).unwrap();
     assert_eq!(encode(core.to_parts(), &core.meta), b, "serialize(parse(f)) == f");
     let m = Lexicon::over(Arc::new(core));
@@ -65,7 +71,8 @@ fn container_cases() {
     assert_eq!(check_image(&vec![0u8; MAX_FILE as usize + 1]), Err(E::Size), "over the cap");
     assert_eq!(raw_case(|b| b[0] = b'X'), Err(E::Magic));
     assert_eq!(raw_case(|b| put32(b, 8, 1)), Err(E::Version), "a file of version 1");
-    assert_eq!(raw_case(|b| put32(b, 8, 3)), Err(E::Version));
+    assert_eq!(raw_case(|b| put32(b, 8, 2)), Err(E::Version), "a file of version 2");
+    assert_eq!(raw_case(|b| put32(b, 8, 4)), Err(E::Version));
     // A version 1 file is `Version` however small it is (its header was 544 bytes): the version is read before the header's length is asked for.
     assert_eq!(
         raw_case(|b| {
@@ -254,7 +261,7 @@ fn keys_are_ordered_by_number_not_by_bytes() {
     for i in 0..300 {
         assert_eq!(m.entries(&[format!("s{i}")]).len(), 1, "s{i} found");
     }
-    let mut p = l.core.to_parts();
+    let mut p = shippable_parts(&l);
     let (a, z) = (ri(&p, &["s1"]), ri(&p, &["s256"]));
     assert!(
         a < z && p.key_of(&p.readings[a]) == [1] && p.key_of(&p.readings[z]) == [256],
@@ -418,6 +425,128 @@ fn bit_extra_variant_and_manual_cases() {
     assert_eq!(parts_case(|p| p.manual.words.push(m("叭", &["ㄅㄨ"]))), Err(E::Manual), "an unknown syllable");
     assert_eq!(parts_case(|p| p.manual.words.push(m("怕", &["ㄅㄚ"]))), Err(E::Manual), "no such entry");
     assert_eq!(parts_case(|p| p.manual.words = vec![m("叭", &["ㄅㄚ"]); MAX_MANUAL + 1]), Err(E::Manual), "too many");
+    let w = small().core.by_word.n;
+    let cw = w.div_ceil(64);
+    parts_case(|p| {
+        p.curated_bits = vec![0; cw];
+        p.pred_excl = vec![(0, 0)];
+        p.base_mass = vec![(0, '八' as u32, f64::INFINITY, 400.0, 1.0)];
+    })
+    .unwrap();
+    assert_eq!(
+        parts_case(|p| {
+            p.curated_bits.clear();
+            p.pred_excl.clear();
+            p.base_mass.clear();
+        }),
+        Err(E::CuratedBits),
+        "all derived sections empty"
+    );
+    assert_eq!(
+        parts_case(|p| {
+            p.curated_bits.clear();
+            p.pred_excl = vec![(0, 0)];
+        }),
+        Err(E::CuratedBits),
+        "pred_excl without curated_bits"
+    );
+    assert_eq!(
+        parts_case(|p| {
+            p.curated_bits.clear();
+            p.base_mass = vec![(0, '八' as u32, 1.0, 0.0, 1.0)];
+        }),
+        Err(E::CuratedBits),
+        "base_mass without curated_bits"
+    );
+    assert_eq!(parts_case(|p| p.curated_bits = vec![0; cw + 1]), Err(E::CuratedBits), "curated_bits too long");
+    assert_eq!(
+        parts_case(|p| {
+            p.curated_bits = vec![0; cw];
+            p.curated_bits[cw - 1] |= 1u64 << (w % 64);
+        }),
+        Err(E::CuratedBits),
+        "curated_bits trailing bit"
+    );
+    assert_eq!(
+        parts_case(|p| {
+            p.curated_bits = vec![0; cw];
+            p.pred_excl = vec![(w as u32, 0)];
+        }),
+        Err(E::PredExcl),
+        "pred_excl wix out of range"
+    );
+    assert_eq!(
+        parts_case(|p| {
+            p.curated_bits = vec![0; cw];
+            p.pred_excl = vec![(0, n as u32)];
+        }),
+        Err(E::PredExcl),
+        "pred_excl reading out of range"
+    );
+    assert_eq!(
+        parts_case(|p| {
+            p.curated_bits = vec![0; cw];
+            p.pred_excl = vec![(1, 0), (1, 0)];
+        }),
+        Err(E::PredExcl),
+        "pred_excl duplicate"
+    );
+    assert_eq!(
+        parts_case(|p| {
+            p.curated_bits = vec![0; cw];
+            p.base_mass = vec![(p.syl_names.len() as u32, '八' as u32, 1.0, 0.0, 1.0)];
+        }),
+        Err(E::BaseMass),
+        "base_mass syl out of range"
+    );
+    assert_eq!(
+        parts_case(|p| {
+            p.curated_bits = vec![0; cw];
+            p.base_mass = vec![(0, 0xD800, 1.0, 0.0, 1.0)];
+        }),
+        Err(E::BaseMass),
+        "base_mass invalid char"
+    );
+    assert_eq!(
+        parts_case(|p| {
+            p.curated_bits = vec![0; cw];
+            p.base_mass = vec![(0, '八' as u32, 1.0, 0.0, 1.0), (0, '八' as u32, 1.0, 0.0, 1.0)];
+        }),
+        Err(E::BaseMass),
+        "base_mass duplicate"
+    );
+    assert_eq!(
+        parts_case(|p| {
+            p.curated_bits = vec![0; cw];
+            p.base_mass = vec![(0, '八' as u32, f64::NAN, 0.0, 1.0)];
+        }),
+        Err(E::BaseMass),
+        "base_mass NaN plain"
+    );
+    assert_eq!(
+        parts_case(|p| {
+            p.curated_bits = vec![0; cw];
+            p.base_mass = vec![(0, '八' as u32, -0.1, 0.0, 1.0)];
+        }),
+        Err(E::BaseMass),
+        "base_mass negative plain"
+    );
+    assert_eq!(
+        parts_case(|p| {
+            p.curated_bits = vec![0; cw];
+            p.base_mass = vec![(0, '八' as u32, 1.0, f64::INFINITY, 1.0)];
+        }),
+        Err(E::BaseMass),
+        "base_mass non-finite top"
+    );
+    assert_eq!(
+        parts_case(|p| {
+            p.curated_bits = vec![0; cw];
+            p.base_mass = vec![(0, '八' as u32, 1.0, 0.0, f64::INFINITY)];
+        }),
+        Err(E::BaseMass),
+        "base_mass non-finite shifted"
+    );
     assert_eq!(
         raw_case(|b| {
             let (o, _) = sg(SEG_MANUAL);

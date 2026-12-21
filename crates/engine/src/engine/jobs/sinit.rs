@@ -196,8 +196,17 @@ pub(in crate::engine) fn pick_tentative_shown(
         if *ws >= prefix_end {
             break;
         }
-        if *ws != covered || *we > prefix_end {
+        if *ws != covered {
             return 0;
+        }
+        if *we > prefix_end {
+            let need = prefix_end - covered;
+            if w.chars().count() != *we - *ws {
+                return 0;
+            }
+            prev_text.extend(w.chars().take(need));
+            covered = prefix_end;
+            break;
         }
         prev_text.push_str(w);
         covered = *we;
@@ -214,7 +223,13 @@ pub(in crate::engine) fn pick_tentative_shown(
                 break;
             }
             if s + w.3 > want_len {
-                return false;
+                let need = want_len - s;
+                if w.0.chars().count() != w.3 {
+                    return false;
+                }
+                text.extend(w.0.chars().take(need));
+                s = want_len;
+                break;
             }
             text.push_str(&w.0);
             s += w.3;
@@ -242,7 +257,7 @@ pub(in crate::engine) fn stretch_is_confident_noop(
     colloquial: Option<&Colloquial>,
     level: RerankLevel,
 ) -> bool {
-    if !s.order.is_empty() {
+    if s.shown != 0 || !s.order.is_empty() {
         return false;
     }
     let char_lens: Vec<usize> = s.paths.iter().map(|p| p.iter().map(|w| w.0.chars().count()).sum()).collect();
@@ -251,4 +266,51 @@ pub(in crate::engine) fn stretch_is_confident_noop(
         None => Vec::new(),
     };
     model.stretch_skips_confident(&s.ng, &s.b, &char_lens, params, colloquial.map(|co| (co, words.as_slice())), level)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tinylm::tests::fixtures::{random_file_with_vocab, Store};
+    use crate::WordBuf;
+
+    #[test]
+    fn stretch_is_confident_noop_returns_false_when_shown_is_nonzero() {
+        let model = TinyLm::parse(&random_file_with_vocab(Store::Int8, 1, 2, 16, 32, &['我', '們', '你', '好'], 1))
+            .expect("toy tinylm");
+        let params = (1.0, 2.0, 0.0);
+        let mut s = Stretch {
+            at: 0,
+            paths: vec![
+                vec![("我們".to_string(), 0.0, 0.0, 2, false, false)],
+                vec![("你好".to_string(), 0.0, 0.0, 2, false, false)],
+            ],
+            ng: vec![0.0, -5.0],
+            bonus: vec![0.0, 0.0],
+            order: Vec::new(),
+            masked: vec![false, false],
+            broken_curated: Vec::new(),
+            b: vec![0.0, 0.0],
+            layer: SinitLayer::Coarse,
+            shown: 0,
+            gap: String::new(),
+        };
+        assert!(stretch_is_confident_noop(&s, &model, params, None, RerankLevel::Standard));
+        s.shown = 1;
+        assert!(!stretch_is_confident_noop(&s, &model, params, None, RerankLevel::Standard));
+    }
+
+    #[test]
+    fn pick_tentative_shown_matches_prefix_across_word_boundary() {
+        let dw = |w: &'static str, n: usize| (WordBuf::from(w), 0.0, 0.0, n, false, None, false);
+        let prev = vec![(0, 2, "他知".to_string()), (2, 3, "道".to_string())];
+        let p0 = (-1.0, vec![dw("他", 1), dw("只", 1), dw("道理", 2)]);
+        let p1 = (-2.0, vec![dw("他", 1), dw("知", 1), dw("道理", 2)]);
+        let top = [&p0, &p1];
+        assert_eq!(pick_tentative_shown(&prev, 0, 4, 3, &top), 1);
+
+        let mixed = (-2.0, vec![dw("他", 1), dw("知", 1), dw("ab道", 2)]);
+        let top_mixed = [&p0, &mixed];
+        assert_eq!(pick_tentative_shown(&prev, 0, 4, 3, &top_mixed), 0);
+    }
 }

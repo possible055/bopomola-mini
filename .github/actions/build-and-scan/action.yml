@@ -57,9 +57,12 @@ runs:
 
     - name: BinSkim PE hardening analysis
       shell: pwsh
+      env:
+        PACKAGE: ${{ inputs.package }}
       run: |
         $targets = @(Get-ChildItem -Path 'dist\*.exe', 'dist\*.dll' -File | ForEach-Object { $_.FullName })
-        if ($targets.Count -ne 4) { throw "Expected 4 PE binaries, found $($targets.Count)" }
+        $expected = if ($env:PACKAGE -eq 'true' -and (Test-Path -LiteralPath 'dist\dnnl.dll' -PathType Leaf)) { 5 } else { 4 }
+        if ($targets.Count -ne $expected) { throw "Expected $expected PE binaries, found $($targets.Count)" }
         $symbols = (Resolve-Path -LiteralPath 'target\release', 'target\i686-pc-windows-msvc\release').Path -join ';'
         $binSkim = Join-Path $env:RUNNER_TEMP 'binskim\tools\win-x64\BinSkim.exe'
         & $binSkim analyze @targets --local-symbol-directories $symbols --output binskim.sarif --disable-telemetry

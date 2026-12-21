@@ -9,18 +9,28 @@
     - Registers x64 DLL with System32\regsvr32.exe and x86 DLL with SysWOW64\regsvr32.exe.
     - Adds HKLM Run entry for bopomola-mini-host.exe --resident --logon.
     - Optionally copies existing upstream learning.tsv on first install only.
+    - For file-copy tests, use -FilesOnly with -DistDir and a temporary -InstallDir.
 #>
 param(
     [string]$InstallDir = 'C:\Program Files\BopoMola Mini',
+    [string]$DistDir = '',
     [switch]$CopyUpstreamLearning,
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    [switch]$FilesOnly
 )
 
 $ErrorActionPreference = 'Stop'
+if ($DistDir -ne '' -and -not $FilesOnly) {
+    throw '-DistDir requires -FilesOnly.'
+}
 $root = Split-Path -Parent $PSScriptRoot
-$dist = Join-Path $root 'dist'
+$dist = if ($DistDir -ne '') { $DistDir } else { Join-Path $root 'dist' }
 $runKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
 $runName = 'BopoMolaMiniHost'
+
+if ($FilesOnly -and ($CopyUpstreamLearning -or $Uninstall)) {
+    throw 'Cannot combine -FilesOnly with -CopyUpstreamLearning or -Uninstall.'
+}
 
 $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
 $elevated = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -57,7 +67,7 @@ if ($CopyUpstreamLearning) {
     return
 }
 
-if (-not $elevated) {
+if (-not $FilesOnly -and -not $elevated) {
     throw 'Run install.ps1 as administrator, or use -CopyUpstreamLearning from a non-elevated session.'
 }
 
@@ -77,6 +87,7 @@ if (-not (Test-Path -LiteralPath $dist -PathType Container)) {
 }
 
 function Stop-MiniHost {
+    if ($FilesOnly) { return }
     Get-Process -Name 'bopomola-mini-host' -ErrorAction SilentlyContinue | Stop-Process -Force
 }
 
@@ -128,8 +139,28 @@ function Copy-ReplaceLocked([string]$Src, [string]$Dst) {
     Copy-Item -LiteralPath $Src -Destination $Dst -Force
 }
 
+function Remove-LockedFile([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        return
+    }
+    $leaf = Split-Path -Leaf $Path
+    $suffix = [guid]::NewGuid().ToString('N').Substring(0, 8)
+    $old = "$Path.old-$suffix"
+    for ($try = 1; ; $try++) {
+        try {
+            Rename-Item -LiteralPath $Path -NewName "$leaf.old-$suffix" -Force
+            break
+        } catch {
+            if ($try -ge 5) { throw }
+            Stop-MiniHost
+            Start-Sleep -Milliseconds 300
+        }
+    }
+    Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue
+}
+
 Stop-MiniHost
-Start-Sleep -Milliseconds 300
+if (-not $FilesOnly) { Start-Sleep -Milliseconds 300 }
 
 New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
 
@@ -143,6 +174,13 @@ Copy-ReplaceLocked (Join-Path $dist 'bopomola-mini-host.exe') (Join-Path $Instal
 Copy-ReplaceLocked (Join-Path $dist 'bopomola-mini-settings.exe') (Join-Path $InstallDir 'bopomola-mini-settings.exe')
 Copy-ReplaceLocked (Join-Path $dist 'bopomola_mini_tip.dll') (Join-Path $InstallDir 'bopomola_mini_tip.dll')
 Copy-ReplaceLocked (Join-Path $dist 'bopomola_mini_tip32.dll') (Join-Path $InstallDir 'bopomola_mini_tip32.dll')
+$distOneDnn = Join-Path $dist 'dnnl.dll'
+$installOneDnn = Join-Path $InstallDir 'dnnl.dll'
+if (Test-Path -LiteralPath $distOneDnn -PathType Leaf) {
+    Copy-ReplaceLocked $distOneDnn $installOneDnn
+} else {
+    Remove-LockedFile $installOneDnn
+}
 
 foreach ($item in @('data', 'LICENSE', 'LICENSES')) {
     $src = Join-Path $dist $item
@@ -152,6 +190,10 @@ foreach ($item in @('data', 'LICENSE', 'LICENSES')) {
     } elseif (Test-Path -LiteralPath $src -PathType Leaf) {
         Copy-Item -LiteralPath $src -Destination $dst -Force
     }
+}
+
+if ($FilesOnly) {
+    return
 }
 
 # Register 64-bit and 32-bit (WOW64) TSF TIPs.

@@ -127,8 +127,10 @@ The host uses `crates/engine/src/api.rs` for construction, configuration and req
 
 ### 4.3 Rerank Arithmetic
 
-- Runtime CPU dispatch selects AVX-512F, AVX2, or scalar kernels; all three produce bit-identical results.
-- **Do not use FMA in these kernels, and do not compile with `target-cpu=x86-64-v3`.** Doing so causes score divergence across CPUs and breaks tests.
+- Candidate sequences are merged into a prefix tree (`tinylm/inference/tree.rs`) so shared left contexts and candidate prefixes are evaluated once per stretch while preserving exact per-candidate `f64` LL summation order.
+- Q8 weights are restored to FP32 in 128-row chunks into a reusable 1 MiB `WeightScratch` tile (reclaimed by `trim_memory`).
+- The portable fallback (`Backend::Plain`, default for `shanjie-eval` and tests) uses runtime CPU dispatch across AVX-512F, AVX2, and scalar tiled Rust kernels without FMA; all three are bit-identical. **Do not enable FMA in `Backend::Plain` kernels or compile with `target-cpu=x86-64-v3`.**
+- The Windows x64 host (`apps/host`) attempts once at `Assets` load time to load `<install_dir>\dnnl.dll` (slim sequential AVX2 `oneDNN` v3.14.2 with static CRT) via `LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)`. When loaded on an AVX2+FMA CPU, `Backend::OneDnn` executes 128-row chunked `dnnl_sgemm` on a single thread and uses an AVX2+FMA `tanh` approximation (≤ 3 ULP) for GELU. Missing/invalid DLLs or CPUs without AVX2+FMA fall back permanently to `Backend::Plain`.
 
 ## 5. Host
 

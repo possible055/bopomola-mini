@@ -27,7 +27,7 @@ fn digit_meta() -> Meta {
 
 /// The image of `small()` with the table of `DIGITS` in it, the table's sections changed by `f` first (the hash is the encoder's).
 fn digit_image(f: impl FnOnce(&mut [Vec<u8>; 8])) -> Vec<u8> {
-    let mut p = small().core.to_parts();
+    let mut p = shippable_parts(&small());
     p.digits = crate::digits::DigitTable::parse(DIGITS).unwrap().sections().map(|s| s.into_owned());
     f(&mut p.digits);
     encode(p, &digit_meta())
@@ -64,7 +64,7 @@ fn a_digit_table_round_trips_through_the_image() {
     assert_eq!((text.source(), image.source()), ("text", "text"), "an image in memory is not a mapped file");
     // The image without a table: every digit section empty, the source marked absent, and no table read from it.
     let none = image_of(&small());
-    assert!((SEG_DIGITS..NSEG).all(|i| seg(&none, i).1 == 0) && le64(&none, SRC_PRESENT_AT) == 0);
+    assert!((SEG_DIGITS..SEG_CURATED_BITS).all(|i| seg(&none, i).1 == 0) && le64(&none, SRC_PRESENT_AT) == 0);
     assert!(digit_table_of(none).is_none());
 }
 
@@ -81,7 +81,7 @@ fn digit_table_cases() {
         "a meta section of 14 values"
     );
     // The table is there and the header says `digits.tsv` was not.
-    let mut p = small().core.to_parts();
+    let mut p = shippable_parts(&small());
     p.digits = crate::digits::DigitTable::parse(DIGITS).unwrap().sections().map(|s| s.into_owned());
     assert_eq!(
         check_image(&encode(p, &small().core.meta)),
@@ -274,7 +274,7 @@ fn digit_mutations_are_refused_or_safe_within_the_time_limit() {
         let first = seg(&base, SEG_DIGITS).0;
         // Where a mutation lands: the digit sections' bytes, their entries of the section table, the optional-source bits, the sixth source.
         let spots: Vec<usize> = (first..base.len())
-            .chain(SEGS_AT + SEG_DIGITS * 16..HASH_AT)
+            .chain(SEGS_AT + SEG_DIGITS * 16..SEGS_AT + SEG_CURATED_BITS * 16)
             .chain(SRC_PRESENT_AT..SRC_PRESENT_AT + 8)
             .chain(SOURCES_AT + 5 * 40..SOURCES_AT + 6 * 40)
             .collect();
@@ -380,10 +380,11 @@ fn the_digit_table_is_an_optional_source() {
     // Another size: stale.
     std::fs::write(d.join(DIGITS_FILE), format!("{DIGITS}W\t月\t1\n")).unwrap();
     assert_eq!(open(&bin, &d, true, delta, false).err(), Some(LexbinError::Stale(DIGITS_FILE)));
-    // There at build, gone at load: stale.
+    // There at build, gone at load: allowed on normal load, still refused when verifying hashes.
     std::fs::remove_file(d.join(DIGITS_FILE)).unwrap();
-    assert_eq!(open(&bin, &d, true, delta, false).err(), Some(LexbinError::Stale(DIGITS_FILE)));
-    assert!(Engine::new(&d, Layout::Standard).is_err());
+    assert!(open(&bin, &d, true, delta, false).is_ok());
+    assert_eq!(open(&bin, &d, true, delta, true).err(), Some(LexbinError::Stale(DIGITS_FILE)));
+    assert_eq!(sources(&d), ("mmap", "mmap"));
     std::fs::remove_dir_all(&d).unwrap();
     // A digits.tsv that does not parse (and one that is not UTF-8): recorded as there, no table, the lexicon as ever, the feature off as on the text route.
     for (name, bad) in [("opt-bad", &b"T\t0\nnot a table\n"[..]), ("opt-utf8", &b"T\t1\nN\t1\nC\t\xff\t1\n"[..])] {

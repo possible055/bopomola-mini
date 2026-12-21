@@ -182,7 +182,7 @@ fn run_lm(args: &[String]) -> Result<(), String> {
     let rd = load_reading_decode(&lex, &dir).map_err(|e| fmt_load_error(e, &dir))?;
     let rd_tag = rd.tag();
     let capped = capped.with_reading(rd);
-    let wb = load_word_boosts(&dir, None, true, None).map_err(|e| fmt_load_error(e, &dir))?.1;
+    let wb = load_word_boosts(&lex, &dir, None, true, None).map_err(|e| fmt_load_error(e, &dir))?.1;
     let (capped, rd_tag) = match &wb {
         Some(wb) => {
             let capped = capped.with_word_boost(wb);

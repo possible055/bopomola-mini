@@ -39,5 +39,6 @@ Thumbs.db
 /local/
 /eval/
 /data/lm/
+/data/onednn/
 /data/lexicon/*.sj??
 /knowledge/

@@ -22,8 +22,14 @@ fn small() -> Lexicon {
         .unwrap()
 }
 
+fn shippable_parts(l: &Lexicon) -> CoreParts {
+    let mut p = l.core.to_parts();
+    p.curated_bits = vec![0; p.by_word.len().div_ceil(64)];
+    p
+}
+
 fn image_of(l: &Lexicon) -> Vec<u8> {
-    encode(l.core.to_parts(), &l.core.meta)
+    encode(shippable_parts(l), &l.core.meta)
 }
 
 fn rehash(b: &mut [u8]) {
@@ -44,7 +50,7 @@ fn raw_case(f: impl FnOnce(&mut Vec<u8>)) -> Result<(), LexbinError> {
 /// The tables of `small()` changed by `f`, encoded (the hash is the encoder's).
 fn parts_case(f: impl FnOnce(&mut CoreParts)) -> Result<(), LexbinError> {
     let l = small();
-    let mut p = l.core.to_parts();
+    let mut p = shippable_parts(&l);
     f(&mut p);
     check_image(&encode(p, &l.core.meta))
 }

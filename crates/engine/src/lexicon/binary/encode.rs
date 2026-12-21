@@ -1,9 +1,10 @@
 use super::decode::{open_source, parse, OpenSource};
 use super::{
-    content_hash, digits, Meta, BASE_POOL_AT, DELTA_AT, HASH_AT, HEADER_LEN, MAGIC, MAX_FILE, NAMES_AT, NSEG,
-    REQUIRED_SOURCES, SEGS_AT, SEG_BY_WORD, SEG_COLLOQ, SEG_COLLOQ_NAMES, SEG_DIGITS, SEG_ENTS, SEG_KEY_POOL,
-    SEG_MAIN_ENTS, SEG_MANUAL, SEG_OVERLAY_BITS, SEG_OVERLAY_EXTRA, SEG_READINGS, SEG_SYL_NAMES, SEG_VARIANTS,
-    SEG_WORDS, SOURCES, SOURCES_AT, SRC_DIGITS, SRC_PRESENT_AT, TOOL_AT, TOOL_MAX, VERSION,
+    content_hash, derived, digits, Meta, BASE_POOL_AT, DELTA_AT, HASH_AT, HEADER_LEN, MAGIC, MAX_FILE, NAMES_AT, NSEG,
+    REQUIRED_SOURCES, SEGS_AT, SEG_BASE_MASS, SEG_BY_WORD, SEG_COLLOQ, SEG_COLLOQ_NAMES, SEG_CURATED_BITS, SEG_DIGITS,
+    SEG_ENTS, SEG_KEY_POOL, SEG_MAIN_ENTS, SEG_MANUAL, SEG_OVERLAY_BITS, SEG_OVERLAY_EXTRA, SEG_PRED_EXCL,
+    SEG_READINGS, SEG_SYL_NAMES, SEG_VARIANTS, SEG_WORDS, SOURCES, SOURCES_AT, SRC_DIGITS, SRC_PRESENT_AT, TOOL_AT,
+    TOOL_MAX, VERSION,
 };
 use crate::lexicon::{CoreBytes, CoreParts, Reading};
 use crate::storage::sha256::sha256;
@@ -49,6 +50,9 @@ pub(crate) fn encode_unhashed(parts: CoreParts, meta: &Meta) -> Vec<u8> {
         overlay_extra,
         base_pool,
         digits,
+        curated_bits,
+        pred_excl,
+        base_mass,
     } = parts;
     drop(syl_ids);
     let mut colloq_names: Vec<(String, u32)> = colloq_syls.into_iter().collect();
@@ -58,6 +62,9 @@ pub(crate) fn encode_unhashed(parts: CoreParts, meta: &Meta) -> Vec<u8> {
     for (i, d) in digits.iter().enumerate() {
         lens[SEG_DIGITS + i] = d.len();
     }
+    lens[SEG_CURATED_BITS] = curated_bits.len() * 8;
+    lens[SEG_PRED_EXCL] = pred_excl.len() * 8;
+    lens[SEG_BASE_MASS] = base_mass.len() * 32;
     let lex_lens: [usize; SEG_DIGITS] = [
         syl_names.iter().map(|n| 4 + n.len()).sum(),
         colloq_names.iter().map(|(n, _)| 4 + n.len()).sum(),
@@ -155,6 +162,24 @@ pub(crate) fn encode_unhashed(parts: CoreParts, meta: &Meta) -> Vec<u8> {
         begin(&mut out, SEG_DIGITS + i);
         out.extend_from_slice(d);
     }
+    begin(&mut out, SEG_CURATED_BITS);
+    curated_bits.iter().for_each(|k| out.extend_from_slice(&k.to_le_bytes()));
+    drop(curated_bits);
+    begin(&mut out, SEG_PRED_EXCL);
+    for &(w, r) in &pred_excl {
+        out.extend_from_slice(&w.to_le_bytes());
+        out.extend_from_slice(&r.to_le_bytes());
+    }
+    drop(pred_excl);
+    begin(&mut out, SEG_BASE_MASS);
+    for &(syl, ch, plain, top, shifted) in &base_mass {
+        out.extend_from_slice(&syl.to_le_bytes());
+        out.extend_from_slice(&ch.to_le_bytes());
+        out.extend_from_slice(&plain.to_bits().to_le_bytes());
+        out.extend_from_slice(&top.to_bits().to_le_bytes());
+        out.extend_from_slice(&shifted.to_bits().to_le_bytes());
+    }
+    drop(base_mass);
     debug_assert_eq!((out.len(), out.capacity()), (total, total), "the image is exactly the length computed up front");
     out
 }
@@ -178,19 +203,23 @@ pub fn build_image(data_dir: &Path) -> Result<Vec<u8>, String> {
     let lex = crate::assets::load_lexicon_core_text(data_dir, true).map_err(|e| e.to_string())?;
     let mut meta = Meta { neutral_delta_bits: crate::tone3::neutral_delta().to_bits(), ..Meta::default() };
     let mut parts = lex.core.to_parts();
+    let mut base_bytes = Vec::new();
     for (i, file) in SOURCES.iter().enumerate() {
         let Some((mut f, len)) = opened[i].take() else { continue };
         use std::io::Read;
         let mut text = Vec::with_capacity(len.min(MAX_FILE) as usize);
         f.read_to_end(&mut text).map_err(|e| format!("cannot read {file} ({:?})", e.kind()))?;
         meta.sources[i] = (text.len() as u64, sha256(&text));
-        if i == SRC_DIGITS {
+        if i == 0 {
+            base_bytes = text;
+        } else if i == SRC_DIGITS {
             meta.src_present |= 1 << (i - REQUIRED_SOURCES);
             if let Some(t) = std::str::from_utf8(&text).ok().and_then(digits::DigitTable::parse) {
                 parts.digits = t.sections().map(|s| s.into_owned());
             }
         }
     }
+    derived::populate_parts(&lex, data_dir, &base_bytes, &mut parts)?;
     let image = encode(parts, &meta);
     parse(CoreBytes::Owned(image.clone().into_boxed_slice().into()))
         .map_err(|e| format!("the built image fails its own checks: {e}"))?;
