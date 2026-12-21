@@ -10,6 +10,12 @@ pub(crate) mod tests;
 pub mod trace;
 mod weights;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RerankThreads {
+    Single,
+    Dual,
+}
+
 pub use compute::rowpool;
 pub use inference::RerankPending;
 pub use load::TinyLm;

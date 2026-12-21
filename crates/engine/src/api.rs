@@ -13,7 +13,7 @@ pub use crate::tinylm::trace::{
     is_enabled as is_debug_trace_enabled, selected_kernel_name as tinylm_kernel_name,
     set_enabled as set_debug_trace_enabled, TinyLmTraceStats,
 };
-use crate::tinylm::{ActiveBackend, BackendFallback, InferenceBackend, LogitsBackend, RerankLevel};
+use crate::tinylm::{ActiveBackend, BackendFallback, InferenceBackend, LogitsBackend, RerankLevel, RerankThreads};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -66,15 +66,28 @@ impl Assets {
         mode: AssetMode,
         request: InferenceBackend<'_>,
     ) -> Result<Arc<Self>, EngineError> {
+        Self::load_with_options(install_dir, mode, request, RerankThreads::Single)
+    }
+
+    pub fn load_with_options(
+        install_dir: &Path,
+        mode: AssetMode,
+        request: InferenceBackend<'_>,
+        threads: RerankThreads,
+    ) -> Result<Arc<Self>, EngineError> {
         let lex_dir = install_dir.join("data/lexicon");
         let lm_dir = install_dir.join("data/lm");
         let packs_dir = install_dir.join("data/packs");
         let mut eng = Engine::new_with_mode(&lex_dir, Layout::Standard, Some((&packs_dir, 0)), mode)?;
         eng.load_lm(&lm_dir.join("bigram.sjlm"))?;
-        eng.load_tinylm_with_backend(&lm_dir.join("tinylm.sjtl"), request)?;
+        eng.load_tinylm_with_backend(&lm_dir.join("tinylm.sjtl"), request, threads)?;
         eng.load_colloquial(&lm_dir.join("colloquial.sjlm"))?;
         let shared = eng.share().ok_or(EngineError::Internal)?;
         Ok(Arc::new(Assets { shared, install_dir: install_dir.to_path_buf(), mode }))
+    }
+
+    pub fn rerank_threads(&self) -> Option<RerankThreads> {
+        self.shared.tinylm().and_then(|model| model.rerank_threads())
     }
 
     pub fn backend_status(&self) -> (ActiveBackend, Option<BackendFallback>) {

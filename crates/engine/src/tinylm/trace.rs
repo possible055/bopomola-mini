@@ -42,6 +42,8 @@ pub struct TinyLmTraceStats {
     pub pass3_logits_us: u64,
     pub linear_gemm_us: u64,
     pub linear_gemm_calls: u32,
+    pub dual_linear_calls: u32,
+    pub dual_logits_calls: u32,
     pub linear_q8_read_us: u64,
     pub linear_q8_read_bytes: u64,
     pub attn_us: u64,

@@ -79,8 +79,7 @@ export component CandidatesPage inherits ScrollView {
             title: "預測與會意重排";
 
             SettingRow {
-                title: "啟用聯想預測列";
-                subtitle: "預設開啟";
+                title: "聯想預測列";
 
                 M3Switch {
                     checked <=> root.prediction;
@@ -105,7 +104,7 @@ export component CandidatesPage inherits ScrollView {
             RowDivider { indented: true; }
 
             SettingRow {
-                title: "啟用簡碼輸入";
+                title: "簡碼輸入";
                 indented: true;
                 enabled: root.prediction;
 
@@ -130,7 +129,7 @@ export component CandidatesPage inherits ScrollView {
             RowDivider {}
 
             SettingRow {
-                title: "啟用會意重排（TinyLM）";
+                title: "會意重排（TinyLM）";
 
                 M3Switch {
                     checked <=> root.rerank;
@@ -174,45 +173,38 @@ export component CandidatesPage inherits ScrollView {
                 padding-right: 16px;
                 padding-top: 10px;
                 padding-bottom: 10px;
-                spacing: 8px;
-
-                Text {
-                    text: "發音與按鍵容錯項目";
-                    color: Theme.on-surface-variant;
-                    font-size: 12px;
-                }
 
                 FlexboxLayout {
                     spacing: 8px;
                     alignment: start;
 
                     FilterChip {
-                        text: "ㄣ / ㄥ 模糊音";
+                        text: "ㄣ / ㄥ";
                         selected <=> root.fuzzy-en-eng;
                         toggled(c) => { root.toggle-fuzzy-bit(0, c); }
                     }
                     FilterChip {
-                        text: "ㄓ / ㄗ 模糊音";
+                        text: "ㄓ / ㄗ";
                         selected <=> root.fuzzy-zh-z;
                         toggled(c) => { root.toggle-fuzzy-bit(1, c); }
                     }
                     FilterChip {
-                        text: "ㄔ / ㄘ 模糊音";
+                        text: "ㄔ / ㄘ";
                         selected <=> root.fuzzy-ch-c;
                         toggled(c) => { root.toggle-fuzzy-bit(2, c); }
                     }
                     FilterChip {
-                        text: "ㄕ / ㄙ 模糊音";
+                        text: "ㄕ / ㄙ";
                         selected <=> root.fuzzy-sh-s;
                         toggled(c) => { root.toggle-fuzzy-bit(3, c); }
                     }
                     FilterChip {
-                        text: "相鄰鍵誤按容錯";
+                        text: "相鄰鍵誤按";
                         selected <=> root.fuzzy-adjacent;
                         toggled(c) => { root.toggle-fuzzy-bit(4, c); }
                     }
                     FilterChip {
-                        text: "同欄單符容錯";
+                        text: "同欄單符";
                         selected <=> root.fuzzy-one-sym;
                         toggled(c) => { root.toggle-fuzzy-bit(5, c); }
                     }
@@ -228,13 +220,6 @@ export component CandidatesPage inherits ScrollView {
                 padding-right: 16px;
                 padding-top: 8px;
                 padding-bottom: 10px;
-                spacing: 8px;
-
-                Text {
-                    text: "點擊啟用或停用特定領域詞彙";
-                    color: Theme.on-surface-variant;
-                    font-size: 12px;
-                }
 
                 FlexboxLayout {
                     spacing: 8px;
@@ -258,7 +243,7 @@ export component CandidatesPage inherits ScrollView {
 
             SettingRow {
                 title: "預設模式";
-                subtitle: "依前台視窗自動切換聊天或書面語氣模型";
+                subtitle: "依視窗自動切換聊天／書面";
 
                 ComboBox {
                     width: Theme.combo-width;
@@ -315,7 +300,7 @@ export component CandidatesPage inherits ScrollView {
                     background: Theme.surface-nested;
 
                     Text {
-                        text: "尚未指定個別應用程式規則";
+                        text: "尚無規則";
                         color: Theme.on-surface-variant;
                         font-size: 12.5px;
                         horizontal-alignment: center;

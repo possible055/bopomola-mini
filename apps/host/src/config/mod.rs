@@ -26,10 +26,10 @@ pub fn layout_of(v: u8) -> Layout {
 
 /// Read once, when the host loads its `Assets`: a change takes effect at the next host start.
 pub fn asset_mode_of(v: u8) -> AssetMode {
-    if v == 1 {
-        AssetMode::SpeedFirst
-    } else {
-        AssetMode::MemoryFirst
+    match v {
+        1 => AssetMode::SpeedFirst,
+        2 => AssetMode::Hybrid,
+        _ => AssetMode::MemoryFirst,
     }
 }
 
@@ -43,6 +43,15 @@ pub fn inference_backend<'a>(
         1 => InferenceBackend::Rust,
         2 => InferenceBackend::Int8 { cache_dir, fallback_dll: dll },
         _ => InferenceBackend::OneDnn(dll),
+    }
+}
+
+pub fn rerank_threads(settings: &Settings) -> bopomola_engine::tinylm::RerankThreads {
+    use bopomola_engine::tinylm::RerankThreads;
+    if settings.rerank_thread_mode == 1 {
+        RerankThreads::Dual
+    } else {
+        RerankThreads::Single
     }
 }
 
@@ -64,7 +73,14 @@ pub fn backend_status(assets: &bopomola_engine::api::Assets) -> bopomola_protoco
         Some(BackendFallback::UnsupportedModel) => BackendIssue::UnsupportedModel,
         Some(BackendFallback::CacheUnavailable) => BackendIssue::CacheUnavailable,
     };
-    ServerMsg::Backend { active, issue }
+    use bopomola_engine::tinylm::RerankThreads;
+    use bopomola_protocol::ThreadStatus;
+    let threads = match assets.rerank_threads() {
+        Some(RerankThreads::Single) => ThreadStatus::Single,
+        Some(RerankThreads::Dual) => ThreadStatus::Dual,
+        None => ThreadStatus::Unavailable,
+    };
+    ServerMsg::Backend { active, issue, threads }
 }
 
 pub fn rerank_level_of(v: u8) -> RerankLevel {

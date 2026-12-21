@@ -160,6 +160,14 @@ pub enum ActiveBackend {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
+pub enum ThreadStatus {
+    Single,
+    Dual,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
 pub enum BackendIssue {
     None,
     OneDnnUnavailable,
@@ -455,6 +463,7 @@ pub enum ServerMsg {
     Backend {
         active: ActiveBackend,
         issue: BackendIssue,
+        threads: ThreadStatus,
     },
     Cleared {
         ok: bool,

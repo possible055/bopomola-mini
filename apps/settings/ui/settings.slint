@@ -44,7 +44,8 @@ export component SettingsWindow inherits Window {
     in-out property <bool> simplified-output: false;
     in-out property <int> asset-mode-idx: 0;
     in-out property <int> inference-backend-idx: 0;
-    in property <string> backend-status: "正在查詢推論後端…";
+    in-out property <int> rerank-thread-mode-idx: 0;
+    in property <string> backend-status: "查詢中…";
     in-out property <bool> debug-trace: false;
     in property <string> shuangpin-status: "目前未匯入自訂方案";
     in-out property <bool> shuangpin-custom-installed: false;
@@ -79,7 +80,7 @@ export component SettingsWindow inherits Window {
     in-out property <int> candidate-size-idx: 0;
     in-out property <bool> mode-hint: true;
 
-    in property <string> memory-status: "選字記憶狀態：檢查中…";
+    in property <string> memory-status: "檢查中…";
     in property <string> action-feedback: "";
     in property <bool> learning-busy: false;
 
@@ -198,6 +199,7 @@ export component SettingsWindow inherits Window {
                 simplified-output <=> root.simplified-output;
                 asset-mode-idx <=> root.asset-mode-idx;
                 inference-backend-idx <=> root.inference-backend-idx;
+                rerank-thread-mode-idx <=> root.rerank-thread-mode-idx;
                 backend-status: root.backend-status;
                 refresh-backend => { root.refresh-memory-status(); }
                 debug-trace <=> root.debug-trace;

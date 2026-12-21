@@ -54,14 +54,12 @@ pub fn window_title() -> String {
 
 pub fn memory_status_text(host_cfg: Option<ClientConfig>) -> String {
     match host_cfg {
-        Some(c) if c.learning_status_flags & LEARNING_STATUS_UNAVAILABLE != 0 => {
-            "選字記憶狀態：尚未啟用持久化（目前僅於本次工作階段暫存）。".to_owned()
-        }
+        Some(c) if c.learning_status_flags & LEARNING_STATUS_UNAVAILABLE != 0 => "僅本次暫存（未寫入磁碟）".to_owned(),
         Some(c) if c.learning_status_flags & LEARNING_STATUS_CANNOT_SAVE != 0 => {
-            "選字記憶狀態：上次儲存失敗，請檢查本機存取權限。".to_owned()
+            "儲存失敗，請檢查資料夾權限".to_owned()
         }
-        Some(_) => "選字記憶狀態：運作正常。".to_owned(),
-        None => format!("選字記憶狀態：尚未連線到{}常駐程序。", IDS.profile_name),
+        Some(_) => "運作正常".to_owned(),
+        None => "常駐服務未連線".to_owned(),
     }
 }
 

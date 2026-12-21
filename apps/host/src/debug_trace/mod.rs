@@ -165,7 +165,12 @@ impl DebugTracer {
             o.u64("wall_ms", wall_time_ms());
             o.u64("pid", u64::from(current_pid()));
             o.str("reason", meta.reason);
-            o.str("asset_mode", if meta.asset_mode == AssetMode::SpeedFirst { "speed_first" } else { "memory_first" });
+            let asset_mode_str = match meta.asset_mode {
+                AssetMode::MemoryFirst => "memory_first",
+                AssetMode::SpeedFirst => "speed_first",
+                AssetMode::Hybrid => "hybrid",
+            };
+            o.str("asset_mode", asset_mode_str);
             o.str("kernel", tinylm_kernel_name());
             o.u64("layout", u64::from(meta.settings.layout));
             o.u64("packs_mask", u64::from(meta.settings.packs_mask()));

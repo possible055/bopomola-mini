@@ -1,3 +1,4 @@
+use super::dual::Dual;
 use crate::tinylm::cancel;
 use crate::tinylm::compute::kernel::{bias_rows_into, exp_into, layer_norm_into};
 use crate::tinylm::inference::{ensure_len, mul_checked, Scratch};
@@ -5,6 +6,8 @@ use crate::tinylm::load::TinyLm;
 use crate::tinylm::trace;
 use crate::tinylm::{Backend, TinyLmError, LN10};
 use std::collections::HashMap;
+
+const AVX2_RERANK_PASSES: usize = 1;
 
 struct TreeNode {
     parent: Option<usize>,
@@ -113,6 +116,8 @@ impl TinyLm {
         let rd = mul_checked(n_nodes, d);
         let big_need = mul_checked(12, rd);
 
+        // The tree does not need the prediction path's K/V buffer.
+        let mut dual = Dual::borrow(&self.worker, &mut scratch.kv, n_nodes);
         let t_p1 = trace::start();
         let x = ensure_len(&mut scratch.x, rd);
         let ln = ensure_len(&mut scratch.ln, rd);
@@ -146,7 +151,7 @@ impl TinyLm {
                     let dt = trace::elapsed_us(t_ln);
                     trace::record(|st| st.layernorm_us += dt);
                 }
-                self.mul(be, ln, &l.qkv_w, qkv, (n_nodes, d, 3 * d))?;
+                self.mul_with_worker::<AVX2_RERANK_PASSES>(be, ln, &l.qkv_w, qkv, (n_nodes, d, 3 * d), dual.as_mut())?;
                 cancel::check()?;
 
                 let t_att = trace::start();
@@ -177,7 +182,7 @@ impl TinyLm {
                 }
                 cancel::check()?;
                 bias_rows_into(&l.proj_b, n_nodes, proj);
-                self.mul(be, att, &l.proj_w, proj, (n_nodes, d, d))?;
+                self.mul_with_worker::<AVX2_RERANK_PASSES>(be, att, &l.proj_w, proj, (n_nodes, d, d), dual.as_mut())?;
                 x.iter_mut().zip(proj.iter()).for_each(|(a, b)| *a += b);
             }
             cancel::check()?;
@@ -188,7 +193,7 @@ impl TinyLm {
                 let dt = trace::elapsed_us(t_ln2);
                 trace::record(|st| st.layernorm_us += dt);
             }
-            self.mul(be, ln, &l.fc1_w, fc1, (n_nodes, d, 4 * d))?;
+            self.mul_with_worker::<AVX2_RERANK_PASSES>(be, ln, &l.fc1_w, fc1, (n_nodes, d, 4 * d), dual.as_mut())?;
             cancel::check()?;
             let t_gelu = trace::start();
             Self::gelu(be, fc1, seg0, tanh_buf)?;
@@ -198,7 +203,7 @@ impl TinyLm {
             }
             cancel::check()?;
             bias_rows_into(&l.fc2_b, n_nodes, proj);
-            self.mul(be, fc1, &l.fc2_w, proj, (n_nodes, 4 * d, d))?;
+            self.mul_with_worker::<AVX2_RERANK_PASSES>(be, fc1, &l.fc2_w, proj, (n_nodes, 4 * d, d), dual.as_mut())?;
             x.iter_mut().zip(proj.iter()).for_each(|(a, b)| *a += b);
         }
 
@@ -233,7 +238,7 @@ impl TinyLm {
         let logits_need = mul_checked(n_scored, v);
         let logits = ensure_len(&mut scratch.big, logits_need);
         logits.fill(0.0);
-        self.mul_logits(be, logits_in, logits, (n_scored, d, v))?;
+        self.mul_logits_with_worker::<AVX2_RERANK_PASSES>(be, logits_in, logits, (n_scored, d, v), dual.as_mut())?;
 
         let t_sm = trace::start();
         let mut edge_scores = vec![0f64; tree.n_edges];

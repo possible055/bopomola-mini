@@ -5,6 +5,7 @@ use crate::storage::backing::AssetMode;
 use crate::storage::sha256::sha256_hex;
 use crate::tinylm::compute::backend::Runtime;
 use crate::tinylm::compute::kernel::restore_rows;
+use crate::tinylm::inference::dual::Worker;
 use crate::tinylm::inference::{ScratchSlot, WeightScratchSlot};
 use crate::tinylm::weights::{Layer, Matrix, SjtlBytes, Weights};
 use crate::tinylm::{
@@ -60,6 +61,7 @@ pub struct TinyLm {
     /// docs/spec/privacy.md §5.2: moves on every `forget_pred_prefix`; the row's cache keeps only this epoch's text, and a row job planned in an
     /// earlier one does not run the model.
     pub(in crate::tinylm) pred_epoch: std::sync::atomic::AtomicU64,
+    pub(in crate::tinylm) worker: Worker,
     pub(in crate::tinylm) runtime: Runtime,
     pub(crate) fallback: Option<BackendFallback>,
     /// The file the int8 matrices point into; declared last so it outlives nothing that reads it.
@@ -249,7 +251,7 @@ impl TinyLm {
     ) -> Result<Self, TinyLmError> {
         let model = match mode {
             AssetMode::MemoryFirst => TinyLm::load_staged(path, true)?,
-            AssetMode::SpeedFirst => TinyLm::load_mapped(path, true)?,
+            AssetMode::SpeedFirst | AssetMode::Hybrid => TinyLm::load_mapped(path, true)?,
         };
         let mut model = TinyLm::pair(model, lm)?;
         model.configure_backend(request);
@@ -445,6 +447,7 @@ impl TinyLm {
             weight_scratch: WeightScratchSlot::new(),
             rerank_pending: std::sync::atomic::AtomicUsize::new(0),
             pred_epoch: std::sync::atomic::AtomicU64::new(0),
+            worker: Worker::Single,
             runtime: Runtime::Rust,
             fallback: None,
             raw,

@@ -137,6 +137,16 @@ impl Engine {
         v
     }
 
+    #[cfg(test)]
+    pub(crate) fn tinylm_is_mapped(&self) -> Option<bool> {
+        self.tinylm.as_ref().map(|m| m.is_mapped())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lexicon_is_block_cached(&self) -> bool {
+        self.lex.core.is_block_cached()
+    }
+
     /// Where this engine's digit table came from (docs/spec/lexicon-binary.md §5): `mmap` (read in place from a mapped `lexicon-core.sjlx`),
     /// `text` (built from `digits.tsv`, also a table a test or a tool set) or `none` (no table: the digit feature is off). The evaluation
     /// CLI, the replay and `pack_switch_bench` print it as `digits: source=…`; the C ABI does not carry it.
@@ -418,19 +428,25 @@ impl Engine {
 
     pub fn load_tinylm_with_onednn(&mut self, path: &Path, onednn_dll: Option<&Path>) -> Result<(), EngineError> {
         use crate::tinylm::InferenceBackend;
-        self.load_tinylm_with_backend(path, onednn_dll.map_or(InferenceBackend::Rust, InferenceBackend::OneDnn))
+        self.load_tinylm_with_backend(
+            path,
+            onednn_dll.map_or(InferenceBackend::Rust, InferenceBackend::OneDnn),
+            crate::tinylm::RerankThreads::Single,
+        )
     }
 
     pub(crate) fn load_tinylm_with_backend(
         &mut self,
         path: &Path,
         request: crate::tinylm::InferenceBackend<'_>,
+        threads: crate::tinylm::RerankThreads,
     ) -> Result<(), EngineError> {
         self.catch_up_pred();
         self.invalidate();
         let st = self.lm.as_ref().ok_or(EngineError::LoadFailed)?;
-        let model =
+        let mut model =
             TinyLm::load_with_backend(path, &st.lm, self.asset_mode, request).map_err(|_| EngineError::LoadFailed)?;
+        model.set_rerank_threads(threads);
         self.set_tinylm(Some(Arc::new(model)));
         Ok(())
     }

@@ -225,6 +225,8 @@ fn shipping_lm_files(root: &Path) -> Vec<PathBuf> {
 /// What the child reports: each file's backing after the run, and the cache's hit and miss increments and resident bytes.
 struct CacheUse {
     backings: Vec<(&'static str, Option<bool>)>,
+    tinylm_mapped: Option<bool>,
+    lexicon_block_cached: bool,
     hits: u64,
     misses: u64,
     resident: usize,
@@ -287,11 +289,13 @@ fn engine_cache_use(mode: AssetMode) -> CacheUse {
     e.set_profile(Profile::Formal).unwrap();
     typ(&mut e);
     let backings = e.file_backings();
+    let tinylm_mapped = e.tinylm_is_mapped();
+    let lexicon_block_cached = e.lexicon_is_block_cached();
     let (h1, m1) = block_cache::stats();
     let resident = block_cache::resident_bytes();
     drop(e);
     std::fs::remove_dir_all(dir).unwrap();
-    CacheUse { backings, hits: h1 - h0, misses: m1 - m0, resident }
+    CacheUse { backings, tinylm_mapped, lexicon_block_cached, hits: h1 - h0, misses: m1 - m0, resident }
 }
 
 /// Runs `name` alone in a single-threaded child (the cache and its counters are the process's: other tests running in parallel move
@@ -350,6 +354,8 @@ fn speed_first_engine_maps_every_file_and_never_uses_the_block_cache() {
     let u = engine_cache_use(AssetMode::SpeedFirst);
     eprintln!("speed first: hits {} misses {} resident {}", u.hits, u.misses, u.resident);
     check_backings(&u, true);
+    assert_eq!(u.tinylm_mapped, Some(true), "speed first keeps tinylm.sjtl mapped");
+    assert!(!u.lexicon_block_cached, "speed first keeps lexicon-core.sjlx mapped");
     assert_eq!((u.hits, u.misses, u.resident), (0, 0, 0), "speed first must not touch BlockCache");
 }
 
@@ -361,9 +367,30 @@ fn memory_first_engine_maps_no_file_and_reads_through_the_block_cache() {
     let u = engine_cache_use(AssetMode::MemoryFirst);
     eprintln!("memory first: hits {} misses {} resident {}", u.hits, u.misses, u.resident);
     check_backings(&u, false);
+    assert_eq!(u.tinylm_mapped, Some(false), "memory first streams tinylm.sjtl");
+    assert!(u.lexicon_block_cached, "memory first reads lexicon-core.sjlx through BlockCache");
     assert!(
         u.hits + u.misses > 0 && u.resident > 0,
         "memory first reads through BlockCache: hits {} misses {} resident {}",
+        u.hits,
+        u.misses,
+        u.resident
+    );
+}
+
+#[test]
+fn hybrid_engine_maps_only_tinylm_and_reads_the_rest_through_the_block_cache() {
+    if !in_child("lexicon::tests::fullmap::hybrid_engine_maps_only_tinylm_and_reads_the_rest_through_the_block_cache") {
+        return;
+    }
+    let u = engine_cache_use(AssetMode::Hybrid);
+    eprintln!("hybrid: hits {} misses {} resident {}", u.hits, u.misses, u.resident);
+    check_backings(&u, false);
+    assert_eq!(u.tinylm_mapped, Some(true), "hybrid keeps tinylm.sjtl mapped");
+    assert!(u.lexicon_block_cached, "hybrid reads lexicon-core.sjlx through BlockCache");
+    assert!(
+        u.hits + u.misses > 0 && u.resident > 0,
+        "hybrid reads non-TinyLM files through BlockCache: hits {} misses {} resident {}",
         u.hits,
         u.misses,
         u.resident

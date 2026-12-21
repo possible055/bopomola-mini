@@ -525,19 +525,36 @@ fn words_learned_while_a_rebuilt_engine_waits_are_kept() {
 fn asset_mode_and_backend_wait_for_a_host_restart() {
     let (svc, store) = make_service(Settings::default());
     let before = svc.client_config().config_gen;
-    store.write(SettingKey::InferenceBackend, 2).unwrap();
+    use bopomola_engine::tinylm::RerankThreads;
+    assert_eq!(config::rerank_threads(&store.load()), RerankThreads::Single);
+    store.write(SettingKey::RerankThreadMode, 1).unwrap();
+    svc.on_settings_changed();
+    assert_eq!(svc.client_config().config_gen, before);
+    for backend in 0..=2 {
+        store.write(SettingKey::InferenceBackend, backend).unwrap();
+        assert_eq!(config::rerank_threads(&store.load()), RerankThreads::Dual);
+    }
     svc.on_settings_changed();
     assert!(matches!(
         svc.handle(1, ClientMsg::GetBackend, &ConnAuth::default()),
-        Some(ServerMsg::Backend { active: proto::ActiveBackend::Rust, issue: proto::BackendIssue::None })
+        Some(ServerMsg::Backend {
+            active: proto::ActiveBackend::Rust,
+            issue: proto::BackendIssue::None,
+            threads: proto::ThreadStatus::Single
+        })
     ));
     assert!(svc
         .handle(1, ClientMsg::GetBackend, &ConnAuth { may_menu_action: false, ..ConnAuth::default() })
         .is_none());
+    assert_eq!(config::asset_mode_of(0), AssetMode::MemoryFirst);
+    assert_eq!(config::asset_mode_of(1), AssetMode::SpeedFirst);
+    assert_eq!(config::asset_mode_of(2), AssetMode::Hybrid);
     assert_eq!(svc.client_config().config_gen, before);
-    store.write(SettingKey::AssetMode, 0).unwrap();
-    svc.on_settings_changed();
-    assert_eq!(svc.client_config().config_gen, before, "no engine is rebuilt for a setting it cannot apply");
+    for mode in [0, 2] {
+        store.write(SettingKey::AssetMode, mode).unwrap();
+        svc.on_settings_changed();
+        assert_eq!(svc.client_config().config_gen, before, "no engine is rebuilt for a setting it cannot apply");
+    }
 }
 
 /// A real background job: what the engine hands out after 你好.

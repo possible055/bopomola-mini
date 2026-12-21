@@ -211,8 +211,8 @@ fn spawn_refresh_host_status(weak: slint::Weak<SettingsWindow>, busy: Arc<Atomic
     }
     if let Some(w) = weak.upgrade() {
         w.set_learning_busy(true);
-        w.set_backend_status(SharedString::from("正在查詢推論後端…"));
-        w.set_memory_status(SharedString::from("選字記憶狀態：檢查中…"));
+        w.set_backend_status(SharedString::from("查詢中…"));
+        w.set_memory_status(SharedString::from("檢查中…"));
     }
     let busy_ui = Arc::clone(&busy);
     std::thread::spawn(move || {
@@ -289,13 +289,19 @@ fn run_gui() -> Result<(), slint::PlatformError> {
             "profile_mode" => Some((SettingKey::ProfileMode, val as u32)),
             "candidate_size" => Some((SettingKey::CandidateSize, val as u32)),
             "inference_backend" => Some((SettingKey::InferenceBackend, val as u32)),
+            "rerank_thread_mode" => Some((SettingKey::RerankThreadMode, val as u32)),
             "asset_mode" => Some((SettingKey::AssetMode, val as u32)),
             _ => None,
         };
         if let Some((sk, v)) = mapped {
             match s_int.write(sk, v) {
-                Ok(()) if sk == SettingKey::InferenceBackend => {
-                    show_status(&w_int, &t_int, "已儲存設定，重啟輸入法常駐服務後生效。", false)
+                Ok(())
+                    if matches!(
+                        sk,
+                        SettingKey::AssetMode | SettingKey::InferenceBackend | SettingKey::RerankThreadMode
+                    ) =>
+                {
+                    show_status(&w_int, &t_int, "已儲存，重啟常駐服務後生效。", false)
                 }
                 Ok(()) => show_status(&w_int, &t_int, "已儲存設定。", false),
                 Err(_) => {
@@ -536,6 +542,7 @@ fn apply_settings_to_ui(win: &SettingsWindow, s: &Settings) {
     win.set_shift_side_idx(i32::from(s.shift_side));
     win.set_cjk_spacing(s.cjk_spacing);
     win.set_simplified_output(s.simplified_output);
+    win.set_rerank_thread_mode_idx(i32::from(s.rerank_thread_mode));
     win.set_inference_backend_idx(i32::from(s.inference_backend));
     win.set_asset_mode_idx(i32::from(s.asset_mode));
     win.set_debug_trace(s.debug_trace);

@@ -123,12 +123,17 @@ fn parse_accepts_unaligned_slice_and_odd_dims() {
 /// Only the paired loader records the shipped model's identity for colloquial reranking.
 #[test]
 fn load_paired_preserves_colloquial_pairing() {
+    use crate::storage::backing::AssetMode;
     let lm_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/lm");
     let lm = Lm::load(&lm_dir.join("bigram.sjlm")).unwrap();
     let path = lm_dir.join("tinylm.sjtl");
     let m = TinyLm::load_paired(&path, &lm).unwrap();
     assert_eq!(m.file_sha256(), colloquial::PAIRED_TINYLM_SHA256);
     assert!(colloquial::applies(Profile::Chat, &m));
+    let hybrid = TinyLm::load_paired_mode(&path, &lm, AssetMode::Hybrid).unwrap();
+    assert!(hybrid.is_mapped() && !hybrid.is_file_backed());
+    assert_eq!(hybrid.file_sha256(), colloquial::PAIRED_TINYLM_SHA256);
+    assert!(colloquial::applies(Profile::Chat, &hybrid));
     assert!(TinyLm::load(&path).unwrap().file_sha256().is_empty(), "`load` pairs with nothing");
 }
 
@@ -202,7 +207,7 @@ fn packed_model_reopens_and_repairs_changed_bytes() {
     } else {
         assert_eq!(reason, Some(BackendFallback::CacheUnavailable));
         let gate = Arc::new(Barrier::new(2));
-        let models = std::thread::scope(|scope| {
+        let mut models = std::thread::scope(|scope| {
             let a = scope.spawn(|| {
                 gate.wait();
                 load(true, Some(&dir))
@@ -225,6 +230,7 @@ fn packed_model_reopens_and_repairs_changed_bytes() {
         let expected = scores(&models.0);
         check_packed_logits(&models.0);
         assert_eq!(expected, scores(&models.1));
+        check_avx2_rerank_and_prediction(&models.0, &mut models.1);
         drop(models);
         let good = fs::read(&cache).unwrap();
         let mut damaged = good.clone();
@@ -238,6 +244,31 @@ fn packed_model_reopens_and_repairs_changed_bytes() {
     }
     fs::remove_file(source).unwrap();
     fs::remove_dir(dir).unwrap();
+}
+
+#[cfg(target_arch = "x86_64")]
+fn check_avx2_rerank_and_prediction(preferred: &TinyLm, avx2: &mut TinyLm) {
+    use crate::tinylm::compute::backend::Runtime;
+    use crate::tinylm::{ActiveBackend, RerankThreads};
+
+    let Runtime::Int8(weights) = &mut avx2.runtime else { panic!("expected INT8") };
+    weights.force_avx2();
+    avx2.trim_memory();
+    check_packed_logits(avx2);
+    let words = ["一丁丂七丄丅丆万丈", "丁一", "丁"];
+    let predict = |m: &TinyLm| bits(&m.ll_pred(&words, "一").unwrap().unwrap());
+    let rerank = |m: &TinyLm| bits(&m.rerank_ll(&words, "一").unwrap().unwrap());
+    let prediction = predict(preferred);
+    let single = rerank(avx2);
+    assert_ne!(single, prediction);
+    if preferred.active_backend() != ActiveBackend::Avx2 {
+        assert_eq!(rerank(preferred), prediction);
+    }
+    assert_eq!(predict(avx2), prediction);
+    avx2.set_rerank_threads(RerankThreads::Dual);
+    assert_eq!(avx2.rerank_threads(), Some(RerankThreads::Dual));
+    assert_eq!(rerank(avx2), single);
+    assert_eq!(predict(avx2), prediction);
 }
 
 #[cfg(target_arch = "x86_64")]

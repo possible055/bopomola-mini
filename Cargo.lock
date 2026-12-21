@@ -546,6 +546,7 @@ name = "bopomola-engine"
 version = "0.0.0"
 dependencies = [
  "bopomola-shuangpin",
+ "rayon-core",
  "windows-sys 0.59.0",
 ]
 

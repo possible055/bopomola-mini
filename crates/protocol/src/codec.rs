@@ -1,10 +1,10 @@
 use crate::validate::line_text_ok;
 use crate::{
     ActiveBackend, BackendIssue, ClientConfig, ClientMsg, Key, MenuAction, Out, PollResult, Polled, ServerMsg,
-    APP_CHAT_CHAT, APP_ID_MAX_UTF16, CANDIDATE_SIZE_MAX, CAND_MAX, HALF_PUNCT_ALL_MASK, HEADER_LEN, LEFT_MAX_UTF16,
-    LOADED_PACKS_MAX_MASK, MAX_LEN, PROTO, SPACE_BEHAVIOR_MAX, T_BACKEND, T_BUSY, T_CLEARED, T_CLEAR_LEARNING,
-    T_CONFIG, T_GET_BACKEND, T_GET_CONFIG, T_HELLO, T_KEY, T_MENU_ACTION, T_NOT_READY, T_OUT, T_PAGE, T_PICK, T_POLL,
-    T_POLLED, T_REFUSE, T_RELEASE, T_RESET, T_SET_ASCII, T_WELCOME,
+    ThreadStatus, APP_CHAT_CHAT, APP_ID_MAX_UTF16, CANDIDATE_SIZE_MAX, CAND_MAX, HALF_PUNCT_ALL_MASK, HEADER_LEN,
+    LEFT_MAX_UTF16, LOADED_PACKS_MAX_MASK, MAX_LEN, PROTO, SPACE_BEHAVIOR_MAX, T_BACKEND, T_BUSY, T_CLEARED,
+    T_CLEAR_LEARNING, T_CONFIG, T_GET_BACKEND, T_GET_CONFIG, T_HELLO, T_KEY, T_MENU_ACTION, T_NOT_READY, T_OUT, T_PAGE,
+    T_PICK, T_POLL, T_POLLED, T_REFUSE, T_RELEASE, T_RESET, T_SET_ASCII, T_WELCOME,
 };
 
 struct Enc(Vec<u8>);
@@ -197,8 +197,9 @@ pub fn encode_server(seq: u64, m: &ServerMsg) -> Option<Vec<u8>> {
             }
         }
         ServerMsg::Config(c) => e.config(c),
-        ServerMsg::Backend { active, issue } => {
-            e.u8(*active as u8);
+        ServerMsg::Backend { active, issue, threads } => {
+            // Keep the two-byte status frame and the original 1T codes.
+            e.u8((*threads as u8) << 4 | *active as u8);
             e.u8(*issue as u8);
         }
         ServerMsg::Cleared { ok } => e.flag(*ok),
@@ -448,24 +449,29 @@ pub fn decode_server(frame: &[u8]) -> Option<(u64, ServerMsg)> {
             ServerMsg::Polled(Polled { config_gen, pending, pred_pending, what })
         }
         T_CONFIG => ServerMsg::Config(d.config()?),
-        T_BACKEND => ServerMsg::Backend {
-            active: *[
-                ActiveBackend::OneDnn,
-                ActiveBackend::Rust,
-                ActiveBackend::AvxVnni,
-                ActiveBackend::Avx512Vnni,
-                ActiveBackend::Avx2,
-            ]
-            .get(d.u8()? as usize)?,
-            issue: *[
-                BackendIssue::None,
-                BackendIssue::OneDnnUnavailable,
-                BackendIssue::UnsupportedCpu,
-                BackendIssue::UnsupportedModel,
-                BackendIssue::CacheUnavailable,
-            ]
-            .get(d.u8()? as usize)?,
-        },
+        T_BACKEND => {
+            let code = d.u8()?;
+            ServerMsg::Backend {
+                active: *[
+                    ActiveBackend::OneDnn,
+                    ActiveBackend::Rust,
+                    ActiveBackend::AvxVnni,
+                    ActiveBackend::Avx512Vnni,
+                    ActiveBackend::Avx2,
+                ]
+                .get((code & 0x0f) as usize)?,
+                issue: *[
+                    BackendIssue::None,
+                    BackendIssue::OneDnnUnavailable,
+                    BackendIssue::UnsupportedCpu,
+                    BackendIssue::UnsupportedModel,
+                    BackendIssue::CacheUnavailable,
+                ]
+                .get(d.u8()? as usize)?,
+                threads: *[ThreadStatus::Single, ThreadStatus::Dual, ThreadStatus::Unavailable]
+                    .get((code >> 4) as usize)?,
+            }
+        }
         T_CLEARED => ServerMsg::Cleared { ok: d.flag()? },
         _ => return None,
     };

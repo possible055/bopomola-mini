@@ -23,17 +23,17 @@ impl ClearResult {
     pub fn message(self) -> &'static str {
         match self {
             Self::ClearedOnline => "已清除選字記憶。",
-            Self::ClearedOffline => "常駐程序未啟動，已於離線模式清除選字記憶。",
-            Self::HostRefused => "常駐程序無法清除選字記憶，請確認記憶檔是否可用及檔案存取權限。",
-            Self::Failed => "清除選字記憶失敗，請確認常駐程序狀態及存取權限。",
+            Self::ClearedOffline => "常駐服務未啟動，已離線清除選字記憶。",
+            Self::HostRefused => "常駐服務無法清除選字記憶，請檢查記憶檔與權限。",
+            Self::Failed => "清除選字記憶失敗，請檢查常駐服務與權限。",
         }
     }
 }
 
 fn backend_status_text(status: Option<pipe::BackendStatus>) -> String {
     use bopomola_protocol::{ActiveBackend, BackendIssue};
-    let Some((active, issue)) = status else {
-        return "無法取得常駐服務的推論後端狀態。".into();
+    let Some((active, issue, threads)) = status else {
+        return "常駐服務未連線".into();
     };
     let name = match active {
         ActiveBackend::Rust => "原生（Rust）",
@@ -44,12 +44,17 @@ fn backend_status_text(status: Option<pipe::BackendStatus>) -> String {
     };
     let reason = match issue {
         BackendIssue::None => "",
-        BackendIssue::OneDnnUnavailable => "。硬體不支援或無法載入 oneDNN。",
-        BackendIssue::UnsupportedCpu => "。量化加速需要支援 AVX2 的 x64 處理器。",
-        BackendIssue::UnsupportedModel => "。目前的模型不支援 INT8 加速。",
-        BackendIssue::CacheUnavailable => "。無法建立或讀取 INT8 快取。",
+        BackendIssue::OneDnnUnavailable => "（oneDNN 無法載入）",
+        BackendIssue::UnsupportedCpu => "（CPU 不支援 AVX2）",
+        BackendIssue::UnsupportedModel => "（模型不支援 INT8）",
+        BackendIssue::CacheUnavailable => "（INT8 快取無法使用）",
     };
-    format!("目前使用：{name}{reason}")
+    let mode = match threads {
+        bopomola_protocol::ThreadStatus::Single => "1T",
+        bopomola_protocol::ThreadStatus::Dual => "2T",
+        bopomola_protocol::ThreadStatus::Unavailable => "1T（無法建立輔助執行緒）",
+    };
+    format!("使用中：{name} · {mode}{reason}")
 }
 
 pub fn fetch_host_status() -> (String, String) {

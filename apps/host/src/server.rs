@@ -371,8 +371,13 @@ pub fn run(launch: Launch, force_debug_trace: bool) -> ! {
     let cache = if initial.inference_backend == 2 { learn_lock::cache_dir() } else { None };
     let backend =
         config::inference_backend(initial.inference_backend, &onednn_dll, cache.as_ref().map(|d| d.path.as_path()));
-    let assets = Assets::load_with_backend(&dir, config::asset_mode_of(initial.asset_mode), backend)
-        .unwrap_or_else(|e| exit_load("Assets", e));
+    let assets = Assets::load_with_options(
+        &dir,
+        config::asset_mode_of(initial.asset_mode),
+        backend,
+        config::rerank_threads(&initial),
+    )
+    .unwrap_or_else(|e| exit_load("Assets", e));
     drop(cache);
     let assets_load_us = t_assets.elapsed().as_micros() as u64;
 

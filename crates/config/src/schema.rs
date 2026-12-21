@@ -40,7 +40,7 @@ pub use bopomola_protocol::{
 pub const SUBKEY_APP_PROFILES: &str = "AppProfiles";
 pub const VAL_SHUANGPIN_CUSTOM_NAME: &str = "ShuangpinCustomName";
 pub const SHUANGPIN_SCHEME_MAX: u8 = 2;
-pub const ASSET_MODE_MAX: u8 = 1;
+pub const ASSET_MODE_MAX: u8 = 2;
 
 // ---- Constants & bitmasks ----
 
@@ -317,6 +317,7 @@ define_settings! {
     ModeHint, mode_hint, VAL_MODE_HINT = "ModeHint" : bool = true;
 
     InferenceBackend, inference_backend, VAL_INFERENCE_BACKEND = "InferenceBackend" : enum_u8(2) = 0;
+    RerankThreadMode, rerank_thread_mode, VAL_RERANK_THREAD_MODE = "RerankThreadMode" : enum_u8(1) = 0;
     AssetMode, asset_mode, VAL_ASSET_MODE = "AssetMode" : enum_u8(ASSET_MODE_MAX) = 1;
     DebugTrace, debug_trace, VAL_DEBUG_TRACE = "DebugTrace" : bool = false;
 }
@@ -376,7 +377,14 @@ mod tests {
         assert!(s.prediction);
         assert!(s.mode_hint);
         assert_eq!(s.asset_mode, 1);
+        for v in 0..=2 {
+            assert_eq!(sanitize_value(SettingKey::AssetMode, v), v);
+        }
+        assert_eq!(sanitize_value(SettingKey::AssetMode, 3), 1);
         assert_eq!(s.inference_backend, 0);
+        assert_eq!(s.rerank_thread_mode, 0);
+        assert_eq!(sanitize_value(SettingKey::RerankThreadMode, 1), 1);
+        assert_eq!(sanitize_value(SettingKey::RerankThreadMode, 2), 0);
         for v in 0..=2 {
             assert_eq!(sanitize_value(SettingKey::InferenceBackend, v), v);
         }

@@ -58,8 +58,9 @@ fn load_full_engine(mode: AssetMode) -> Engine {
 fn memory_first_and_speed_first_produce_identical_decode_rerank_and_prediction() {
     let mut mem = load_full_engine(AssetMode::MemoryFirst);
     let mut spd = load_full_engine(AssetMode::SpeedFirst);
+    let mut hyb = load_full_engine(AssetMode::Hybrid);
 
-    for e in [&mut mem, &mut spd] {
+    for e in [&mut mem, &mut spd, &mut hyb] {
         e.set_rerank(true).unwrap();
         e.set_prediction(true).unwrap();
         e.set_pred_async(true);
@@ -67,65 +68,91 @@ fn memory_first_and_speed_first_produce_identical_decode_rerank_and_prediction()
     }
 
     let script = "rup wu0 wu0 fu45p cl3";
-    let (mut last_mem, mut last_spd) = (String::new(), String::new());
+    let (mut last_mem, mut last_spd, mut last_hyb) = (String::new(), String::new(), String::new());
     let mut rerank_jobs = 0usize;
     let mut model_scored_preds = 0usize;
     for ch in script.chars() {
         let k = if ch == ' ' { Key::new(KeyKind::Space) } else { Key::ch(ch, 0) };
         let om = mem.key(k).unwrap();
         let os = spd.key(k).unwrap();
+        let oh = hyb.key(k).unwrap();
         assert_eq!(om.preedit, os.preedit);
+        assert_eq!(om.preedit, oh.preedit);
         assert_eq!(om.candidates, os.candidates);
+        assert_eq!(om.candidates, oh.candidates);
         last_mem = om.preedit;
         last_spd = os.preedit;
+        last_hyb = oh.preedit;
 
-        match (mem.take_rerank_job(), spd.take_rerank_job()) {
-            (Some(jm), Some(js)) => {
+        match (mem.take_rerank_job(), spd.take_rerank_job(), hyb.take_rerank_job()) {
+            (Some(jm), Some(js), Some(jh)) => {
                 rerank_jobs += 1;
                 let rm = jm.run();
                 let rs = js.run();
+                let rh = jh.run();
                 assert_eq!(rm.picks(), rs.picks());
-                match (mem.apply_rerank(rm).unwrap(), spd.apply_rerank(rs).unwrap()) {
-                    (Some(am), Some(as_)) => {
+                assert_eq!(rm.picks(), rh.picks());
+                match (mem.apply_rerank(rm).unwrap(), spd.apply_rerank(rs).unwrap(), hyb.apply_rerank(rh).unwrap()) {
+                    (Some(am), Some(as_), Some(ah)) => {
                         assert_eq!(am.preedit, as_.preedit);
+                        assert_eq!(am.preedit, ah.preedit);
                         last_mem = am.preedit;
                         last_spd = as_.preedit;
+                        last_hyb = ah.preedit;
                     }
-                    (None, None) => {}
-                    (m, s) => panic!("apply_rerank diverged: mem={} spd={}", m.is_some(), s.is_some()),
+                    (None, None, None) => {}
+                    (m, s, h) => {
+                        panic!("apply_rerank diverged: mem={} spd={} hyb={}", m.is_some(), s.is_some(), h.is_some())
+                    }
                 }
             }
-            (None, None) => {}
-            (m, s) => panic!("take_rerank_job diverged: mem={} spd={}", m.is_some(), s.is_some()),
+            (None, None, None) => {}
+            (m, s, h) => {
+                panic!("take_rerank_job diverged: mem={} spd={} hyb={}", m.is_some(), s.is_some(), h.is_some())
+            }
         }
-        match (mem.take_pred_job(), spd.take_pred_job()) {
-            (Some(pm), Some(ps)) => {
+        match (mem.take_pred_job(), spd.take_pred_job(), hyb.take_pred_job()) {
+            (Some(pm), Some(ps), Some(ph)) => {
                 let rm = pm.run();
                 let rs = ps.run();
+                let rh = ph.run();
                 assert_eq!(rm.model_scored(), rs.model_scored());
+                assert_eq!(rm.model_scored(), rh.model_scored());
                 if rm.model_scored() {
                     model_scored_preds += 1;
                 }
-                match (mem.apply_pred_job(rm).unwrap(), spd.apply_pred_job(rs).unwrap()) {
-                    (Some(am), Some(as_)) => assert_eq!(am.candidates, as_.candidates),
-                    (None, None) => {}
-                    (m, s) => panic!("apply_pred_job diverged: mem={} spd={}", m.is_some(), s.is_some()),
+                match (
+                    mem.apply_pred_job(rm).unwrap(),
+                    spd.apply_pred_job(rs).unwrap(),
+                    hyb.apply_pred_job(rh).unwrap(),
+                ) {
+                    (Some(am), Some(as_), Some(ah)) => {
+                        assert_eq!(am.candidates, as_.candidates);
+                        assert_eq!(am.candidates, ah.candidates);
+                    }
+                    (None, None, None) => {}
+                    (m, s, h) => {
+                        panic!("apply_pred_job diverged: mem={} spd={} hyb={}", m.is_some(), s.is_some(), h.is_some())
+                    }
                 }
             }
-            (None, None) => {}
-            (m, s) => panic!("take_pred_job diverged: mem={} spd={}", m.is_some(), s.is_some()),
+            (None, None, None) => {}
+            (m, s, h) => panic!("take_pred_job diverged: mem={} spd={} hyb={}", m.is_some(), s.is_some(), h.is_some()),
         }
     }
     assert!(rerank_jobs > 0, "expected at least one rerank job");
     assert!(model_scored_preds > 0, "expected at least one TinyLM-scored prediction job");
     assert_eq!(last_mem, "今天天氣真好");
     assert_eq!(last_spd, "今天天氣真好");
+    assert_eq!(last_hyb, "今天天氣真好");
 
     let cm = mem.key(Key::new(KeyKind::Enter)).unwrap();
     let cs = spd.key(Key::new(KeyKind::Enter)).unwrap();
+    let ch = hyb.key(Key::new(KeyKind::Enter)).unwrap();
     assert_eq!(cm.commit, "今天天氣真好");
     assert_eq!(cs.commit, "今天天氣真好");
-    assert!(cm.preedit.is_empty() && cs.preedit.is_empty());
+    assert_eq!(ch.commit, "今天天氣真好");
+    assert!(cm.preedit.is_empty() && cs.preedit.is_empty() && ch.preedit.is_empty());
 }
 
 #[test]
@@ -140,7 +167,7 @@ fn assets_load_install_dir_and_background_rerank_lifecycle() {
 #[test]
 #[ignore = "requires a packaged installation; run by scripts/check-installer.ps1"]
 fn installed_onednn_rerank() {
-    use bopomola_engine::tinylm::LogitsBackend;
+    use bopomola_engine::tinylm::{InferenceBackend, LogitsBackend, RerankThreads};
 
     let dir = PathBuf::from(std::env::var_os("BOPOMOLA_TEST_INSTALL_DIR").expect("missing installation path"));
     let dll = dir.join("dnnl.dll");
@@ -151,11 +178,86 @@ fn installed_onednn_rerank() {
         let assets = Assets::load_with_onednn(&dir, mode, Some(&dll)).unwrap();
         assert_eq!(assets.tinylm_backend(), expected, "{mode:?}");
         check_background_rerank(&assets);
+        let dual = Assets::load_with_options(&dir, mode, InferenceBackend::OneDnn(&dll), RerankThreads::Dual).unwrap();
+        assert_eq!(dual.tinylm_backend(), expected);
+        compare_rerank_threads(&assets, &dual);
         println!("Installed TinyLM backend ({mode:?}): {}", assets.tinylm_backend().as_str());
     }
 }
 
-fn check_background_rerank(assets: &Assets) {
+#[test]
+fn rust_and_int8_rerank_threads_agree() {
+    use bopomola_engine::tinylm::{InferenceBackend, LogitsBackend, RerankThreads};
+
+    let cache = temp_dir("dual-engine");
+    let dll = cache.join("absent.dll");
+    for request in [InferenceBackend::Rust, InferenceBackend::Int8 { cache_dir: Some(&cache), fallback_dll: &dll }] {
+        let single = Assets::load_with_backend(&root(), AssetMode::MemoryFirst, request).unwrap();
+        let dual = Assets::load_with_options(&root(), AssetMode::MemoryFirst, request, RerankThreads::Dual).unwrap();
+        assert_eq!(single.backend_status(), dual.backend_status());
+        if matches!(request, InferenceBackend::Int8 { .. }) {
+            #[cfg(target_arch = "x86_64")]
+            if std::is_x86_feature_detected!("avx2") {
+                assert_eq!(dual.tinylm_backend(), LogitsBackend::Int8);
+            }
+        } else {
+            assert_eq!(dual.tinylm_backend(), LogitsBackend::Plain);
+        }
+        compare_rerank_threads(&single, &dual);
+    }
+    fs::remove_dir_all(cache).unwrap();
+}
+
+fn compare_rerank_threads(single: &Assets, dual: &Assets) {
+    use bopomola_engine::api::{is_debug_trace_enabled, set_debug_trace_enabled};
+    use bopomola_engine::tinylm::RerankThreads;
+
+    assert_eq!(single.rerank_threads(), Some(RerankThreads::Single));
+    assert_eq!(dual.rerank_threads(), Some(RerankThreads::Dual));
+    let mut a = rerank_engine(single);
+    let mut b = rerank_engine(dual);
+    let mut parallel = false;
+    let prev = is_debug_trace_enabled();
+    set_debug_trace_enabled(true);
+    for ch in "rup wu0 wu0 fu45p cl3".chars() {
+        let key = if ch == ' ' { Key::new(KeyKind::Space) } else { Key::ch(ch, 0) };
+        let (ka, kb) = (a.key(key).unwrap(), b.key(key).unwrap());
+        assert!(ka.candidates == kb.candidates && ka.preedit == kb.preedit);
+        let (ja, jb) = (a.take_rerank_job(), b.take_rerank_job());
+        assert_eq!(ja.is_some(), jb.is_some());
+        if let (Some(ja), Some(jb)) = (ja, jb) {
+            let (ra, rb) = (ja.run(), jb.run());
+            assert_eq!(ra.picks(), rb.picks());
+            let (ta, tb) = (&ra.trace().unwrap().stretches, &rb.trace().unwrap().stretches);
+            assert_eq!(ta.len(), tb.len());
+            for (x, y) in ta.iter().zip(tb) {
+                assert_eq!(x.winner_pos, y.winner_pos);
+                assert_eq!(x.delta.to_bits(), y.delta.to_bits());
+                assert_eq!(x.eligible, y.eligible);
+                for (l, r) in [(&x.ll, &y.ll), (&x.fused, &y.fused)] {
+                    assert_eq!(l.as_ref().map(Vec::len), r.as_ref().map(Vec::len));
+                    assert!(l.iter().flatten().zip(r.iter().flatten()).all(|(u, v)| u.to_bits() == v.to_bits()));
+                }
+                if let Some(t) = &x.tinylm {
+                    assert_eq!((t.dual_linear_calls, t.dual_logits_calls), (0, 0));
+                }
+                if let Some(t) = &y.tinylm {
+                    parallel |= t.dual_linear_calls > 0 && t.dual_logits_calls > 0;
+                }
+            }
+            let (oa, ob) = (a.apply_rerank(ra).unwrap(), b.apply_rerank(rb).unwrap());
+            assert_eq!(oa.is_some(), ob.is_some());
+            if let (Some(x), Some(y)) = (oa, ob) {
+                assert!(x.candidates == y.candidates && x.preedit == y.preedit);
+            }
+        }
+    }
+    set_debug_trace_enabled(prev);
+    assert!(parallel, "expected two-thread linear and logits products");
+    assert!(a.key(Key::new(KeyKind::Enter)).unwrap().commit == b.key(Key::new(KeyKind::Enter)).unwrap().commit);
+}
+
+fn rerank_engine(assets: &Assets) -> Engine {
     let live = LiveConfig {
         keys: KeyConfig { key_scheme: 0, space_behavior: 0, ctrl_punct: false },
         punct: PunctConfig { punct_layout: 0, half_punct_mask: 0 },
@@ -173,8 +275,11 @@ fn check_background_rerank(assets: &Assets) {
         demote_sensitive: true,
         profile: Profile::Chat,
     };
-    let mut e = Engine::from_assets(assets, &BuildConfig::new(Layout::Standard, 0), &live).unwrap();
+    Engine::from_assets(assets, &BuildConfig::new(Layout::Standard, 0), &live).unwrap()
+}
 
+fn check_background_rerank(assets: &Assets) {
+    let mut e = rerank_engine(assets);
     type_keys(&mut e, "su3cl3");
     let stale_job = e.take_rerank_job().expect("LiveConfig rerank must produce a background job");
 

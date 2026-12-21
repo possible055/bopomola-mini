@@ -124,7 +124,8 @@ fn run_lm(args: &[String]) -> Result<(), String> {
                 asset_mode = match val()?.as_str() {
                     "memory" => AssetMode::MemoryFirst,
                     "speed" => AssetMode::SpeedFirst,
-                    _ => return Err("--asset-mode must be memory or speed".into()),
+                    "hybrid" => AssetMode::Hybrid,
+                    _ => return Err("--asset-mode must be memory, speed, or hybrid".into()),
                 };
             }
             _ => return Err(format!("unknown argument: {a}")),
@@ -142,7 +143,12 @@ fn run_lm(args: &[String]) -> Result<(), String> {
 
     let lm = Lm::load_opts_mode(Path::new(&lm_path), true, true, &[prof], asset_mode).map_err(|e| e.to_string())?;
     let scoring = lm.scoring(prof);
-    eprintln!("asset_mode: {}", if asset_mode == AssetMode::SpeedFirst { "speed" } else { "memory" });
+    let mode_name = match asset_mode {
+        AssetMode::MemoryFirst => "memory",
+        AssetMode::SpeedFirst => "speed",
+        AssetMode::Hybrid => "hybrid",
+    };
+    eprintln!("asset_mode: {mode_name}");
 
     let tl = tinylm_path
         .as_deref()

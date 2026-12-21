@@ -18,6 +18,33 @@ fn with_trace<R>(f: impl FnOnce() -> R) -> (R, TinyLmTraceStats) {
     (res, stats.expect("trace stats recorded"))
 }
 
+#[test]
+fn dual_rerank_matches_single_across_threshold_and_partial_tiles() {
+    use crate::tinylm::{BackendFallback, InferenceBackend, RerankThreads};
+
+    let mut model = TinyLm::parse(&random_file_dims(Store::Int8, 1, 2, 34, 16, 387)).unwrap();
+    model.configure_backend(InferenceBackend::OneDnn(Path::new("missing-backend-test.dll")));
+    assert_eq!(model.fallback, Some(BackendFallback::OneDnnUnavailable));
+    for n in [7, 8, 9] {
+        let word = "一".repeat(n);
+        let cands = [word.as_str(), "一丁"];
+        model.set_rerank_threads(RerankThreads::Single);
+        let expected = bits(&model.rerank_ll(&cands, "").unwrap().unwrap());
+        let prediction = bits(&model.ll_pred(&cands, "").unwrap().unwrap());
+        model.set_rerank_threads(RerankThreads::Dual);
+        let (actual, stats) = with_trace(|| model.rerank_ll(&cands, "").unwrap().unwrap());
+        assert_eq!(stats.prefix_rows, n);
+        assert_eq!(stats.logits_rows, n);
+        assert_eq!(stats.dual_linear_calls > 0, n >= 8);
+        assert_eq!(stats.dual_logits_calls > 0, n >= 8);
+        assert_eq!(bits(&actual), expected);
+        model.trim_memory();
+        let (pred, stats) = with_trace(|| model.ll_pred(&cands, "").unwrap().unwrap());
+        assert_eq!(bits(&pred), prediction);
+        assert_eq!((stats.dual_linear_calls, stats.dual_logits_calls), (0, 0));
+    }
+}
+
 /// SEC-11: a batch with no scored position (every candidate empty) is all 0, as before, without running the model: no slab is pinned and no Scratch is created.
 #[test]
 fn ll_many_empty_candidates_short_circuits() {

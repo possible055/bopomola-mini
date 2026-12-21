@@ -21,14 +21,17 @@ pub enum AssetMode {
     MemoryFirst = 0,
     /// Keep the files mapped for the engine's life (checked on that mapping; read without `BlockCache`).
     SpeedFirst = 1,
+    /// Keep `tinylm.sjtl` mapped while reading the remaining bundled files through `BlockCache`.
+    Hybrid = 2,
 }
 
 impl AssetMode {
-    /// The mode for a C ABI value; `None` outside 0 and 1.
+    /// The mode for a C ABI value; `None` outside 0..=2.
     pub fn from_u32(v: u32) -> Option<AssetMode> {
         match v {
             0 => Some(AssetMode::MemoryFirst),
             1 => Some(AssetMode::SpeedFirst),
+            2 => Some(AssetMode::Hybrid),
             _ => None,
         }
     }

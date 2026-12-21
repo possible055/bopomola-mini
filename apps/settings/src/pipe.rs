@@ -194,7 +194,7 @@ fn connect_and_hello_detailed(me: &Facts) -> Result<(Pipe, u64, ClientConfig), O
     }
 }
 
-pub type BackendStatus = (proto::ActiveBackend, proto::BackendIssue);
+pub type BackendStatus = (proto::ActiveBackend, proto::BackendIssue, proto::ThreadStatus);
 
 pub fn host_status(me: &Facts) -> Option<(ClientConfig, Option<BackendStatus>)> {
     let (pipe, seq, cfg) = connect_and_hello_detailed(me).ok()?;
@@ -207,7 +207,7 @@ fn backend(pipe: &Pipe, seq: u64) -> Option<BackendStatus> {
     pipe.write_all(&req, deadline).ok()?;
     let frame = pipe.read_frame(deadline).ok()?;
     match proto::decode_server(&frame)? {
-        (s, ServerMsg::Backend { active, issue }) if s == seq => Some((active, issue)),
+        (s, ServerMsg::Backend { active, issue, threads }) if s == seq => Some((active, issue, threads)),
         _ => None,
     }
 }

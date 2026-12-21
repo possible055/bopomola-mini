@@ -1,4 +1,5 @@
 mod batch;
+pub(super) mod dual;
 mod forward;
 pub(in crate::tinylm) mod prefix;
 mod scratch;

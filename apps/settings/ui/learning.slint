@@ -5,12 +5,12 @@ import { PageHeader, SectionCard, RowDivider, ActionButton, ButtonKind } from "c
 export component LearningPage inherits ScrollView {
     horizontal-scrollbar-policy: always-off;
 
-    in property <string> memory-status: "選字記憶狀態：檢查中…";
+    in property <string> memory-status: "檢查中…";
     in property <string> action-feedback: "";
     in property <bool> busy: false;
 
     private property <bool> confirm-clear: false;
-    private property <bool> is-ok: root.memory-status == "選字記憶狀態：運作正常。";
+    private property <bool> is-ok: root.memory-status == "運作正常";
 
     callback refresh-status();
     callback clear-learning();
@@ -29,7 +29,7 @@ export component LearningPage inherits ScrollView {
         }
 
         SectionCard {
-            title: "目前狀態與儲存位置";
+            title: "狀態與位置";
 
             VerticalLayout {
                 padding-left: 16px;
@@ -78,7 +78,7 @@ export component LearningPage inherits ScrollView {
                         }
 
                         Text {
-                            text: "善解 Mini 的選字記憶獨立儲存於上述資料夾，與原版善解輸入法互不共用。";
+                            text: "獨立儲存，與原版善解不共用";
                             color: Theme.on-surface-variant;
                             font-size: 12px;
                             wrap: word-wrap;
@@ -103,7 +103,7 @@ export component LearningPage inherits ScrollView {
                     alignment: start;
 
                     ActionButton {
-                        text: "重新整理狀態";
+                        text: "重新整理";
                         kind: ButtonKind.outlined;
                         enabled: !root.busy;
                         clicked => {
@@ -113,7 +113,7 @@ export component LearningPage inherits ScrollView {
                     }
 
                     ActionButton {
-                        text: "清除選字記憶";
+                        text: "清除記憶";
                         kind: ButtonKind.danger;
                         enabled: !root.busy && !root.confirm-clear;
                         clicked => { root.confirm-clear = true; }

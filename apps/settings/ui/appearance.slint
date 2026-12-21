@@ -30,8 +30,8 @@ export component AppearancePage inherits ScrollView {
             title: "候選字視窗";
 
             SettingRow {
-                title: "使用直式候選窗";
-                subtitle: "關閉時改以橫列顯示候選詞";
+                title: "直式候選窗";
+                subtitle: "關閉時改為橫列";
 
                 M3Switch {
                     checked <=> root.candidate-vertical;
@@ -43,7 +43,7 @@ export component AppearancePage inherits ScrollView {
 
             SettingRow {
                 title: "依游標向後選詞";
-                subtitle: "開啟候選窗時選取游標後方而非前方的字詞範圍";
+                subtitle: "改選游標後方的字詞";
 
                 M3Switch {
                     checked <=> root.candidate-forward;
@@ -69,8 +69,8 @@ export component AppearancePage inherits ScrollView {
             title: "狀態提示";
 
             SettingRow {
-                title: "顯示輸入模式浮動提示";
-                subtitle: "切換輸入或簡繁模式時，於游標旁短暫顯示「中」／「英」／「簡」／「繁」";
+                title: "輸入模式浮動提示";
+                subtitle: "切換時在游標旁顯示中／英／簡／繁";
 
                 M3Switch {
                     checked <=> root.mode-hint;

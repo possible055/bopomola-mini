@@ -42,7 +42,8 @@ export component GeneralPage inherits ScrollView {
     in-out property <bool> simplified-output: false;
     in-out property <int> asset-mode-idx: 0;
     in-out property <int> inference-backend-idx: 0;
-    in property <string> backend-status: "正在查詢推論後端…";
+    in-out property <int> rerank-thread-mode-idx: 0;
+    in property <string> backend-status: "查詢中…";
     in-out property <bool> debug-trace: false;
     in property <string> shuangpin-status: "目前未匯入自訂方案";
 
@@ -186,8 +187,8 @@ export component GeneralPage inherits ScrollView {
             RowDivider {}
 
             SettingRow {
-                title: "啟用 Ctrl 全形標點快捷鍵";
-                subtitle: "僅適用於 macOS 按鍵習慣";
+                title: "Ctrl 全形標點快捷鍵";
+                subtitle: "限 macOS 按鍵習慣";
                 enabled: root.key-scheme-idx == 0;
 
                 M3Switch {
@@ -215,7 +216,7 @@ export component GeneralPage inherits ScrollView {
                 spacing: 6px;
 
                 ExpansionRow {
-                    title: root.half-punct-expanded ? "收合各標點設定（27 項）" : "展開各標點設定（27 項）";
+                    title: "個別標點設定（27 項）";
                     expanded <=> root.half-punct-expanded;
                 }
 
@@ -244,7 +245,7 @@ export component GeneralPage inherits ScrollView {
 
             SettingRow {
                 title: "中英混打";
-                subtitle: "僅支援標準注音與雙拼排列";
+                subtitle: "限標準注音、雙拼";
                 enabled: root.layout-idx == 0 || root.layout-idx == 2;
 
                 M3Switch {
@@ -258,7 +259,7 @@ export component GeneralPage inherits ScrollView {
 
             SettingRow {
                 title: "未完成音節顯示原始按鍵";
-                subtitle: "標準注音且未啟用簡碼輸入時可用";
+                subtitle: "限標準注音且未開簡碼";
                 indented: true;
                 enabled: root.layout-idx == 0 && root.english && !root.abbreviation;
 
@@ -365,15 +366,19 @@ export component GeneralPage inherits ScrollView {
         }
 
         SectionCard {
-            title: "效能與除錯";
+            title: "效能（重啟常駐服務後生效）";
 
             SettingRow {
                 title: "資料載入模式";
-                subtitle: "重啟輸入法常駐服務後生效";
+                subtitle: root.asset-mode-idx == 2
+                    ? "僅常駐映射語意模型，其餘按需讀取"
+                    : root.asset-mode-idx == 1
+                    ? "預設，全部常駐映射，減少讀取開銷"
+                    : "全部按需讀取，工作集最小";
 
                 ComboBox {
                     width: Theme.combo-width;
-                    model: ["記憶體優先", "速度優先"];
+                    model: ["記憶體優先", "速度優先", "混合模式"];
                     current-index <=> root.asset-mode-idx;
                     selected(_) => { root.set-int("asset_mode", root.asset-mode-idx); }
                 }
@@ -382,19 +387,32 @@ export component GeneralPage inherits ScrollView {
             RowDivider {}
 
             SettingRow {
-                title: "模型推論後端";
-                subtitle: (root.inference-backend-idx == 2
-                    ? "INT8 量化可能影響選字。需要 AVX2 和約 30 MiB 磁碟空間。優先使用 VNNI，僅用 AVX2 時可能比 oneDNN 慢。"
+                title: "推論後端";
+                subtitle: root.inference-backend-idx == 2
+                    ? "需 AVX2 與約 30 MB 空間；可能略影響選字，無 VNNI 時未必較快"
                     : root.inference-backend-idx == 1
-                    ? "使用內建浮點運算核心，不需外部運算函式庫。"
-                    : "使用 oneDNN 浮點運算，兼顧速度與精度。")
-                    + "重啟輸入法常駐服務後生效。";
+                    ? "內建運算，不需外部函式庫"
+                    : "預設，兼顧速度與準確度";
 
                 ComboBox {
                     width: Theme.combo-width;
                     model: ["標準（oneDNN）", "原生（Rust）", "量化加速（INT8）"];
                     current-index <=> root.inference-backend-idx;
                     selected(_) => { root.set-int("inference_backend", root.inference-backend-idx); }
+                }
+            }
+
+            RowDivider {}
+
+            SettingRow {
+                title: "重排執行緒";
+                subtitle: "重排量較大時以 2T 並行";
+
+                ComboBox {
+                    width: Theme.combo-width;
+                    model: ["1T（單執行緒）", "2T（雙執行緒）"];
+                    current-index <=> root.rerank-thread-mode-idx;
+                    selected(_) => { root.set-int("rerank_thread_mode", root.rerank-thread-mode-idx); }
                 }
             }
 
@@ -405,12 +423,14 @@ export component GeneralPage inherits ScrollView {
                     clicked => { root.refresh-backend(); }
                 }
             }
+        }
 
-            RowDivider {}
+        SectionCard {
+            title: "除錯";
 
             SettingRow {
-                title: "啟用除錯追蹤模式";
-                subtitle: "即時生效；記錄處理時間、字數、候選數量與記憶體／CPU／I/O 用量至 %LOCALAPPDATA%\\BopoMolaMini\\debug\\（不記錄按鍵、文字或應用程式名稱）。";
+                title: "除錯追蹤";
+                subtitle: "記錄效能數據至 %LOCALAPPDATA%\\BopoMolaMini\\debug\\";
 
                 M3Switch {
                     checked <=> root.debug-trace;

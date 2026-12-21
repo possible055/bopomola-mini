@@ -8,6 +8,7 @@ publish = false
 crate-type = ["rlib"]
 
 [dependencies]
+rayon-core = "1.13.0"
 bopomola-shuangpin = { path = "../shuangpin" }
 
 [target."cfg(windows)".dependencies]

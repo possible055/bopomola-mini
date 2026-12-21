@@ -134,9 +134,17 @@ fn servers() -> Vec<ServerMsg> {
             what: PollResult::Snapshot { snap: u64::MAX, out: snapshot() },
         }),
         ServerMsg::Config(cfg()),
-        ServerMsg::Backend { active: ActiveBackend::Rust, issue: BackendIssue::CacheUnavailable },
-        ServerMsg::Backend { active: ActiveBackend::Avx512Vnni, issue: BackendIssue::None },
-        ServerMsg::Backend { active: ActiveBackend::Avx2, issue: BackendIssue::None },
+        ServerMsg::Backend {
+            active: ActiveBackend::Rust,
+            issue: BackendIssue::CacheUnavailable,
+            threads: ThreadStatus::Dual,
+        },
+        ServerMsg::Backend {
+            active: ActiveBackend::Avx512Vnni,
+            issue: BackendIssue::None,
+            threads: ThreadStatus::Unavailable,
+        },
+        ServerMsg::Backend { active: ActiveBackend::Avx2, issue: BackendIssue::None, threads: ThreadStatus::Single },
         ServerMsg::Cleared { ok: false },
         ServerMsg::Cleared { ok: true },
     ]
@@ -221,10 +229,11 @@ fn types_are_white_listed_per_direction() {
 
 #[test]
 fn backend_status_rejects_unknown_codes() {
-    let message = ServerMsg::Backend { active: ActiveBackend::OneDnn, issue: BackendIssue::None };
-    for pos in [HEADER_LEN, HEADER_LEN + 1] {
+    let message =
+        ServerMsg::Backend { active: ActiveBackend::OneDnn, issue: BackendIssue::None, threads: ThreadStatus::Dual };
+    for (pos, bad) in [(HEADER_LEN, 0x0f), (HEADER_LEN, 0x30), (HEADER_LEN + 1, 255)] {
         let mut frame = encode_server(1, &message).unwrap();
-        frame[pos] = 255;
+        frame[pos] = bad;
         assert!(decode_server(&frame).is_none());
     }
 }

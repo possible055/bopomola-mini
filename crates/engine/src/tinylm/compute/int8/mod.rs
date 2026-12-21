@@ -8,7 +8,6 @@ use std::path::Path;
 const K: usize = 128;
 const N: usize = 16;
 const M: usize = 4;
-const PASSES: usize = 2;
 type Pair = [__m256i; 2];
 type Digits = [[i32; K / 4]; M];
 
@@ -51,6 +50,12 @@ impl Packed {
         Ok(Self { isa, cache: Cache::open(model, dir)? })
     }
 
+    #[cfg(test)]
+    pub(in crate::tinylm) fn force_avx2(&mut self) {
+        assert!(is_x86_feature_detected!("avx2"));
+        self.isa = Isa::Avx2;
+    }
+
     pub(in crate::tinylm) fn active(&self) -> ActiveBackend {
         match self.isa {
             Isa::Avx2 => ActiveBackend::Avx2,
@@ -67,7 +72,7 @@ impl Packed {
         }
     }
 
-    pub(in crate::tinylm) fn linear(
+    pub(in crate::tinylm) fn linear<const AVX2_PASSES: usize>(
         &self,
         at: usize,
         a: &[f32],
@@ -77,10 +82,15 @@ impl Packed {
     ) -> Result<(), TinyLmError> {
         let packets = self.cache.linear(at);
         // SAFETY: a Packed instance is constructed only after Isa::detect.
-        unsafe { linear(self.isa, a, scales, c, dims, packets) }
+        unsafe {
+            match self.isa {
+                Isa::Avx2 => linear::<AVX2_PASSES>(self.isa, a, scales, c, dims, packets),
+                Isa::AvxVnni | Isa::Avx512 => linear::<2>(self.isa, a, scales, c, dims, packets),
+            }
+        }
     }
 
-    pub(in crate::tinylm) fn logits(
+    pub(in crate::tinylm) fn logits<const AVX2_PASSES: usize>(
         &self,
         a: &[f32],
         scales: &[f32],
@@ -88,7 +98,12 @@ impl Packed {
         m: usize,
     ) -> Result<(), TinyLmError> {
         // SAFETY: a Packed instance is constructed only after Isa::detect.
-        unsafe { fused_head(self.isa, a, scales, c, m, self.cache.head()) }
+        unsafe {
+            match self.isa {
+                Isa::Avx2 => fused_head::<AVX2_PASSES>(self.isa, a, scales, c, m, self.cache.head()),
+                Isa::AvxVnni | Isa::Avx512 => fused_head::<2>(self.isa, a, scales, c, m, self.cache.head()),
+            }
+        }
     }
 }
 
@@ -206,7 +221,7 @@ fn encode(isa: Isa, input: &[f32], scales: &[f32], blocks: &mut [Block], r: usiz
 }
 
 #[target_feature(enable = "avx2")]
-unsafe fn linear(
+unsafe fn linear<const PASSES: usize>(
     isa: Isa,
     a: &[f32],
     scales: &[f32],
@@ -243,7 +258,7 @@ unsafe fn linear(
 }
 
 #[target_feature(enable = "avx2")]
-unsafe fn fused_head(
+unsafe fn fused_head<const PASSES: usize>(
     isa: Isa,
     a: &[f32],
     scales: &[f32],
@@ -327,7 +342,7 @@ fn avx2_matches_signed_scalar_at_pair_limits() {
     }
     let mut output = [0.5; (M + 1) * N];
     // SAFETY: AVX2 was checked above, independently of the preferred ISA.
-    unsafe { linear(Isa::Avx2, &input, &[1.0; K], &mut output, (M + 1, K, N), &[packet]) }.unwrap();
+    unsafe { linear::<2>(Isa::Avx2, &input, &[1.0; K], &mut output, (M + 1, K, N), &[packet]) }.unwrap();
     for (row, scores) in input.chunks_exact(K).zip(output.chunks_exact(N)) {
         for (j, &score) in scores.iter().enumerate() {
             let sum: f32 = row.iter().enumerate().map(|(k, &x)| x * f32::from(weights[k / 4][j][k % 4])).sum();

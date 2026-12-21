@@ -27,6 +27,14 @@ pub(crate) fn active() -> bool {
     ACTIVE.with(|c| c.borrow().is_some())
 }
 
+pub(super) fn inherit<R>(f: impl FnOnce() -> R + Send) -> impl FnOnce() -> R + Send {
+    let token = ACTIVE.with(|c| c.borrow().clone());
+    move || match token {
+        Some((live, expected)) => scope(live, expected, f),
+        None => f(),
+    }
+}
+
 #[inline]
 pub(crate) fn is_cancelled() -> bool {
     ACTIVE.with(|c| match c.borrow().as_ref() {
