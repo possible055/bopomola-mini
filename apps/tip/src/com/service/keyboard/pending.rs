@@ -8,13 +8,13 @@ use crate::input::keys::{self, Key, Mods};
 use crate::input::leftctx;
 use crate::link::client::{self, PeekPending, ReapResult, Reply};
 use crate::link::poll::RowAction;
+use crate::tsf::same_com_identity;
 use crate::ui::candidate as cand;
 use crate::ui::modehint;
 use bopomola_protocol::Out;
 use std::cell::Cell;
 use std::time::Duration;
 use windows::Win32::UI::TextServices::{ITfCompositionSink, ITfContext};
-use windows_core::Interface;
 
 /// Returns the printable ASCII character to insert directly when `OnTestKeyDown` already claimed
 /// the key (`composing_before == true`) and the core returned without handling the key itself
@@ -416,7 +416,7 @@ impl<'a> RealPendingKeyPort<'a> {
 
     fn sample_privacy_once(&self) -> crate::input::privacy_gate::ScopeVerdict {
         let comp_range = self.svc.comp.borrow().as_ref().and_then(|c| {
-            if c.ctx.as_raw() != self.ctx.as_raw() {
+            if !same_com_identity(&c.ctx, self.ctx) {
                 return None;
             }
             // SAFETY: live composition verified to belong to `self.ctx` in `self.ec`.

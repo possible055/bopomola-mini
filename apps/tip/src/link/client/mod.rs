@@ -23,13 +23,11 @@ use windows::Win32::UI::WindowsAndMessaging::KillTimer;
 #[cfg(test)]
 pub(crate) use compatibility::apply_welcome;
 #[cfg(test)]
-use compatibility::{
-    poll_snapshot_allowed, sanitize_mismatched_config, sanitize_mismatched_out, token_may_menu_action,
-};
+use compatibility::{poll_snapshot_allowed, sanitize_mismatched_config, sanitize_mismatched_out};
 #[cfg(test)]
 use connection::{
     config_for_shift_tap_with, menu_action_conn, menu_action_with_prev_conn, poll_conn, refresh_live_config_conn,
-    ClientPort, ConnState, Step, ZeroU16, ERR_BROKEN_PIPE_CODE, ERR_TIMEOUT_CODE,
+    ClientPort, ConnState, Step, ZeroU16,
 };
 #[cfg(not(test))]
 use connection::{
@@ -51,14 +49,12 @@ use transport::{connect, connect_existing, failed, handshake, me, open, refused,
 #[cfg(not(test))]
 use transport::{connect, connect_existing, failed, me, refused, TIMEOUTS};
 
-#[cfg(windows)]
 pub(crate) use connection::{REPLY, REPLY_MS};
 pub use pending::{classify_peek_bytes, PeekFrameStatus, PeekPending, ReapResult, Reply};
 pub use transport::{
     allow_learning_process, allows_left_context, attempted, blocked, may_connect, may_menu_action, now_ms,
 };
 
-#[cfg(windows)]
 const IDLE: Duration = Duration::from_secs(60);
 
 pub(super) struct Link {
@@ -144,13 +140,11 @@ impl ClientPort for WinPort<'_> {
     }
 }
 
-#[cfg(windows)]
 thread_local! {
     pub(super) static LINK: RefCell<Option<Link>> = const { RefCell::new(None) };
     static LAST_CONFIG: RefCell<Option<ClientConfig>> = const { RefCell::new(None) };
 }
 
-#[cfg(windows)]
 pub(super) fn cache_last_config(cfg: ClientConfig) {
     let _ = LAST_CONFIG.try_with(|c| {
         if let Ok(mut g) = c.try_borrow_mut() {
@@ -183,40 +177,28 @@ fn get_config_on(link: &mut Link) -> bool {
     core.get_config_on(&mut port)
 }
 
-/// Sends `T_MENU_ACTION` on `link` with a 40 ms deadline (`POLL_MS`), following `get_config_on` semantics:
-/// 0-byte timeout keeps the connection and never trips the key circuit breaker; partial-frame timeout or
-/// malformed answer closes the connection; `ServerMsg::Config` updates `link.config` and `LAST_CONFIG` (WIN-W12 §1.3).
+/// Sends `T_MENU_ACTION` on `link` with `REPLY_MS` deadline: 0-byte timeout keeps the connection and never trips
+/// the key circuit breaker; partial-frame timeout or malformed answer closes the connection.
 #[cfg(test)]
 fn menu_action_on(link: &mut Link, action: proto::MenuAction) -> (Option<ClientConfig>, bool) {
     let (core, mut port) = WinPort::for_link(link);
     menu_action_conn(core, &mut port, action)
 }
 
-fn menu_action_with_prev_on(
-    link: &mut Link,
-    action: proto::MenuAction,
-) -> (Option<(Option<bool>, ClientConfig)>, bool) {
+fn menu_action_with_prev_on(link: &mut Link, action: proto::MenuAction) -> (Option<(bool, ClientConfig)>, bool) {
     let (core, mut port) = WinPort::for_link(link);
     menu_action_with_prev_conn(core, &mut port, action)
 }
 
 /// Sends a closed-enum taskbar/hotkey menu action (`T_MENU_ACTION`) to the host and returns
-/// `(prev_simplified, updated_config)`, capturing `prev_simplified` after `ready()` and before
-/// writing `T_MENU_ACTION`. Caller MUST hold zero `TextService` / `LangBarButton` `RefCell` borrows (WIN-W12 §1.3, S2, S8).
-#[cfg(windows)]
-pub fn menu_action_with_prev(action: proto::MenuAction) -> Option<(Option<bool>, ClientConfig)> {
-    if blocked() || !may_menu_action() || has_pending_key() {
-        return None;
-    }
-    if !ready() {
+/// `(prev_simplified, updated_config)`. Caller MUST hold zero `TextService` / `LangBarButton` `RefCell` borrows.
+pub fn menu_action_with_prev(action: proto::MenuAction) -> Option<(bool, ClientConfig)> {
+    if blocked() || !may_menu_action() || has_pending_key() || !ready() {
         return None;
     }
     LINK.try_with(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else { return None };
         let link = slot.as_mut()?;
-        if link.core.pending_key.is_some() {
-            return None;
-        }
         let (res, keep) = menu_action_with_prev_on(link, action);
         if !keep {
             *slot = None;
@@ -228,8 +210,6 @@ pub fn menu_action_with_prev(action: proto::MenuAction) -> Option<(Option<bool>,
 }
 
 /// Sends a closed-enum taskbar menu action (`T_MENU_ACTION`) to the host and returns the refreshed `ClientConfig`.
-/// Caller MUST hold zero `TextService` / `LangBarButton` `RefCell` borrows (WIN-W12 §1.3, S2, S8).
-#[cfg(windows)]
 pub fn menu_action(action: proto::MenuAction) -> Option<ClientConfig> {
     menu_action_with_prev(action).map(|(_, cfg)| cfg)
 }
@@ -239,26 +219,14 @@ fn call_msg(link: &mut Link, m: ClientMsg) -> Result<(Out, bool), Step> {
     core.call_msg(&mut port, m)
 }
 
-#[cfg(windows)]
-#[cfg_attr(not(test), allow(dead_code))]
-fn call(link: &mut Link, ctx: u64, k: Key, allow_learning: bool, left_context: &[u16]) -> Result<(Out, bool), Step> {
-    call_msg(link, ClientMsg::Key { ctx, key: k, allow_learning, left_context: left_context.to_vec() })
-}
-
-/// Mouse pick of candidate/prediction index `index` for `ctx` (WIN-W2 §1.3, WIN-W8 §1.3).
-/// Never reconnects on pipe failure (an open composition's host state cannot survive a dropped pipe);
-/// transient `ServerMsg::Busy` retries on the same live pipe inside the 500 ms `REPLY` deadline.
-#[cfg(windows)]
-pub fn pick(ctx: u64, index: u32) -> Reply {
+fn call_action(m: ClientMsg) -> Reply {
     if blocked() {
         return Reply::Pass;
     }
     LINK.try_with(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else { return Reply::Pass };
         let Some(link) = slot.as_mut() else { return Reply::Pass };
-        // ponytail: `true` keeps the host's write at its own gate AND `ctx_allow_learning` (the behaviour before PROTO 10);
-        // filling the gate sampled at the click is WIN-PICK-LEARN-1.
-        match call_msg(link, ClientMsg::Pick { ctx, index, allow_learning: true }) {
+        match call_msg(link, m) {
             Ok((o, keep)) => {
                 if !keep {
                     *slot = None;
@@ -278,35 +246,22 @@ pub fn pick(ctx: u64, index: u32) -> Reply {
     .unwrap_or(Reply::Pass)
 }
 
-/// Candidate page turn (`delta` ∈ {-1, +1}) for `ctx` (WIN-W8 §1.2, §1.3, W8-05).
-/// Never reconnects on pipe failure; transient `ServerMsg::Busy` retries on the same live pipe within `REPLY`;
-/// rejects any `delta` outside `{-1, 1}` locally before encoding.
-#[cfg(windows)]
+#[cfg(test)]
+fn call(link: &mut Link, ctx: u64, k: Key, allow_learning: bool, left_context: &[u16]) -> Result<(Out, bool), Step> {
+    call_msg(link, ClientMsg::Key { ctx, key: k, allow_learning, left_context: left_context.to_vec() })
+}
+
+/// Mouse pick of candidate/prediction index `index` for `ctx`; never reconnects on pipe failure.
+pub fn pick(ctx: u64, index: u32) -> Reply {
+    call_action(ClientMsg::Pick { ctx, index, allow_learning: true })
+}
+
+/// Candidate page turn (`delta` in {-1, +1}) for `ctx`; rejects out-of-range deltas locally.
 pub fn page(ctx: u64, delta: i8) -> Reply {
-    if blocked() || (delta != -1 && delta != 1) {
+    if delta != -1 && delta != 1 {
         return Reply::Pass;
     }
-    LINK.try_with(|cell| {
-        let Ok(mut slot) = cell.try_borrow_mut() else { return Reply::Pass };
-        let Some(link) = slot.as_mut() else { return Reply::Pass };
-        match call_msg(link, ClientMsg::Page { ctx, delta }) {
-            Ok((o, keep)) => {
-                if !keep {
-                    *slot = None;
-                }
-                Reply::Out(o)
-            }
-            Err(step) => {
-                *slot = None;
-                match step {
-                    Step::Write(e) | Step::Read { code: e, .. } => failed(e),
-                    Step::Answer(m) => refused(&m),
-                }
-                Reply::Pass
-            }
-        }
-    })
-    .unwrap_or(Reply::Pass)
+    call_action(ClientMsg::Page { ctx, delta })
 }
 
 /// One key for `ctx` (this thread's context; its meaning stays inside this connection). `composing`: this instance has a composition
@@ -405,36 +360,9 @@ pub fn transfer_pending_to_late() {
     });
 }
 
-/// Switches engine ASCII mode (`T_SET_ASCII`) for an open composition in `ctx` (WIN-W3 §1.2).
-/// Routes through `call_msg` so `version_mismatch` output sanitization and `EV_WAIT` apply.
-/// Never reconnects/retries on write failure because the host's composition state is gone if the pipe dropped.
-#[cfg(windows)]
+/// Switches engine ASCII mode (`T_SET_ASCII`) for an open composition in `ctx`; never reconnects on write failure.
 pub fn set_ascii(ctx: u64, on: bool) -> Reply {
-    if blocked() {
-        return Reply::Pass;
-    }
-    LINK.try_with(|cell| {
-        let Ok(mut slot) = cell.try_borrow_mut() else { return Reply::Pass };
-        let Some(link) = slot.as_mut() else { return Reply::Pass };
-        // ponytail: `true` as in `pick` (WIN-PICK-LEARN-1).
-        match call_msg(link, ClientMsg::SetAscii { ctx, on, allow_learning: true }) {
-            Ok((o, keep)) => {
-                if !keep {
-                    *slot = None;
-                }
-                Reply::Out(o)
-            }
-            Err(step) => {
-                *slot = None;
-                match step {
-                    Step::Write(e) | Step::Read { code: e, .. } => failed(e),
-                    Step::Answer(m) => refused(&m),
-                }
-                Reply::Pass
-            }
-        }
-    })
-    .unwrap_or(Reply::Pass)
+    call_action(ClientMsg::SetAscii { ctx, on, allow_learning: true })
 }
 
 /// Refreshes this thread's cached `ClientConfig` from the host if already connected (WIN-W1 §1.2, W1-05).

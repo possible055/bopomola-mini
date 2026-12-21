@@ -26,12 +26,6 @@ pub(crate) fn sanitize_mismatched_config(mut cfg: ClientConfig) -> ClientConfig 
     cfg
 }
 
-/// Pure token eligibility predicate matching host `startup::may_menu_action` (WIN-W12 S2):
-/// `!app_container && !restricted && integrity >= MEDIUM_RID (0x2000)`.
-pub(crate) const fn token_may_menu_action(app_container: bool, restricted: bool, integrity: u32) -> bool {
-    !app_container && !restricted && integrity >= 0x2000
-}
-
 /// Returns whether a polled `Out` snapshot is valid for `layout`:
 /// `proto::snapshot_ok(out)` must hold, and an open top-of-page candidate bar
 /// (`candidate_selected >= 0`) is allowed only for Flypy (`layout == 2`) and Pinyin (`layout == 3`).
@@ -80,8 +74,7 @@ pub(crate) fn apply_welcome(build_hash: u64, config: ClientConfig) -> (ClientCon
     (cfg, mismatch)
 }
 
-#[cfg(windows)]
-const MISMATCH_DIAG: &[u8] = b"shanjie_tip: build_hash mismatch; degrading candidate UI\0";
+const MISMATCH_DIAG: &[u8] = b"bopomola_mini_tip: build_hash mismatch; degrading candidate UI\0";
 
 pub(super) fn emit_build_mismatch_diag() {
     // SAFETY: static NUL-terminated ASCII literal with zero paths, user text, or build hashes (R2).

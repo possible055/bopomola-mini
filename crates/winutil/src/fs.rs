@@ -1,19 +1,22 @@
-//! Hardened Windows filesystem helpers (NUL-terminated UTF-16 paths, RAII handles/SDs,
-//! anti-reparse open, file/owner metadata, and bounded reads).
-
-use std::ffi::OsStr;
-use std::os::windows::ffi::OsStrExt;
+use std::ffi::{OsStr, OsString};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL};
-use windows::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
-use windows::Win32::Security::{OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID};
+use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL, HMODULE};
+use windows::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT,
+};
+use windows::Win32::Security::{
+    GetTokenInformation, TokenOwner, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, TOKEN_OWNER, TOKEN_QUERY,
+};
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, GetFileInformationByHandle, GetFileSizeEx, ReadFile, BY_HANDLE_FILE_INFORMATION,
+    CreateFileW, GetFileInformationByHandle, GetFileSizeEx, GetFileType, ReadFile, BY_HANDLE_FILE_INFORMATION,
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_SHARE_MODE, OPEN_EXISTING,
+    FILE_SHARE_MODE, FILE_TYPE_DISK, OPEN_EXISTING,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath, KF_FLAG_NO_PACKAGE_REDIRECTION};
 
 /// Owned Win32 `HANDLE` closed on drop.
@@ -110,14 +113,11 @@ pub fn read_bounded(h: HANDLE, max_bytes: usize) -> Option<Vec<u8>> {
     if unsafe { GetFileSizeEx(h, &mut size) }.is_err() || !(1..=max_bytes as i64).contains(&size) {
         return None;
     }
-    let cap = (size as usize).min(max_bytes) + 1;
+    let cap = (size as usize) + 1;
     let mut buf = vec![0u8; cap];
     let mut total = 0usize;
     loop {
         if total == buf.len() {
-            if total > max_bytes {
-                return None;
-            }
             let next_len = (buf.len() * 2).min(max_bytes + 1);
             buf.resize(next_len, 0);
         }
@@ -152,4 +152,84 @@ pub fn local_app_data_dir() -> Option<PathBuf> {
         s.map(PathBuf::from)
     }?;
     (!path.as_os_str().is_empty()).then_some(path)
+}
+
+pub fn module_path(module: Option<HMODULE>) -> Option<PathBuf> {
+    let mut cap = 512usize;
+    loop {
+        let mut buf = vec![0u16; cap];
+        // SAFETY: `buf` holds `cap` UTF-16 units; `GetModuleFileNameW` writes at most `cap`.
+        let n = unsafe { GetModuleFileNameW(module, &mut buf) } as usize;
+        if n == 0 {
+            return None;
+        }
+        if n < cap {
+            return Some(PathBuf::from(OsString::from_wide(&buf[..n])));
+        }
+        if cap >= 65_536 {
+            return None;
+        }
+        cap *= 2;
+    }
+}
+
+pub fn disk_file_info(h: HANDLE) -> Option<BY_HANDLE_FILE_INFORMATION> {
+    // SAFETY: valid open file or directory handle.
+    if unsafe { GetFileType(h) } != FILE_TYPE_DISK {
+        return None;
+    }
+    handle_file_info(h)
+}
+
+pub fn disk_dir_is_plain(h: HANDLE) -> bool {
+    // SAFETY: valid open file or directory handle.
+    let is_disk = unsafe { GetFileType(h) == FILE_TYPE_DISK };
+    is_disk && dir_is_plain(h)
+}
+
+pub struct CallerSids {
+    user: Vec<u8>,
+    owner: Vec<u8>,
+    user_str: String,
+}
+
+impl CallerSids {
+    pub fn current() -> Option<Self> {
+        let facts = crate::token::process_facts()?;
+        let user_str = crate::token::sid_string(&facts.user)?;
+        if !user_str.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return None;
+        }
+        let mut tok = HANDLE::default();
+        // SAFETY: current process pseudo-handle; closed by `_tok_guard`.
+        unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok) }.ok()?;
+        let _tok_guard = OwnedHandle(tok);
+        let mut needed = 0u32;
+        // SAFETY: size query.
+        let _ = unsafe { GetTokenInformation(tok, TokenOwner, None, 0, &mut needed) };
+        if needed == 0 {
+            return None;
+        }
+        let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
+        // SAFETY: 8-byte aligned buffer of size `needed`.
+        unsafe { GetTokenInformation(tok, TokenOwner, Some(buf.as_mut_ptr().cast()), needed, &mut needed) }.ok()?;
+        // SAFETY: kernel-populated `TOKEN_OWNER`.
+        let owner = unsafe { crate::token::sid_bytes((*buf.as_ptr().cast::<TOKEN_OWNER>()).Owner) }?;
+        Some(Self { user: facts.user, owner, user_str })
+    }
+
+    pub fn owns(&self, sid: &[u8]) -> bool {
+        sid == self.user.as_slice() || sid == self.owner.as_slice()
+    }
+
+    pub fn strict_sd(&self) -> Option<OwnedSd> {
+        let sddl: Vec<u16> = format!("D:P(A;;FA;;;{})(A;;FA;;;SY)", self.user_str).encode_utf16().chain([0]).collect();
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        // SAFETY: NUL-terminated SDDL; returned descriptor freed by `OwnedSd`.
+        unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(PCWSTR(sddl.as_ptr()), SDDL_REVISION_1, &mut sd, None)
+        }
+        .ok()?;
+        (!sd.0.is_null()).then_some(OwnedSd(sd))
+    }
 }

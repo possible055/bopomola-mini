@@ -9,19 +9,6 @@ use std::time::Duration;
 pub const REPLY_MS: u64 = 500;
 /// 5,000 ms maximum recovery window for an in-flight key (composing or idle first key) whose first 500 ms wait timed out with 0 bytes read.
 pub const PENDING_KEY_TIMEOUT_MS: u64 = PENDING_KEY_WINDOW_MS;
-pub const ERR_TIMEOUT_CODE: u32 = 1460;
-pub const ERR_BAD_DATA_CODE: u32 = 13;
-#[allow(dead_code)]
-pub const ERR_BROKEN_PIPE_CODE: u32 = 109;
-
-#[cfg(windows)]
-const _: () = {
-    assert!(ERR_TIMEOUT_CODE == ERR_TIMEOUT);
-    assert!(ERR_BAD_DATA_CODE == ERR_BAD_DATA);
-    assert!(ERR_BROKEN_PIPE_CODE == windows::Win32::Foundation::ERROR_BROKEN_PIPE.0);
-};
-
-#[cfg(windows)]
 pub(crate) const REPLY: Duration = Duration::from_millis(REPLY_MS);
 
 /// Portable per-connection protocol state shared between the Win32 `Link` and cross-platform state-machine tests.
@@ -58,7 +45,7 @@ impl ConnState {
 
     pub(crate) fn send(&mut self, port: &mut impl ClientPort, m: &ClientMsg, deadline_ms: u64) -> Result<u64, u32> {
         self.seq += 1;
-        let mut f = proto::encode_client(self.seq, m).ok_or(ERR_BAD_DATA_CODE)?;
+        let mut f = proto::encode_client(self.seq, m).ok_or(ERR_BAD_DATA)?;
         let res = port.write_frame(&f, deadline_ms);
         f.fill(0);
         std::hint::black_box(&f);
@@ -77,7 +64,7 @@ impl ConnState {
     ) -> Result<ServerMsg, (u32, usize)> {
         loop {
             let f = port.read_frame_counted(deadline_ms)?;
-            let bad = (ERR_BAD_DATA_CODE, f.len());
+            let bad = (ERR_BAD_DATA, f.len());
             let (s, m) = proto::decode_server(&f).ok_or(bad)?;
             match self.late.judge(s, seq) {
                 Seq::Mine => {}
@@ -110,7 +97,7 @@ impl ConnState {
                 port.on_refused(&m);
                 false
             }
-            Err((code, read)) => code == ERR_TIMEOUT_CODE && self.late.timed_out(seq, read),
+            Err((code, read)) => code == ERR_TIMEOUT && self.late.timed_out(seq, read),
         }
     }
 
@@ -179,10 +166,8 @@ pub(crate) enum Step {
 }
 
 /// Zeroes a temporary UTF-16 left-context buffer on every exit path (R2 / F5 defense-in-depth).
-#[cfg(windows)]
 pub(super) struct ZeroU16(pub(super) Vec<u16>);
 
-#[cfg(windows)]
 impl Drop for ZeroU16 {
     fn drop(&mut self) {
         self.0.fill(0);
@@ -213,8 +198,8 @@ pub(crate) fn menu_action_conn(
     if core.version_mismatch && action == proto::MenuAction::ToggleSimplifiedOutput {
         return (None, true);
     }
-    let deadline_ms = port.now_ms().saturating_add(POLL_MS);
-    let Ok(seq) = core.send(port, &ClientMsg::MenuAction { action: action as u8 }, deadline_ms) else {
+    let deadline_ms = port.now_ms().saturating_add(REPLY_MS);
+    let Ok(seq) = core.send(port, &ClientMsg::MenuAction { action }, deadline_ms) else {
         return (None, false);
     };
     match core.answer_counted(port, seq, deadline_ms) {
@@ -230,21 +215,21 @@ pub(crate) fn menu_action_conn(
             (None, false)
         }
         Err((code, read)) => {
-            let keep = code == ERR_TIMEOUT_CODE && core.late.timed_out(seq, read);
+            let keep = code == ERR_TIMEOUT && core.late.timed_out(seq, read);
             (None, keep)
         }
     }
 }
 
-/// Captures `prev_simplified = Some(core.config.simplified_output)` immediately before invoking
+/// Captures `prev_simplified = core.config.simplified_output` immediately before invoking
 /// `menu_action_conn`, allowing callers to distinguish a cold-start `1 -> 0` toggle from a `<150 ms`
 /// `MENU_WRITE_LAST` rate-limited no-op.
 pub(crate) fn menu_action_with_prev_conn(
     core: &mut ConnState,
     port: &mut impl ClientPort,
     action: proto::MenuAction,
-) -> (Option<(Option<bool>, ClientConfig)>, bool) {
-    let prev_simplified = Some(core.config.simplified_output);
+) -> (Option<(bool, ClientConfig)>, bool) {
+    let prev_simplified = core.config.simplified_output;
     let (cfg, keep) = menu_action_conn(core, port, action);
     (cfg.map(|c| (prev_simplified, c)), keep)
 }
@@ -326,7 +311,7 @@ pub(crate) fn poll_conn(core: &mut ConnState, port: &mut impl ClientPort, ctx: u
             Asked::Failed
         }
         Err((code, read)) => {
-            if code == ERR_TIMEOUT_CODE && core.late.timed_out(seq, read) {
+            if code == ERR_TIMEOUT && core.late.timed_out(seq, read) {
                 Asked::TimedOut
             } else {
                 Asked::Failed

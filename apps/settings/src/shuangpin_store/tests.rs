@@ -1,10 +1,7 @@
 mod paths;
 
 use super::imp::{create, import_in, installed_bytes_in, read_bounded, reset_in, store_in};
-use super::{
-    source_basename, ImportError, CUSTOM_FILE_NAME, MAX_BYTES, RESET_FILES_REMOVED, RESET_REGISTRY_WRITTEN,
-    TMP_FILE_NAME,
-};
+use super::{source_basename, ImportError, ResetOutcome, CUSTOM_FILE_NAME, MAX_BYTES, TMP_FILE_NAME};
 use bopomola_config::registry as reg;
 use bopomola_config::RegistryStore;
 use bopomola_winutil::fs::{self, OwnedSd};
@@ -316,7 +313,7 @@ fn destination_links_and_junctions_are_refused() {
     assert!(installed_bytes_in(&f.base, "ShanjieSp").is_none(), "a hard-linked .dat does not count as installed");
     assert_eq!(
         reset_in(&f.base, "ShanjieSp", f.hkcu.0, &f.reg_rel),
-        RESET_REGISTRY_WRITTEN,
+        ResetOutcome { registry_written: true, files_removed: false },
         "reset refuses to delete a hard-linked .dat"
     );
     assert!(f.dat().exists() && other.exists());
@@ -340,7 +337,7 @@ fn destination_links_and_junctions_are_refused() {
 /// missed the reset saw `(2, 1)` twice and kept the old file's scheme).
 #[test]
 fn reset_deletes_files_and_writes_microsoft_default() {
-    let all = RESET_REGISTRY_WRITTEN | RESET_FILES_REMOVED;
+    let all = ResetOutcome { registry_written: true, files_removed: true };
     let f = Fixture::new("reset");
     assert_eq!(reset_in(&f.base, "ShanjieSp", f.hkcu.0, &f.reg_rel), all, "nothing stored: success");
     let src = f.src("a.json", SHANJIE_JSON.as_bytes());

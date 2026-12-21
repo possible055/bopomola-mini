@@ -523,9 +523,6 @@ fn split_rule_args(rest: &str, sep: char, n_args: usize) -> Result<Vec<&str>, Sc
 }
 
 fn compile_rime_rule(raw: &str, scratch: &mut PikeVmScratch, steps: &mut usize) -> Result<RimeRule, SchemeError> {
-    if raw.len() > MAX_RIME_RULE_BYTES {
-        return Err(SchemeError::Invalid);
-    }
     let op_len = raw.bytes().take_while(|b| b.is_ascii_lowercase()).count();
     if op_len == 0 {
         return Err(SchemeError::Invalid);
@@ -635,9 +632,6 @@ fn eval_rime_syllable(
                         Some(replaced) => replaced,
                         None => f,
                     };
-                    if out.len() > MAX_SYL_BYTES {
-                        return Err(SchemeError::Invalid);
-                    }
                     if !next.contains(&out) {
                         next.push(out);
                     }
@@ -654,9 +648,6 @@ fn eval_rime_syllable(
                         next.push(f.clone());
                     }
                     if let Some(derived) = re.replace_all(&f, repl, MAX_SYL_BYTES, scratch, steps, MAX_ALGEBRA_STEPS)? {
-                        if derived.len() > MAX_SYL_BYTES {
-                            return Err(SchemeError::Invalid);
-                        }
                         if !next.contains(&derived) {
                             if next.len() >= MAX_DERIVATIONS_PER_SYL {
                                 return Err(SchemeError::Invalid);

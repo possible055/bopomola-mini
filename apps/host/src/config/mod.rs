@@ -1,10 +1,7 @@
-//! Single translation point from `config::Settings` to engine (`BuildConfig`, `LiveConfig`)
-//! and wire (`ClientConfig`) types.
-
 pub mod profile;
 pub mod shuangpin;
 
-use bopomola_config::{Settings, PACK_ALL_MASK};
+use bopomola_config::Settings;
 use bopomola_engine::api::{
     BuildConfig, CandidateConfig, EnglishConfig, KeyConfig, LiveConfig, PunctConfig, ToleranceConfig,
 };
@@ -101,20 +98,19 @@ pub fn map_settings(
     rerank_levels_mask: u8,
     learning_status_flags: u8,
 ) -> (BuildConfig, LiveConfig, ClientConfig) {
-    let build = BuildConfig::new(layout_of(s.layout), s.packs_mask() & PACK_ALL_MASK);
+    let build = BuildConfig::new(layout_of(s.layout), s.packs_mask());
+    let punct_layout = match s.punct_layout {
+        0 | 1 | 3 => s.punct_layout,
+        _ => 0,
+    };
+    let half_punct_mask = s.effective_half_punct_mask();
     let live = LiveConfig {
         keys: KeyConfig {
             key_scheme: u32::from(s.key_scheme.min(1)),
             space_behavior: u32::from(s.space_behavior.min(2)),
             ctrl_punct: s.ctrl_punct,
         },
-        punct: PunctConfig {
-            punct_layout: match s.punct_layout {
-                0 | 1 | 3 => u32::from(s.punct_layout),
-                _ => 0,
-            },
-            half_punct_mask: s.effective_half_punct_mask(),
-        },
+        punct: PunctConfig { punct_layout: u32::from(punct_layout), half_punct_mask },
         candidates: CandidateConfig {
             vertical: s.candidate_vertical,
             forward: s.candidate_forward,
@@ -141,11 +137,8 @@ pub fn map_settings(
         config_gen,
         key_scheme: s.key_scheme.min(1),
         layout: build.layout as u8,
-        punct_layout: match s.punct_layout {
-            0 | 1 | 3 => s.punct_layout,
-            _ => 0,
-        },
-        half_punct_mask: s.effective_half_punct_mask(),
+        punct_layout,
+        half_punct_mask,
         english: s.english,
         shift_toggle: s.shift_toggle,
         shift_side: s.shift_side.min(2),

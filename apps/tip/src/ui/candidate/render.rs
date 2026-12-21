@@ -32,6 +32,19 @@ pub(crate) fn visible_bounds(len: usize, selected: usize) -> Option<(usize, usiz
     Some((count, selected.min(count - 1)))
 }
 
+fn visible_slice(items: &[Vec<u16>], selected: Option<usize>) -> Option<(&[Vec<u16>], Option<usize>)> {
+    match selected {
+        Some(sel) => {
+            let (c, s) = visible_bounds(items.len(), sel)?;
+            Some((&items[..c], Some(s)))
+        }
+        None => {
+            let c = items.len().min(MAX_VISIBLE_ROWS);
+            (c > 0).then_some((&items[..c], None))
+        }
+    }
+}
+
 const TRIM: DWRITE_TRIMMING =
     DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
 
@@ -88,7 +101,7 @@ static PREWARM: Once = Once::new();
 /// path that runs before a connection was attempted (for example `ActivateEx`).
 pub fn prewarm() {
     PREWARM.call_once(|| {
-        let _ = std::thread::Builder::new().name("shanjie-cand-warm".into()).spawn(|| {
+        let _ = std::thread::Builder::new().name("bopomola-cand-warm".into()).spawn(|| {
             guard::run((), warm, || ());
         });
     });
@@ -425,6 +438,75 @@ fn draw_cand_layout(
     Some(frame)
 }
 
+struct PredCell {
+    block: Rect,
+    text_x: i32,
+    top: f32,
+    label_x: Option<i32>,
+    label_w: i32,
+    row_h: i32,
+    label: Option<[u16; 1]>,
+}
+
+fn draw_pred_frame(
+    style: &DrawStyle<'_>,
+    (width, height): (i32, i32),
+    cells: &[PredCell],
+    layouts: &[IDWriteTextLayout],
+    number_format: &IDWriteTextFormat,
+    selected: Option<usize>,
+    hover: Option<HitTarget>,
+) -> Option<(Frame, Vec<HitRegion>)> {
+    let (d2d, dw, m, theme, opts) = (style.d2d, style.dw, style.m, style.theme, style.opts);
+    let frame = Frame::new(width, height)?;
+    // SAFETY: software DC render target bound to `frame.dc` for this function; resources dropped before `frame`.
+    unsafe {
+        let rt = d2d.CreateDCRenderTarget(&style.props).ok()?;
+        rt.BindDC(frame.dc, &RECT { left: 0, top: 0, right: frame.w, bottom: frame.h }).ok()?;
+        rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        let brush: ID2D1SolidColorBrush = rt.CreateSolidColorBrush(&color(theme.border), None).ok()?;
+        rt.BeginDraw();
+        rt.Clear(Some(&D2D1_COLOR_F::default()));
+        let outer = Rect { left: 0, top: 0, right: width, bottom: height };
+        rt.FillRoundedRectangle(&rounded(outer, m.window_radius), &brush);
+        brush.SetColor(&color(theme.window));
+        let inner = Rect { left: m.border, top: m.border, right: width - m.border, bottom: height - m.border };
+        rt.FillRoundedRectangle(&rounded(inner, (m.window_radius - m.border).max(0)), &brush);
+        for (i, cell) in cells.iter().enumerate() {
+            let on = selected == Some(i);
+            let hovered = !on && hover == Some(HitTarget::Item(i));
+            if on {
+                brush.SetColor(&color(theme.selected));
+                rt.FillRoundedRectangle(&rounded(cell.block, m.block_radius), &brush);
+                let mid = (cell.block.top + cell.block.bottom) / 2;
+                let bar = Rect {
+                    left: cell.block.left,
+                    top: mid - m.bar_h / 2,
+                    right: cell.block.left + m.bar_w,
+                    bottom: mid - m.bar_h / 2 + m.bar_h,
+                };
+                brush.SetColor(&color(theme.bar));
+                rt.FillRoundedRectangle(&rounded(bar, m.bar_w / 2), &brush);
+            } else if hovered {
+                brush.SetColor(&color(theme.hover));
+                rt.FillRoundedRectangle(&rounded(cell.block, m.block_radius), &brush);
+            }
+            if let (Some(lx), Some(ch)) = (cell.label_x, cell.label) {
+                if let Some(n) = layout_text(dw, &ch, number_format, cell.label_w, cell.row_h) {
+                    brush.SetColor(&color(if on { theme.number_selected } else { theme.number }));
+                    rt.DrawTextLayout(origin(lx as f32, cell.top), &n, &brush, opts);
+                }
+            }
+            brush.SetColor(&color(theme.text));
+            rt.DrawTextLayout(origin(cell.text_x as f32, cell.top), &layouts[i], &brush, opts);
+        }
+        rt.EndDraw(None, None).ok()?;
+    }
+    let regions =
+        cells.iter().enumerate().map(|(i, c)| HitRegion { rect: c.block, target: HitTarget::Item(i) }).collect();
+    Some((frame, regions))
+}
+
 /// Draws any of the 6 modes (4 candidate geometries + 2 prediction bar modes) and returns `(frame, hit_regions)`.
 pub(super) fn draw_mode(
     d2d: &ID2D1Factory,
@@ -442,20 +524,7 @@ pub(super) fn draw_mode(
     match mode {
         Mode::VerticalCand => {
             let cap = m.text_width((work_w / 2).min(MAX_FRAME_DIM));
-            let (count, selected) = match selected {
-                Some(sel) => {
-                    let (c, s) = visible_bounds(items.len(), sel)?;
-                    (c, Some(s))
-                }
-                None => {
-                    let c = items.len().min(MAX_VISIBLE_ROWS);
-                    if c == 0 {
-                        return None;
-                    }
-                    (c, None)
-                }
-            };
-            let slice = &items[..count];
+            let (slice, selected) = visible_slice(items, selected)?;
             let mut layouts: Vec<IDWriteTextLayout> =
                 slice.iter().map(|t| layout_text(dw, t, &text_format, cap, m.row)).collect::<Option<_>>()?;
             let mut widest = 0i32;
@@ -489,20 +558,7 @@ pub(super) fn draw_mode(
         }
         Mode::HorizontalCand => {
             let max_measure = (work_w / 2).max(m.min_width).min(MAX_FRAME_DIM);
-            let (count, selected) = match selected {
-                Some(sel) => {
-                    let (c, s) = visible_bounds(items.len(), sel)?;
-                    (c, Some(s))
-                }
-                None => {
-                    let c = items.len().min(MAX_VISIBLE_ROWS);
-                    if c == 0 {
-                        return None;
-                    }
-                    (c, None)
-                }
-            };
-            let slice = &items[..count];
+            let (slice, selected) = visible_slice(items, selected)?;
             let mut raw_widths = Vec::with_capacity(slice.len());
             let mut layouts = Vec::with_capacity(slice.len());
             for t in slice {
@@ -539,20 +595,7 @@ pub(super) fn draw_mode(
         }
         Mode::VerticalPred => {
             let cap = m.text_width((work_w / 2).min(MAX_FRAME_DIM));
-            let (count, selected) = match selected {
-                Some(sel) => {
-                    let (c, s) = visible_bounds(items.len(), sel)?;
-                    (c, Some(s))
-                }
-                None => {
-                    let c = items.len().min(MAX_VISIBLE_ROWS);
-                    if c == 0 {
-                        return None;
-                    }
-                    (c, None)
-                }
-            };
-            let visible = &items[..count];
+            let (visible, selected) = visible_slice(items, selected)?;
             let layouts: Vec<IDWriteTextLayout> =
                 visible.iter().map(|t| layout_text(dw, t, &text_format, cap, m.row)).collect::<Option<_>>()?;
             let mut widest = 0i32;
@@ -560,75 +603,25 @@ pub(super) fn draw_mode(
                 widest = widest.max(measure_width(l)?);
             }
             let (width, height, cells) = layout::layout_vertical(m, visible.len(), widest, work_w);
-            let frame = Frame::new(width, height)?;
-            // SAFETY: software DC render target bound to `frame.dc` for this function.
-            unsafe {
-                let rt = d2d.CreateDCRenderTarget(&props).ok()?;
-                rt.BindDC(frame.dc, &RECT { left: 0, top: 0, right: frame.w, bottom: frame.h }).ok()?;
-                rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-                let brush: ID2D1SolidColorBrush = rt.CreateSolidColorBrush(&color(theme.border), None).ok()?;
-                rt.BeginDraw();
-                rt.Clear(Some(&D2D1_COLOR_F::default()));
-                let outer = Rect { left: 0, top: 0, right: width, bottom: height };
-                rt.FillRoundedRectangle(&rounded(outer, m.window_radius), &brush);
-                brush.SetColor(&color(theme.window));
-                let inner = Rect { left: m.border, top: m.border, right: width - m.border, bottom: height - m.border };
-                rt.FillRoundedRectangle(&rounded(inner, (m.window_radius - m.border).max(0)), &brush);
-                let passive = selected.is_none();
-                for (i, l) in layouts.iter().enumerate() {
-                    let block = cells[i];
-                    let on = selected == Some(i);
-                    let hovered = !on && hover == Some(HitTarget::Item(i));
-                    if on {
-                        brush.SetColor(&color(theme.selected));
-                        rt.FillRoundedRectangle(&rounded(block, m.block_radius), &brush);
-                        let mid = (block.top + block.bottom) / 2;
-                        let bar = Rect {
-                            left: block.left,
-                            top: mid - m.bar_h / 2,
-                            right: block.left + m.bar_w,
-                            bottom: mid - m.bar_h / 2 + m.bar_h,
-                        };
-                        brush.SetColor(&color(theme.bar));
-                        rt.FillRoundedRectangle(&rounded(bar, m.bar_w / 2), &brush);
-                    } else if hovered {
-                        brush.SetColor(&color(theme.hover));
-                        rt.FillRoundedRectangle(&rounded(block, m.block_radius), &brush);
-                    }
-                    let top = m.row_top(i) as f32;
-                    let label: Option<[u16; 1]> =
-                        if passive { (i == 0).then_some(TAB_GLYPH) } else { candidate_digit_label(i) };
-                    if let Some(ch) = label {
-                        if let Some(n) = layout_text(dw, &ch, &number_format, m.text_x - m.number_x, m.row) {
-                            brush.SetColor(&color(if on { theme.number_selected } else { theme.number }));
-                            rt.DrawTextLayout(origin((block.left + m.number_x) as f32, top), &n, &brush, opts);
-                        }
-                    }
-                    brush.SetColor(&color(theme.text));
-                    rt.DrawTextLayout(origin((block.left + m.text_x) as f32, top), l, &brush, opts);
-                }
-                rt.EndDraw(None, None).ok()?;
-            }
-            let regions =
-                cells.into_iter().enumerate().map(|(i, rect)| HitRegion { rect, target: HitTarget::Item(i) }).collect();
-            Some((frame, regions))
+            let passive = selected.is_none();
+            let pred_cells: Vec<PredCell> = cells
+                .into_iter()
+                .enumerate()
+                .map(|(i, block)| PredCell {
+                    block,
+                    text_x: block.left + m.text_x,
+                    top: m.row_top(i) as f32,
+                    label_x: Some(block.left + m.number_x),
+                    label_w: m.text_x - m.number_x,
+                    row_h: m.row,
+                    label: if passive { (i == 0).then_some(TAB_GLYPH) } else { candidate_digit_label(i) },
+                })
+                .collect();
+            draw_pred_frame(&style, (width, height), &pred_cells, &layouts, &number_format, selected, hover)
         }
         Mode::HorizontalPred => {
             let max_measure = (work_w / 2).max(m.min_width).min(MAX_FRAME_DIM);
-            let (count, selected) = match selected {
-                Some(sel) => {
-                    let (c, s) = visible_bounds(items.len(), sel)?;
-                    (c, Some(s))
-                }
-                None => {
-                    let c = items.len().min(MAX_VISIBLE_ROWS);
-                    if c == 0 {
-                        return None;
-                    }
-                    (c, None)
-                }
-            };
-            let visible = &items[..count];
+            let (visible, selected) = visible_slice(items, selected)?;
             let mut raw_widths = Vec::with_capacity(visible.len());
             let mut layouts = Vec::with_capacity(visible.len());
             for t in visible {
@@ -643,60 +636,20 @@ pub(super) fn draw_mode(
                     layouts[i] = layout_text(dw, &visible[i], &text_format, hc.text_w, m.block_h)?;
                 }
             }
-            let frame = Frame::new(width, height)?;
-            // SAFETY: software DC render target bound to `frame.dc` for this function.
-            unsafe {
-                let rt = d2d.CreateDCRenderTarget(&props).ok()?;
-                rt.BindDC(frame.dc, &RECT { left: 0, top: 0, right: frame.w, bottom: frame.h }).ok()?;
-                rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-                let brush: ID2D1SolidColorBrush = rt.CreateSolidColorBrush(&color(theme.border), None).ok()?;
-                rt.BeginDraw();
-                rt.Clear(Some(&D2D1_COLOR_F::default()));
-                let outer = Rect { left: 0, top: 0, right: width, bottom: height };
-                rt.FillRoundedRectangle(&rounded(outer, m.window_radius), &brush);
-                brush.SetColor(&color(theme.window));
-                let inner = Rect { left: m.border, top: m.border, right: width - m.border, bottom: height - m.border };
-                rt.FillRoundedRectangle(&rounded(inner, (m.window_radius - m.border).max(0)), &brush);
-                for (i, hc) in hcells.iter().enumerate() {
-                    let on = selected == Some(i);
-                    let hovered = !on && hover == Some(HitTarget::Item(i));
-                    if on {
-                        brush.SetColor(&color(theme.selected));
-                        rt.FillRoundedRectangle(&rounded(hc.block, m.block_radius), &brush);
-                        let mid = (hc.block.top + hc.block.bottom) / 2;
-                        let bar = Rect {
-                            left: hc.block.left,
-                            top: mid - m.bar_h / 2,
-                            right: hc.block.left + m.bar_w,
-                            bottom: mid - m.bar_h / 2 + m.bar_h,
-                        };
-                        brush.SetColor(&color(theme.bar));
-                        rt.FillRoundedRectangle(&rounded(bar, m.bar_w / 2), &brush);
-                    } else if hovered {
-                        brush.SetColor(&color(theme.hover));
-                        rt.FillRoundedRectangle(&rounded(hc.block, m.block_radius), &brush);
-                    }
-                    let top = hc.block.top as f32;
-                    if let Some(lx) = hc.label_x {
-                        let label = if entered { candidate_digit_label(i) } else { Some(TAB_GLYPH) };
-                        if let Some(ch) = label {
-                            if let Some(n) = layout_text(dw, &ch, &number_format, m.horiz_num_w, m.block_h) {
-                                brush.SetColor(&color(if on { theme.number_selected } else { theme.number }));
-                                rt.DrawTextLayout(origin(lx as f32, top), &n, &brush, opts);
-                            }
-                        }
-                    }
-                    brush.SetColor(&color(theme.text));
-                    rt.DrawTextLayout(origin(hc.text_x as f32, top), &layouts[i], &brush, opts);
-                }
-                rt.EndDraw(None, None).ok()?;
-            }
-            let regions = hcells
+            let pred_cells: Vec<PredCell> = hcells
                 .into_iter()
                 .enumerate()
-                .map(|(i, c)| HitRegion { rect: c.block, target: HitTarget::Item(i) })
+                .map(|(i, hc)| PredCell {
+                    block: hc.block,
+                    text_x: hc.text_x,
+                    top: hc.block.top as f32,
+                    label_x: hc.label_x,
+                    label_w: m.horiz_num_w,
+                    row_h: m.block_h,
+                    label: if entered { candidate_digit_label(i) } else { Some(TAB_GLYPH) },
+                })
                 .collect();
-            Some((frame, regions))
+            draw_pred_frame(&style, (width, height), &pred_cells, &layouts, &number_format, selected, hover)
         }
     }
 }

@@ -3,7 +3,7 @@ use super::mode::{
     GUID_PRESERVEDKEY_SIMPLIFIED, GUID_PRESERVEDKEY_SIMPLIFIED_UP, SIMPLIFIED_PRESERVED_KEY,
     SIMPLIFIED_PRESERVED_KEY_UP,
 };
-use super::{ctx_id, flag, keyboard_elsewhere_now, TextService_Impl};
+use super::{ctx_id, keyboard_elsewhere_now, TextService_Impl};
 use crate::document::display::{DisplayEnum, DisplayInfo};
 use crate::document::doc;
 use crate::guard;
@@ -82,7 +82,7 @@ impl TextService_Impl {
             let cats: ITfCategoryMgr = CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)?;
             self.atom.set(cats.RegisterGUID(&DISPLAY_ATTR_COMPOSING)?);
             self.atom_active.set(cats.RegisterGUID(&DISPLAY_ATTR_ACTIVE)?);
-            Self::set_open(mgr, tid);
+            self.set_open_val(mgr, tid, true);
             self.last_openclose.set(true);
             if let Ok(cm) = mgr.cast::<ITfCompartmentMgr>() {
                 if let Ok(comp) = cm.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE) {
@@ -100,21 +100,9 @@ impl TextService_Impl {
         Ok(())
     }
 
-    fn set_open(mgr: &ITfThreadMgr, tid: u32) -> bool {
-        let Ok(cm) = mgr.cast::<ITfCompartmentMgr>() else { return false };
-        let was_closed = flag(&cm, &GUID_COMPARTMENT_KEYBOARD_OPENCLOSE) == Some(false);
-        // SAFETY: live interfaces; a failure leaves the compartment as it was.
-        unsafe {
-            if let Ok(c) = cm.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE) {
-                let _ = c.SetValue(tid, &VARIANT::from(1i32));
-            }
-        }
-        was_closed
-    }
-
     /// Writes `GUID_COMPARTMENT_KEYBOARD_OPENCLOSE` (`1` or `0`) under a re-entrancy guard on
-    /// `reconciling_openclose`, returning whether the compartment previously read closed.
-    pub(in crate::com::service) fn set_open_val(&self, mgr: &ITfThreadMgr, tid: u32, open: bool) -> bool {
+    /// `reconciling_openclose`.
+    pub(in crate::com::service) fn set_open_val(&self, mgr: &ITfThreadMgr, tid: u32, open: bool) {
         struct ReconcileGuard<'a>(&'a Cell<bool>, bool);
         impl Drop for ReconcileGuard<'_> {
             fn drop(&mut self) {
@@ -122,8 +110,7 @@ impl TextService_Impl {
             }
         }
         let _guard = ReconcileGuard(&self.reconciling_openclose, self.reconciling_openclose.replace(true));
-        let Ok(cm) = mgr.cast::<ITfCompartmentMgr>() else { return false };
-        let was_closed = flag(&cm, &GUID_COMPARTMENT_KEYBOARD_OPENCLOSE) == Some(false);
+        let Ok(cm) = mgr.cast::<ITfCompartmentMgr>() else { return };
         // SAFETY: live interfaces; a failure leaves the compartment as it was.
         let wrote_ok = unsafe {
             cm.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)
@@ -134,7 +121,6 @@ impl TextService_Impl {
             self.last_openclose.set(open);
             self.unattributed_close.set(false);
         }
-        was_closed
     }
 
     /// Reads `GUID_COMPARTMENT_KEYBOARD_OPENCLOSE` and reconciles `ascii_dims` + taskbar icon
@@ -163,7 +149,7 @@ impl TextService_Impl {
         }
         if self.keyboard_open() && self.focused_dim().is_some_and(|d| self.is_ascii_dim(&d)) {
             if let Some(mgr) = self.thread_mgr.borrow().clone() {
-                let _ = self.set_open_val(&mgr, self.tid.get(), false);
+                self.set_open_val(&mgr, self.tid.get(), false);
             }
         }
     }
@@ -184,11 +170,11 @@ impl TextService_Impl {
         if new {
             let _ = self.remove_ascii_dim(&d);
             self.seen_dims.borrow_mut().push(d);
-            let _ = self.set_open_val(&m, self.tid.get(), true);
+            self.set_open_val(&m, self.tid.get(), true);
         } else if sync_existing_doc {
             let want_open = !self.is_ascii_dim(&d);
             if self.keyboard_open() != want_open {
-                let _ = self.set_open_val(&m, self.tid.get(), want_open);
+                self.set_open_val(&m, self.tid.get(), want_open);
             } else {
                 self.last_openclose.set(want_open);
                 self.unattributed_close.set(false);

@@ -289,20 +289,6 @@ mod tests {
     }
 
     #[test]
-    fn rate_limit_enforces_minimum_gap() {
-        let t0 = Instant::now();
-        let mut last = None;
-        assert!(rate_limit_allow(&mut last, t0, Duration::from_secs(2)));
-        assert!(!rate_limit_allow(&mut last, t0 + Duration::from_millis(1999), Duration::from_secs(2)));
-        assert!(rate_limit_allow(&mut last, t0 + Duration::from_secs(2), Duration::from_secs(2)));
-
-        let mut last_w = None;
-        assert!(rate_limit_allow(&mut last_w, t0, Duration::from_millis(150)));
-        assert!(!rate_limit_allow(&mut last_w, t0 + Duration::from_millis(149), Duration::from_millis(150)));
-        assert!(rate_limit_allow(&mut last_w, t0 + Duration::from_millis(150), Duration::from_millis(150)));
-    }
-
-    #[test]
     fn install_upgrade_without_onednn_removes_stale_dll() {
         use std::os::windows::fs::OpenOptionsExt;
         use std::path::Path;

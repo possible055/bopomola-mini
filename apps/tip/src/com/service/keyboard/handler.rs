@@ -15,6 +15,7 @@ use crate::input::keys::{self, map_key, may_eat, Mods};
 use crate::input::leftctx;
 use crate::input::shift_tap;
 use crate::link::client::{self, Reply};
+use crate::tsf::same_com_identity;
 use crate::ui::candidate as cand;
 use crate::ui::modehint;
 use std::cell::Cell;
@@ -468,7 +469,7 @@ impl TextService_Impl {
         let granted = doc::request(&ctx, tid, doc::SYNC_WRITE, move |ec| {
             let svc = svc.get();
             let comp_range = svc.comp.borrow().as_ref().and_then(|c| {
-                if c.ctx.as_raw() != ctx2.as_raw() {
+                if !same_com_identity(&c.ctx, &ctx2) {
                     return None;
                 }
                 // SAFETY: live composition verified to belong to `ctx2` in `ec`.

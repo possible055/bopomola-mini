@@ -364,11 +364,6 @@ impl ShuangpinScheme {
         self.parse_syllable(first, ';').is_some()
     }
 
-    /// Exact structural equality over `(pairs, initials, zero_starts)`, ignoring `gen`.
-    pub fn equivalent_to(&self, other: &Self) -> bool {
-        self.initials == other.initials && self.zero_starts == other.zero_starts && self.pairs == other.pairs
-    }
-
     /// Number of active 2-key pairs in this scheme.
     pub fn pair_count(&self) -> usize {
         self.pairs.iter().flat_map(|r| r.iter()).filter(|s| s.len > 0).count()
@@ -404,16 +399,6 @@ impl ShuangpinScheme {
                 }
             })
         })
-    }
-
-    /// Iterates active `(key, initial_bopo)` mappings in sorted key order.
-    pub fn iter_initials(&self) -> impl Iterator<Item = (char, &'static str)> + '_ {
-        self.initials.iter().enumerate().filter_map(|(i, b)| b.map(|s| ((b'a' + i as u8) as char, s)))
-    }
-
-    /// Iterates active zero-start keys in sorted order.
-    pub fn iter_zero_starts(&self) -> impl Iterator<Item = char> + '_ {
-        self.zero_starts.iter().enumerate().filter_map(|(i, &on)| on.then_some((b'a' + i as u8) as char))
     }
 }
 

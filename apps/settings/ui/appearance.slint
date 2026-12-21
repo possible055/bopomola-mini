@@ -5,6 +5,8 @@ import { PageHeader, SectionCard, RowDivider, SettingRow, M3Switch } from "compo
 export component AppearancePage inherits ScrollView {
     horizontal-scrollbar-policy: always-off;
 
+    in property <int> layout-idx: 0;
+    in property <int> key-scheme-idx: 1;
     in-out property <bool> candidate-vertical: true;
     in-out property <bool> candidate-forward: false;
     in-out property <int> candidate-size-idx: 0;
@@ -43,9 +45,11 @@ export component AppearancePage inherits ScrollView {
 
             SettingRow {
                 title: "依游標向後選詞";
-                subtitle: "改選游標後方的字詞";
+                subtitle: "限注音排列搭配 macOS 按鍵習慣（微軟新注音固定向後選詞）";
+                enabled: (root.layout-idx == 0 || root.layout-idx == 1) && root.key-scheme-idx == 0;
 
                 M3Switch {
+                    enabled: (root.layout-idx == 0 || root.layout-idx == 1) && root.key-scheme-idx == 0;
                     checked <=> root.candidate-forward;
                     toggled => { root.set-bool("candidate_forward", root.candidate-forward); }
                 }

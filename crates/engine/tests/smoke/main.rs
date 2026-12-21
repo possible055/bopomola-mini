@@ -193,10 +193,10 @@ fn api_live_config_apply_and_apply_changes_update_behavior() {
     assert_eq!(engine.key(Key::ch(',', MOD_CONTROL)).unwrap().preedit, "，");
     engine.reset(ResetMode::Discard);
 
-    // Removed Chewing scheme 2 is rejected as a no-op, leaving scheme 1 active.
+    // Removed Chewing scheme 2 is rejected with an error, leaving scheme 1 active.
     let mut bad = live2.clone();
     bad.keys.key_scheme = 2;
-    engine.apply_changes(&live2, &bad).unwrap();
+    assert!(matches!(engine.apply_changes(&live2, &bad), Err(bopomola_engine::engine::EngineError::Internal)));
     assert_eq!(engine.key(Key::ch(',', MOD_CONTROL)).unwrap().preedit, "，");
 }
 

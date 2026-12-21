@@ -93,22 +93,6 @@ impl EnglishTable {
         self.0.get(e)
     }
 
-    /// An estimate of the table's heap bytes (`core_size` prints it): the outer map's buckets and keys, then each row's map the same way; and
-    /// the count of English words and of (e, w) rows.
-    #[cfg(test)]
-    pub(crate) fn heap_bytes(&self) -> (usize, usize, usize) {
-        // hashbrown: buckets = next power of two of capacity·8/7 (at least 4), one control byte each plus 16; the keys' heap bytes.
-        fn map<V>(m: &HashMap<String, V>) -> usize {
-            let buckets = if m.is_empty() { 0 } else { (m.capacity() * 8 / 7).next_power_of_two().max(4) };
-            buckets * (std::mem::size_of::<(String, V)>() + 1) + 16 + m.keys().map(|k| k.capacity()).sum::<usize>()
-        }
-        (
-            map(&self.0) + self.0.values().map(|f| map(&f.w)).sum::<usize>(),
-            self.0.len(),
-            self.0.values().map(|f| f.w.len()).sum(),
-        )
-    }
-
     /// Every word any row holds: what the word-reading cache is built for.
     pub fn all_words(&self) -> HashSet<&str> {
         self.0.values().flat_map(Followers::words).collect()

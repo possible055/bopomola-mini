@@ -529,13 +529,13 @@ fn menu_action_updates_config_and_zero_byte_timeout_preserves_link() {
     let req_frame = server.read_frame(soon()).expect("server reads T_MENU_ACTION request");
     assert!(matches!(
         proto::decode_client(&req_frame),
-        Some((1, ClientMsg::MenuAction { action })) if action == MenuAction::TogglePrediction as u8
+        Some((1, ClientMsg::MenuAction { action: MenuAction::TogglePrediction }))
     ));
 
-    // 2. 0-byte timeout (server does not answer within 40 ms): returns (None, true) and does NOT trip TIMEOUTS breaker.
+    // 2. 0-byte timeout (server does not answer within REPLY_MS): returns (None, true) and does NOT trip TIMEOUTS breaker.
     let before_timeouts = super::super::TIMEOUTS.load(std::sync::atomic::Ordering::Relaxed);
     let (ok2, keep2) = super::super::menu_action_on(&mut l, MenuAction::OpenSettings);
-    assert!(ok2.is_none() && keep2, "0-byte 40ms timeout must preserve link");
+    assert!(ok2.is_none() && keep2, "0-byte timeout must preserve link");
     assert_eq!(
         super::super::TIMEOUTS.load(std::sync::atomic::Ordering::Relaxed),
         before_timeouts,

@@ -30,10 +30,14 @@ impl InputService {
         let mut rebuilt_engine = false;
         let mut rebuild_us = 0u64;
         let mut installed_immediately = false;
-        let shuangpin = resolve_shuangpin(&next, self.shuangpin_loader.as_deref());
         let (old_live, old_settings) = {
             let g = self.config.read().unwrap_or_else(PoisonError::into_inner);
             (g.live.clone(), g.settings.clone())
+        };
+        let shuangpin = if old_settings.affects_shuangpin(&next) {
+            resolve_shuangpin(&next, self.shuangpin_loader.as_deref())
+        } else {
+            Arc::clone(&old_live.shuangpin)
         };
         let (new_build, new_live, mut next_client) =
             config::map_settings(&next, shuangpin, old_live.profile, 0, 0, LEARNING_STATUS_UNAVAILABLE);
@@ -128,7 +132,6 @@ impl InputService {
                                 if need_live {
                                     self.apply_live_changes_locked(&mut slot, &old_live, &new_live, true);
                                 }
-                                self.apply_forced_profile(&mut slot, next.profile_mode);
                                 (None, None, simp, slot.meta())
                             }
                         };
@@ -142,7 +145,8 @@ impl InputService {
         };
 
         if rebuild_failed {
-            copy_build_settings(&mut next, &old_settings);
+            next.layout = old_settings.layout;
+            next.copy_pack_flags_from(&old_settings);
         }
 
         let mut cfg = self.config.write().unwrap_or_else(PoisonError::into_inner);
@@ -269,19 +273,6 @@ fn install_engine(slot: &mut EngineSlot, mut new: PendingEngine) -> Engine {
     slot.rerank_levels_mask = new.rerank_levels_mask;
     slot.engine_rev += 1;
     std::mem::replace(&mut slot.engine, new.engine)
-}
-
-fn copy_build_settings(dst: &mut Settings, src: &Settings) {
-    dst.layout = src.layout;
-    dst.pack_acg = src.pack_acg;
-    dst.pack_quotes = src.pack_quotes;
-    dst.pack_it = src.pack_it;
-    dst.pack_meme = src.pack_meme;
-    dst.pack_beauty = src.pack_beauty;
-    dst.pack_medical = src.pack_medical;
-    dst.pack_legal = src.pack_legal;
-    dst.pack_astro = src.pack_astro;
-    dst.pack_acgmeme = src.pack_acgmeme;
 }
 
 pub(super) fn resolve_shuangpin(

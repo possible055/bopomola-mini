@@ -42,7 +42,7 @@ export component SettingsWindow inherits Window {
     in-out property <int> shift-side-idx: 0;
     in-out property <bool> cjk-spacing: false;
     in-out property <bool> simplified-output: false;
-    in-out property <int> asset-mode-idx: 0;
+    in-out property <int> asset-mode-idx: 1;
     in-out property <int> inference-backend-idx: 0;
     in-out property <int> rerank-thread-mode-idx: 0;
     in property <string> backend-status: "查詢中…";
@@ -81,6 +81,7 @@ export component SettingsWindow inherits Window {
     in-out property <bool> mode-hint: true;
 
     in property <string> memory-status: "檢查中…";
+    in property <bool> memory-status-ok: false;
     in property <string> action-feedback: "";
     in property <bool> learning-busy: false;
 
@@ -201,6 +202,7 @@ export component SettingsWindow inherits Window {
                 inference-backend-idx <=> root.inference-backend-idx;
                 rerank-thread-mode-idx <=> root.rerank-thread-mode-idx;
                 backend-status: root.backend-status;
+                learning-busy: root.learning-busy;
                 refresh-backend => { root.refresh-memory-status(); }
                 debug-trace <=> root.debug-trace;
                 shuangpin-status: root.shuangpin-status;
@@ -214,6 +216,7 @@ export component SettingsWindow inherits Window {
             if root.active-page == 1: CandidatesPage {
                 width: 100%;
                 height: 100%;
+                layout-idx: root.layout-idx;
                 prediction <=> root.prediction;
                 browser-first-syllable <=> root.browser-first-syllable;
                 abbreviation <=> root.abbreviation;
@@ -248,6 +251,8 @@ export component SettingsWindow inherits Window {
             if root.active-page == 2: AppearancePage {
                 width: 100%;
                 height: 100%;
+                layout-idx: root.layout-idx;
+                key-scheme-idx: root.key-scheme-idx;
                 candidate-vertical <=> root.candidate-vertical;
                 candidate-forward <=> root.candidate-forward;
                 candidate-size-idx <=> root.candidate-size-idx;
@@ -260,6 +265,7 @@ export component SettingsWindow inherits Window {
                 width: 100%;
                 height: 100%;
                 memory-status: root.memory-status;
+                memory-status-ok: root.memory-status-ok;
                 action-feedback: root.action-feedback;
                 busy: root.learning-busy;
                 refresh-status => { root.refresh-memory-status(); }

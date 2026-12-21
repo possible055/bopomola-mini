@@ -1,11 +1,7 @@
 use super::leftctx;
 use super::privacy_gate;
-use bopomola_protocol::sanitize_app_profile_name;
-
-/// Upper bound on UTF-16 code units for `GetModuleFileNameW` doubling buffer (F8).
-pub const MAX_MODULE_PATH_UTF16: usize = 65_536;
-
 use bopomola_protocol::ids::BUILTIN_CHAT_APPS;
+use bopomola_protocol::sanitize_app_profile_name;
 
 /// Store chat package family name prefixes (lowercase) mapped to canonical chat exe basenames
 /// when the hosting executable is a generic host (contract §1.3 option (a)).
@@ -79,28 +75,8 @@ pub fn resolve_hello_app_id(exe_basename: Option<&str>, lower_pfn: Option<&str>)
     Some(exe.to_owned())
 }
 
-/// Pure doubling-buffer loop matching `GetModuleFileNameW` truncation semantics (up to `MAX_MODULE_PATH_UTF16`).
-/// `fill(&mut buf)` returns the number of UTF-16 code units written (`0` = error, `>= buf.len()` = truncated).
-pub fn read_with_doubling_buffer(mut fill: impl FnMut(&mut [u16]) -> usize) -> Option<Vec<u16>> {
-    let mut cap = 512usize;
-    loop {
-        let mut buf = vec![0u16; cap];
-        let n = fill(&mut buf);
-        if n == 0 {
-            return None;
-        }
-        if n < cap {
-            buf.truncate(n);
-            return Some(buf);
-        }
-        if cap >= MAX_MODULE_PATH_UTF16 {
-            return None;
-        }
-        cap *= 2;
-    }
-}
-
 /// Builds `ProcessInfo` from a raw UTF-16 module path and optional lowercase Package Family Name.
+#[cfg(test)]
 pub fn build_process_info(module_path_utf16: &[u16], lower_pfn: Option<&str>) -> Option<ProcessInfo> {
     let exe_basename = extract_exe_basename(module_path_utf16)?;
     let privacy_blocked = privacy_gate::is_app_blocked(Some(&exe_basename));
@@ -113,18 +89,11 @@ pub fn build_process_info(module_path_utf16: &[u16], lower_pfn: Option<&str>) ->
 mod os {
     use super::*;
     use crate::token;
+    use std::os::windows::ffi::OsStrExt;
     use std::sync::OnceLock;
     use windows::core::PWSTR;
     use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS};
     use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFamilyName;
-    use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
-
-    fn current_module_path_utf16() -> Option<Vec<u16>> {
-        read_with_doubling_buffer(|buf| {
-            // SAFETY: `buf` is a live writable slice passed to `GetModuleFileNameW`.
-            unsafe { GetModuleFileNameW(None, buf) as usize }
-        })
-    }
 
     /// Cached raw lowercase executable basename of the current host process via `GetModuleFileNameW(None, ...)`.
     /// Preserves spaces (e.g. `"code - insiders.exe"`); returns `None` on OS error, truncation >= 65,536, or invalid UTF-16.
@@ -132,8 +101,9 @@ mod os {
         static BASENAME: OnceLock<Option<String>> = OnceLock::new();
         BASENAME
             .get_or_init(|| {
-                let path = current_module_path_utf16()?;
-                extract_raw_exe_basename(&path)
+                let path = bopomola_winutil::fs::module_path(None)?;
+                let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+                extract_raw_exe_basename(&wide)
             })
             .as_deref()
     }
@@ -185,31 +155,6 @@ mod tests {
 
     fn w(s: &str) -> Vec<u16> {
         s.encode_utf16().collect()
-    }
-
-    #[test]
-    fn doubling_buffer_handles_long_paths_and_rejects_over_65536() {
-        // Long path exceeding initial 512 units (e.g. 2000 units) succeeds after doubling.
-        let dir = "C:\\".to_owned() + &"a\\".repeat(990) + "Notepad.EXE";
-        let full = w(&dir);
-        assert!(full.len() > 512 && full.len() < 4096);
-        let got = read_with_doubling_buffer(|buf| {
-            if full.len() < buf.len() {
-                buf[..full.len()].copy_from_slice(&full);
-                full.len()
-            } else {
-                buf.len()
-            }
-        })
-        .expect("long path fits after doubling");
-        assert_eq!(extract_exe_basename(&got).as_deref(), Some("notepad.exe"));
-
-        // Path at or above 65,536 UTF-16 units fails closed.
-        let too_long = read_with_doubling_buffer(|buf| buf.len());
-        assert!(too_long.is_none(), "paths >= 65536 UTF-16 units must fail closed");
-
-        // Error (`0`) fails closed.
-        assert!(read_with_doubling_buffer(|_| 0).is_none());
     }
 
     #[test]

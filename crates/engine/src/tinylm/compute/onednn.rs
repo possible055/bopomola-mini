@@ -1,13 +1,10 @@
-use std::path::Path;
-use std::sync::Arc;
-
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod imp {
     use crate::tinylm::compute::kernel::check_gemm_strided;
+    use crate::tinylm::BackendFallback;
     use core::ffi::{c_char, c_int};
     use std::os::windows::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
-    use std::sync::Arc;
     use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
     use windows_sys::Win32::System::LibraryLoader::{
         GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
@@ -62,17 +59,17 @@ mod imp {
     }
 
     impl OneDnn {
-        pub(in crate::tinylm) fn load(dll_path: &Path) -> Option<Arc<Self>> {
+        pub(in crate::tinylm) fn load(dll_path: &Path) -> Result<Self, BackendFallback> {
             if !(std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")) {
-                return None;
+                return Err(BackendFallback::UnsupportedCpu);
             }
-            let abs = resolve_regular_file(dll_path)?;
+            let abs = resolve_regular_file(dll_path).ok_or(BackendFallback::OneDnnUnavailable)?;
             let wide: Vec<u16> = abs.as_os_str().encode_wide().chain([0]).collect();
             let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
             // SAFETY: `wide` is NUL-terminated UTF-16; `flags` restricts DLL resolution to the DLL's own directory and System32.
             let module = unsafe { LoadLibraryExW(wide.as_ptr(), core::ptr::null_mut(), flags) };
             if module.is_null() {
-                return None;
+                return Err(BackendFallback::OneDnnUnavailable);
             }
             // SAFETY: `module` is a live HMODULE and the symbol name is NUL-terminated ASCII.
             let sym = unsafe { GetProcAddress(module, c"dnnl_sgemm".as_ptr().cast()) };
@@ -81,7 +78,7 @@ mod imp {
                 unsafe {
                     FreeLibrary(module);
                 }
-                return None;
+                return Err(BackendFallback::OneDnnUnavailable);
             };
             // SAFETY: `dnnl_sgemm` has the exact C ABI signature declared in `oneapi/dnnl/dnnl.h`.
             let sgemm: DnnlSgemmFn = unsafe { core::mem::transmute(sym) };
@@ -94,9 +91,9 @@ mod imp {
                 unsafe {
                     FreeLibrary(module);
                 }
-                return None;
+                return Err(BackendFallback::OneDnnUnavailable);
             }
-            Some(Arc::new(Self { module, sgemm }))
+            Ok(Self { module, sgemm })
         }
 
         #[allow(clippy::too_many_arguments)]
@@ -161,14 +158,14 @@ mod imp {
 
 #[cfg(not(all(windows, target_arch = "x86_64")))]
 mod imp {
+    use crate::tinylm::BackendFallback;
     use std::path::Path;
-    use std::sync::Arc;
 
     pub(in crate::tinylm) struct OneDnn;
 
     impl OneDnn {
-        pub(in crate::tinylm) fn load(_dll_path: &Path) -> Option<Arc<Self>> {
-            None
+        pub(in crate::tinylm) fn load(_dll_path: &Path) -> Result<Self, BackendFallback> {
+            Err(BackendFallback::UnsupportedCpu)
         }
 
         #[allow(clippy::too_many_arguments)]
@@ -190,7 +187,3 @@ mod imp {
 }
 
 pub(in crate::tinylm) use imp::OneDnn;
-
-pub(in crate::tinylm) fn try_load(dll_path: &Path) -> Option<Arc<OneDnn>> {
-    OneDnn::load(dll_path)
-}

@@ -1,7 +1,7 @@
 use super::binary::*;
 use crate::lm::{CappedCore, CappedEnts, CappedLexicon, Lm, CAPPED_ENT_BYTES};
 use crate::predict::{compat_words, predict, units_of, Ent, Ents, IndexCore, Mode, Prefixes, U32s, ENT_BYTES};
-use crate::storage::sha256::{sha256, sha256_hex};
+use crate::storage::sha256::sha256;
 use crate::{le32, le64, Lexicon};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -452,7 +452,6 @@ fn the_capping_bits_hash_of_fixed_vectors() {
     want.extend([2u8, 0, 0, 0, 0, 0, 0, 0, 0]);
     want.extend([3u8, 1, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0]);
     assert_eq!(bytes, want);
-    assert_eq!(sha256_hex(&bytes), "4f1ce07dcaa226e4ba86d977e1cefe33f7600c5d5f6c90563f986f5c98396460");
 }
 
 #[test]

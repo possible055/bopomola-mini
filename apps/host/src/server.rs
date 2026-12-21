@@ -11,12 +11,12 @@ use bopomola_engine::api::Assets;
 use bopomola_engine::engine::EngineError;
 use bopomola_protocol::ids::IDS;
 use bopomola_protocol::{self as proto, Accept, ClientMsg, HostSession, ServerMsg};
-use bopomola_winutil::fs::{OwnedHandle, OwnedSd};
+use bopomola_winutil::fs::{self, OwnedHandle, OwnedSd};
 use bopomola_winutil::guard;
 use bopomola_winutil::pipeio::{self, Pipe};
 use bopomola_winutil::token::{self, Facts};
 use std::collections::BTreeMap;
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
@@ -39,9 +39,7 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows::Win32::System::ErrorReporting::WerAddExcludedApplication;
-use windows::Win32::System::LibraryLoader::{
-    GetModuleFileNameW, SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32,
-};
+use windows::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows::Win32::System::Memory::{
     CreateFileMappingW, CreateMemoryResourceNotification, LowMemoryResourceNotification, MapViewOfFile,
     PrefetchVirtualMemory, SetProcessWorkingSetSizeEx, UnmapViewOfFile, FILE_MAP_READ, PAGE_READONLY,
@@ -90,25 +88,6 @@ fn sddl(user_sid: &str) -> String {
 
 fn soon(d: Duration) -> Option<Instant> {
     Some(Instant::now() + d)
-}
-
-fn exe_path() -> Option<PathBuf> {
-    let mut cap = 512usize;
-    loop {
-        let mut buf = vec![0u16; cap];
-        // SAFETY: `buf` holds `cap` units.
-        let n = unsafe { GetModuleFileNameW(None, &mut buf) } as usize;
-        if n == 0 {
-            return None;
-        }
-        if n < cap {
-            return Some(PathBuf::from(std::ffi::OsString::from_wide(&buf[..n])));
-        }
-        if cap >= 65536 {
-            return None;
-        }
-        cap *= 2;
-    }
 }
 
 fn self_check(f: &Facts) -> bool {
@@ -352,7 +331,7 @@ pub fn run(launch: Launch, force_debug_trace: bool) -> ! {
     if launch == Launch::Logon && !profile_enabled() {
         exit(EXIT_NOT_ENABLED);
     }
-    let exe = exe_path().unwrap_or_else(|| exit(EXIT_SETUP));
+    let exe = fs::module_path(None).unwrap_or_else(|| exit(EXIT_SETUP));
     let exe_name: Vec<u16> = exe.file_name().unwrap_or_else(|| exit(EXIT_SETUP)).encode_wide().chain([0]).collect();
     // SAFETY: NUL-terminated.
     unsafe { WerAddExcludedApplication(PCWSTR(exe_name.as_ptr()), false) }.unwrap_or_else(|_| exit(EXIT_SETUP));
@@ -414,7 +393,7 @@ pub fn run(launch: Launch, force_debug_trace: bool) -> ! {
     }
 
     let active_conns = Arc::new(AtomicU64::new(0));
-    if !start(&name, MAX_INSTANCES, me, Arc::clone(&service), Arc::clone(&active_conns)) {
+    if !start(&name, &sid, MAX_INSTANCES, me, Arc::clone(&service), Arc::clone(&active_conns)) {
         exit(EXIT_PIPE);
     }
 
@@ -621,6 +600,7 @@ impl Drop for InstanceGuard {
 
 pub fn start(
     name: &str,
+    sid: &str,
     max_instances: u32,
     me: Facts,
     service: Arc<InputService>,
@@ -629,10 +609,7 @@ pub fn start(
     if max_instances == 0 {
         return false;
     }
-    let Some(sid) = token::sid_string(&me.user) else {
-        return false;
-    };
-    let sddl_w: Vec<u16> = sddl(&sid).encode_utf16().chain([0]).collect();
+    let sddl_w: Vec<u16> = sddl(sid).encode_utf16().chain([0]).collect();
     let pipe_name_w: Vec<u16> = name.encode_utf16().chain([0]).collect();
     let warm_target = max_instances.min(WARM_LISTENERS);
     let ctx = Arc::new(ServerCtx {
@@ -829,7 +806,7 @@ fn check_client(p: &Pipe, me: &Facts, hello_identity: AppIdentity) -> Option<Cli
     let queried_exe = query_pid_exe_basename(pid);
     let password_manager = queried_exe.as_deref().is_some_and(crate::startup::is_password_manager_exe);
     let (exe_basename, may_toggle_app_chat, verified_identity) =
-        resolve_client_app_chat(plain_medium, if plain_medium { queried_exe } else { None }, hello_identity);
+        resolve_client_app_chat(plain_medium, queried_exe, hello_identity);
     let auth = ConnAuth {
         may_learn_read: medium_or_higher,
         may_learn_write: plain_medium && !password_manager,
@@ -925,21 +902,14 @@ mod pool_tests {
         assert!(pool.try_recycle(&mut second_idle, warm_target));
         assert!(second_idle);
         assert_eq!(pool, PoolState { idle: 2, total: 2 });
-    }
 
-    #[test]
-    fn warm_pool_respects_max_instances_cap() {
-        let warm_target = 2;
-        let max_instances = 2;
-        let mut pool = PoolState::new_warm(warm_target);
-        let mut a = true;
-        let mut b = true;
-        assert_eq!(pool.mark_active(&mut a, warm_target, max_instances), 0);
-        assert_eq!(pool, PoolState { idle: 1, total: 2 });
-        assert_eq!(pool.mark_active(&mut b, warm_target, max_instances), 0);
-        assert_eq!(pool, PoolState { idle: 0, total: 2 });
-        assert!(pool.try_recycle(&mut a, warm_target));
-        assert!(pool.try_recycle(&mut b, warm_target));
-        assert_eq!(pool, PoolState { idle: 2, total: 2 });
+        let mut cap_pool = PoolState::new_warm(2);
+        let (mut a, mut b) = (true, true);
+        assert_eq!(cap_pool.mark_active(&mut a, 2, 2), 0);
+        assert_eq!(cap_pool.mark_active(&mut b, 2, 2), 0);
+        assert_eq!(cap_pool, PoolState { idle: 0, total: 2 });
+        assert!(cap_pool.try_recycle(&mut a, 2));
+        assert!(cap_pool.try_recycle(&mut b, 2));
+        assert_eq!(cap_pool, PoolState { idle: 2, total: 2 });
     }
 }

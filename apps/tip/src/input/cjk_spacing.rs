@@ -1,10 +1,5 @@
-//! Memory-only CJK-ASCII automatic spacing (`CjkSpacing`, docs/spec/english-mixed.md §9; WIN-W3 §1.4).
-//!
-//! Security & privacy invariants:
-//! - STRICTLY ZERO TSF `GetText` calls: tracks only `LastCharKind` (no characters ever stored).
-//! - Excludes terminals and code editors by checking the host process image via `GetModuleFileNameW(None, ...)`
-//!   cached in `OnceLock`, failing closed (`true` = excluded) on any error.
 use super::keys::Mods;
+use super::leftctx::is_han;
 
 /// Memory-only classification of the character immediately before the caret.
 /// Holds no character values (R2).
@@ -15,21 +10,6 @@ pub enum LastCharKind {
     Han,
     Ascii,
     Other,
-}
-
-/// Returns `true` for CJK unified ideographs matching `core/src/learn.rs::is_han` and `CJKSpacing.swift`.
-pub fn is_han_scalar(c: char) -> bool {
-    matches!(
-        c as u32,
-        0x3400..=0x4DBF
-            | 0x4E00..=0x9FFF
-            | 0xF900..=0xFAFF
-            | 0x20000..=0x2A6DF
-            | 0x2A700..=0x2EBEF
-            | 0x30000..=0x3134F
-            | 0x2F800..=0x2FA1F
-            | 0x3007
-    )
 }
 
 fn is_variation_selector(c: char) -> bool {
@@ -43,7 +23,7 @@ fn char_kind(c: char) -> LastCharKind {
         } else {
             LastCharKind::Other
         }
-    } else if is_han_scalar(c) {
+    } else if is_han(c) {
         LastCharKind::Han
     } else {
         LastCharKind::Other

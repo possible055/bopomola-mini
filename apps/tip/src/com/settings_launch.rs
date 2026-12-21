@@ -1,5 +1,3 @@
-//! Safe launch of sibling `shanjie-settings.exe` (W1-01, W8-01) and `ITfFunctionProvider` /
-//! `ITfFunction` / `ITfFnConfigure` implementations for `TextService`.
 use super::dll;
 use super::service::TextService_Impl;
 use crate::guard;
@@ -69,12 +67,7 @@ fn configure_display_name() -> &'static str {
 /// rejects service accounts, session 0, elevated, non-Medium integrity, AppContainer, and restricted tokens.
 /// Packaged Medium callers (e.g. Windows Settings, packaged Notepad) are allowed and broken out via `DESKTOP_APP_POLICY`.
 pub(crate) fn token_allows_settings(f: &token::Facts) -> bool {
-    !token::is_service_account(&f.user)
-        && f.session != 0
-        && !f.elevated
-        && f.integrity == token::MEDIUM_RID
-        && f.app_container.is_none()
-        && !f.restricted
+    !token::is_service_account(&f.user) && f.session != 0 && token::is_plain_medium_user(f)
 }
 
 /// Cached per-process token check used to hide/disable the candidate window settings gear button (W8-01).

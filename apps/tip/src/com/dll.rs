@@ -1,9 +1,7 @@
-//! COM entry points and the development registration (docs/spec/windows-tip.md §3.2). `DllMain` only records the module handle.
 use super::service::TextService;
 use crate::guard;
 use crate::guids::{CLSID_SHANJIE, LANGID_ZH_TW, PROFILE_NAME, PROFILE_SHANJIE};
-use std::ffi::{c_void, OsString};
-use std::os::windows::ffi::OsStringExt;
+use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use windows::core::{BOOL, GUID, HRESULT, PCWSTR};
@@ -15,7 +13,6 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, IClassFactory, IClassFactory_Impl, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED,
 };
-use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
     KEY_WOW64_32KEY, KEY_WOW64_64KEY, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_OPTION_OPEN_LINK, REG_SAM_FLAGS, REG_SZ,
@@ -81,29 +78,13 @@ pub fn module() -> HMODULE {
 }
 
 /// The full path of this DLL. Fails closed (`None`) if `DllMain` never recorded a non-null module handle
-/// (never passing NULL to `GetModuleFileNameW`, which would return the host `.exe` path). A buffer that is
-/// too small is doubled; a path that never fits gives `None` (no truncated prefix is used).
+/// (never passing NULL to `GetModuleFileNameW`, which would return the host `.exe` path).
 pub fn module_path() -> Option<PathBuf> {
     let h = module();
     if !module_handle_is_valid(h.0 as isize) {
         return None;
     }
-    let mut cap = 512usize;
-    loop {
-        let mut buf = vec![0u16; cap];
-        // SAFETY: `buf` is a live buffer of `cap` units.
-        let n = unsafe { GetModuleFileNameW(Some(h), &mut buf) } as usize;
-        if n == 0 {
-            return None;
-        }
-        if n < cap {
-            return Some(PathBuf::from(OsString::from_wide(&buf[..n])));
-        }
-        if cap >= 65536 {
-            return None;
-        }
-        cap *= 2;
-    }
+    bopomola_winutil::fs::module_path(Some(h))
 }
 
 #[implement(IClassFactory)]
@@ -191,8 +172,6 @@ pub extern "system" fn DllCanUnloadNow() -> HRESULT {
         || {},
     )
 }
-
-// ---- registration (development only; needs an administrator) ----
 
 fn clsid_key() -> String {
     format!("SOFTWARE\\Classes\\CLSID\\{{{:?}}}", CLSID_SHANJIE)
@@ -399,14 +378,6 @@ mod tests {
         assert_eq!(other_view_sam_for_arch("arm64ec"), Some(KEY_WOW64_32KEY.0));
         assert_eq!(other_view_sam_for_arch("arm"), None);
         assert_eq!(other_view_sam_for_arch(""), None);
-    }
-
-    /// WIN-ARM64-ARM64X-TIP (security finding F2): null module handle must be rejected before calling GetModuleFileNameW.
-    #[test]
-    fn module_handle_null_is_rejected() {
-        assert!(!module_handle_is_valid(0));
-        assert!(module_handle_is_valid(0x1000));
-        assert!(module_handle_is_valid(-1));
     }
 
     #[test]

@@ -86,14 +86,6 @@ impl CompactDigitWords {
         let off = r.syl_off as usize;
         self.syl_pool[off..off + r.syl_len as usize].iter().map(|&s| names[s as usize].clone()).collect()
     }
-
-    #[cfg(test)]
-    pub(in crate::predict) fn heap_bytes(&self) -> usize {
-        self.word_arena.len()
-            + self.syl_pool.len() * std::mem::size_of::<u32>()
-            + self.entries.len() * std::mem::size_of::<CompactDigitRow>()
-            + self.overflow.len() * std::mem::size_of::<(Box<str>, DigitWord)>()
-    }
 }
 
 #[derive(Clone, Copy)]

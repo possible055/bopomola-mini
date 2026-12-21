@@ -348,8 +348,8 @@ fn word_masks_equal_the_text_on_colloquial_words_and_crlf_files() {
     let mut one = core_builder();
     one.feed_overlay(&text(&oov), crate::OverlayLayer::PackOov);
     one.feed_overlay(&text(&other), crate::OverlayLayer::PackOther);
-    let one = Arc::new(one.finish(None, crate::apply_variant_order).unwrap());
-    let core = core_builder().finish(None, crate::apply_variant_order).unwrap();
+    let one = Arc::new(one.finish(None).unwrap());
+    let core = core_builder().finish(None).unwrap();
     let (pack_rows, oov_rows) = (text(&oov) + &text(&other), text(&oov));
     let layered = Arc::new(core.with_layer_exempt(&pack_rows, oov_rows.len()).unwrap());
     assert!(

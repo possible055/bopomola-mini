@@ -1,20 +1,5 @@
-//! Hardened read of the imported custom Double Pinyin scheme (SHUANGPIN-SCHEME-2, SEC-02 / SEC-05):
-//! `%LOCALAPPDATA%\<IDS.timing_dir>\shuangpin-custom.dat`, written only by `shanjie-settings.exe` after `shanjie_shuangpin_validate`.
-//!
-//! Called ONLY outside `SHARED` (`engine::load_shuangpin_payload`). Same three-layer contract as the writer and `learn_lock`:
-//! - Layer 1 `<LocalAppData>` (from `SHGetKnownFolderPath`, never the environment): `FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT`,
-//!   share read/write/delete; disk, directory, not a reparse point; owner not checked (SYSTEM- or Administrators-owned LocalAppData).
-//! - Layer 2 `<IDS.timing_dir>`: never created here; pinned without `FILE_SHARE_DELETE`; disk, directory, not a reparse point, owner is
-//!   `TokenUser` or `TokenOwner`.
-//! - Layer 3 `shuangpin-custom.dat`: `FILE_FLAG_OPEN_REPARSE_POINT`, share read/write/delete (so the writer's POSIX rename and the reset's
-//!   delete never meet a sharing violation); disk, not a directory, not a reparse point, exactly one link, owner as Layer 2; size
-//!   `1..=65536`, read bounded at 65537 bytes.
-//!
-//! Any failure returns `None` and the caller falls back to Microsoft Double Pinyin. R2: nothing here logs a path, a name or file content.
-
-use crate::learn_lock::{disk_dir_is_plain, disk_file_info, CallerSids};
 use bopomola_protocol::ids::IDS;
-use bopomola_winutil::fs;
+use bopomola_winutil::fs::{self, disk_dir_is_plain, disk_file_info, CallerSids};
 use std::path::Path;
 use windows::Win32::Foundation::GENERIC_READ;
 use windows::Win32::Storage::FileSystem::{

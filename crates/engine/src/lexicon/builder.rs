@@ -184,41 +184,24 @@ impl Lexicon {
         for &(text, layer) in layers {
             b.feed_overlay(text, layer);
         }
-        b.finish(variants, apply_variant_order)
+        b.finish(variants)
     }
 
-    /// Base parse, then overlay rows `reading\tword\tscore\ttag` appended in file order, then one stable sort.
     pub fn parse_with(text: &str, overlay: Option<&str>) -> Result<Lexicon, Error> {
         Self::parse_with_variants(text, overlay, None)
     }
 
-    /// `parse_with`, then the variant-order rows (docs/spec/decoder.md §2.3): before sorting, under each row's reading the score of
-    /// `less` becomes min(its score, `more`'s score - `VARIANT_GAP`). A row naming a spelling the lexicon lacks under that reading is an error.
     pub fn parse_with_variants(
         text: &str,
         overlay: Option<&str>,
         variants: Option<&VariantOrder>,
     ) -> Result<Lexicon, Error> {
-        Self::parse_applying(text, overlay, variants, apply_variant_order)
-    }
-
-    /// `parse_with_variants` with the variant-order step given, so a test can build the lexicon with the step as it was written before.
-    pub(crate) fn parse_applying(
-        text: &str,
-        overlay: Option<&str>,
-        variants: Option<&VariantOrder>,
-        apply: ApplyVariants,
-    ) -> Result<Lexicon, Error> {
         let mut b = Builder::default();
         b.feed_base(text);
         b.feed_overlay(overlay.unwrap_or(""), OverlayLayer::Overlay);
-        b.finish(variants, apply)
+        b.finish(variants)
     }
 }
-
-/// The variant-order step of `Builder::finish`: the rows of the table applied to the file-order rows (`raw`) in table order.
-pub(crate) type ApplyVariants =
-    fn(&mut [Raw], &str, &[u32], &HashMap<String, u32>, &[(usize, VariantRow)]) -> Result<(), Error>;
 
 pub(crate) fn apply_variant_order(
     raw: &mut [Raw],
@@ -269,44 +252,8 @@ pub(crate) fn apply_variant_order(
     Ok(())
 }
 
-/// The step as it was before the one-pass rewrite (every variant row scanned all rows twice), kept for the test that builds both ways.
-#[cfg(test)]
-pub(crate) fn apply_variant_order_scanning(
-    raw: &mut [Raw],
-    words: &str,
-    key_pool: &[u32],
-    syl_ids: &HashMap<String, u32>,
-    var_rows: &[(usize, VariantRow)],
-) -> Result<(), Error> {
-    let n = raw.len();
-    for (line, v) in var_rows {
-        let bad = Error::BadVariantOrder { line: *line };
-        let ids: Vec<u32> =
-            v.reading.iter().map(|s| syl_ids.get(s).copied().ok_or(bad.clone())).collect::<Result<_, _>>()?;
-        let at = |w: &str| -> Vec<usize> {
-            (0..n)
-                .filter(|&f| {
-                    let r = &raw[f];
-                    r.ent.len as usize == w.len()
-                        && &words[r.ent.off as usize..(r.ent.off + r.ent.len) as usize] == w
-                        && key_pool[r.key_off as usize..(r.key_off + r.key_len) as usize] == ids[..]
-                })
-                .collect()
-        };
-        let (less, more) = (at(&v.less), at(&v.more));
-        let top = more.iter().map(|&f| raw[f].ent.score).fold(f64::NEG_INFINITY, f64::max);
-        if less.is_empty() || more.is_empty() {
-            return Err(bad);
-        }
-        for f in less {
-            raw[f].ent.score = raw[f].ent.score.min(top - VARIANT_GAP);
-        }
-    }
-    Ok(())
-}
-
 impl Builder {
-    pub(crate) fn finish(self, variants: Option<&VariantOrder>, apply: ApplyVariants) -> Result<Lexicon, Error> {
+    pub(crate) fn finish(self, variants: Option<&VariantOrder>) -> Result<Lexicon, Error> {
         let Builder {
             syl_ids,
             syl_names,
@@ -343,8 +290,7 @@ impl Builder {
             }
             (cnt, wbytes, fklen, rc)
         };
-        // Variant order, on the file-order rows, before by_word and the per-reading sort read the scores.
-        apply(&mut raw, &words, &key_pool, &syl_ids, variants.map_or(&[][..], |v| &v.rows[..]))?;
+        apply_variant_order(&mut raw, &words, &key_pool, &syl_ids, variants.map_or(&[][..], |v| &v.rows[..]))?;
         let key = |f: u32| {
             let r = &raw[f as usize];
             &key_pool[r.key_off as usize..(r.key_off + r.key_len) as usize]

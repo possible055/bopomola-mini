@@ -45,11 +45,6 @@ pub(crate) fn should_record_external_english(dim_seen: bool, thread_unfocused: b
     dim_seen && !thread_unfocused
 }
 
-/// Pure decision for whether the keyboard is known to be on another thread.
-pub(crate) fn keyboard_is_elsewhere(receiver_thread: Option<u32>, this_thread: u32) -> bool {
-    receiver_thread.is_some_and(|t| t != this_thread)
-}
-
 /// Pure decision for whether `OnSetFocus(Some(d))` must restore `d`'s saved `ascii_dims` state
 /// into `OPENCLOSE` instead of reading a potentially stale external `OPENCLOSE`.
 pub(crate) fn should_restore_doc_openclose(
@@ -359,14 +354,6 @@ pub(crate) fn eval_simplified_hotkey_privacy(
     let allow_toggle = granted_ok && verdict.is_some_and(|v| !v.blocks_hint());
     let reset_last_char_kind = !granted_ok || verdict.is_none_or(|v| v.blocks_cjk_spacing());
     SimplifiedPrivacyOutcome { allow_toggle, field_sensitive, reset_last_char_kind }
-}
-
-/// True iff the caret `'簡'`/`'繁'` Vermilion Seal popup should appear after `ToggleSimplifiedOutput`.
-pub(crate) const fn should_show_simplified_popup(prev_simplified: Option<bool>, next_simplified: bool) -> bool {
-    match prev_simplified {
-        Some(prev) => prev != next_simplified,
-        None => true,
-    }
 }
 
 /// Zero-syscall check: true iff a live taskbar button's cached `simplified` state mismatches `latest_simplified`.

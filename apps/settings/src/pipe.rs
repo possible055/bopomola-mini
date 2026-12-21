@@ -1,137 +1,22 @@
-//! Verified named-pipe client for `bopomola-mini-settings.exe` -> `bopomola-mini-host.exe` (WIN-W1 §1.4, W1-02).
-//!
-//! Opens the pipe strictly with `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION` and performs the full
-//! `server_ok` verification (same session, pipe owner SID == current user, server token Medium/non-AC/non-restricted,
-//! and server image == `<install_dir>\bopomola-mini-host.exe`) before sending any message.
-
 use bopomola_protocol::{self as proto, ClientConfig, ClientMsg, ServerMsg};
-use bopomola_winutil::fs::OwnedSd;
-use bopomola_winutil::pipeio::{self, Pipe};
+use bopomola_winutil::fs;
+use bopomola_winutil::pipeio::{self, Pipe, PIPE_ACCESS, PIPE_FLAGS};
 use bopomola_winutil::token::{self, Facts};
-use std::ffi::OsString;
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use windows::core::{PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HANDLE};
-use windows::Win32::Globalization::{CompareStringOrdinal, CSTR_EQUAL};
-use windows::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
-use windows::Win32::Security::{OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, TOKEN_QUERY};
-use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_OVERLAPPED, FILE_SHARE_MODE, OPEN_EXISTING,
-    SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
-};
-use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
-use windows::Win32::System::Pipes::{GetNamedPipeServerProcessId, GetNamedPipeServerSessionId};
-use windows::Win32::System::Threading::{
-    GetCurrentProcessId, GetCurrentThreadId, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
-    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-};
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, HANDLE};
+use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_MODE, OPEN_EXISTING};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 
-pub const PIPE_ACCESS: u32 = 0x0000_0001 | 0x0000_0002 | 0x0010_0000 | 0x0002_0000;
-pub const PIPE_FLAGS: FILE_FLAGS_AND_ATTRIBUTES =
-    FILE_FLAGS_AND_ATTRIBUTES(FILE_FLAG_OVERLAPPED.0 | SECURITY_SQOS_PRESENT.0 | SECURITY_IDENTIFICATION.0);
 const TIMEOUT: Duration = Duration::from_secs(2);
 
-fn exe_path() -> Option<PathBuf> {
-    let mut cap = 512usize;
-    loop {
-        let mut buf = vec![0u16; cap];
-        // SAFETY: `buf` holds `cap` units.
-        let n = unsafe { GetModuleFileNameW(None, &mut buf) } as usize;
-        if n == 0 {
-            return None;
-        }
-        if n < cap {
-            return Some(PathBuf::from(OsString::from_wide(&buf[..n])));
-        }
-        if cap >= 65536 {
-            return None;
-        }
-        cap *= 2;
-    }
-}
-
 fn expected_host_exe() -> Option<PathBuf> {
-    Some(exe_path()?.parent()?.join(proto::ids::IDS.host_exe))
+    Some(fs::module_path(None)?.parent()?.join(proto::ids::IDS.host_exe))
 }
 
-fn pipe_owner(h: HANDLE) -> Option<Vec<u8>> {
-    let mut owner = PSID::default();
-    let mut sd = PSECURITY_DESCRIPTOR::default();
-    // SAFETY: `GetSecurityInfo` writes `owner` pointing into `sd`; `OwnedSd` frees `sd` on drop.
-    let rc = unsafe {
-        GetSecurityInfo(
-            h,
-            SE_KERNEL_OBJECT,
-            OWNER_SECURITY_INFORMATION,
-            Some(&mut owner),
-            None,
-            None,
-            None,
-            Some(&mut sd),
-        )
-    };
-    let _sd = OwnedSd(sd);
-    if rc != ERROR_SUCCESS {
-        return None;
-    }
-    // SAFETY: `owner` points into `_sd`, which stays alive for this call.
-    unsafe { token::sid_bytes(owner) }
-}
-
-fn server_token_ok(me: &Facts, p: HANDLE) -> bool {
-    let mut t = HANDLE::default();
-    // SAFETY: valid out pointer; closed below.
-    if unsafe { OpenProcessToken(p, TOKEN_QUERY, &mut t) }.is_err() {
-        return false;
-    }
-    let f = token::facts(t);
-    // SAFETY: opened above.
-    unsafe {
-        let _ = CloseHandle(t);
-    }
-    f.is_some_and(|f| {
-        f.user == me.user && f.integrity == token::MEDIUM_RID && f.app_container.is_none() && !f.restricted
-    })
-}
-
-fn image_ok(expected_host: &Path, p: HANDLE) -> bool {
-    let mut buf = vec![0u16; 32_768];
-    let mut n = buf.len() as u32;
-    // SAFETY: `buf` holds `n` UTF-16 units.
-    if unsafe { QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n) }.is_err() {
-        return false;
-    }
-    let want: Vec<u16> = expected_host.as_os_str().encode_wide().collect();
-    // SAFETY: two live slices.
-    unsafe { CompareStringOrdinal(&buf[..n as usize], &want, true) == CSTR_EQUAL }
-}
-
-/// Full `server_ok` verification (W1-02): same session, pipe owner == current user,
-/// server token == same user + Medium + non-AC + non-restricted, and image == `expected_host`.
 pub fn server_ok(me: &Facts, h: HANDLE, expected_host: &Path) -> bool {
-    let mut session = u32::MAX;
-    // SAFETY: valid out pointer.
-    let same_session = unsafe { GetNamedPipeServerSessionId(h, &mut session) }.is_ok() && session == me.session;
-    if !same_session || pipe_owner(h).as_deref() != Some(me.user.as_slice()) {
-        return false;
-    }
-    let mut pid = 0u32;
-    // SAFETY: valid out pointer.
-    if unsafe { GetNamedPipeServerProcessId(h, &mut pid) }.is_err() || pid == 0 {
-        return false;
-    }
-    // SAFETY: query-only process handle, closed below.
-    let Ok(p) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
-        return false;
-    };
-    let ok = server_token_ok(me, p) && image_ok(expected_host, p);
-    // SAFETY: opened above.
-    unsafe {
-        let _ = CloseHandle(p);
-    }
-    ok
+    pipeio::verify_host_pipe(me, h, expected_host, false)
 }
 
 /// Outcome of requesting `T_CLEAR_LEARNING` over the named pipe (WIN-W4 §1.2, F3, F9).
@@ -180,8 +65,8 @@ fn connect_and_hello_detailed(me: &Facts) -> Result<(Pipe, u64, ClientConfig), O
     let host_exe = expected_host_exe().ok_or(OpenPipeErr::Other)?;
     let pipe = open_verified_detailed(me, &pipe_name, &host_exe)?;
     let deadline = Some(Instant::now() + TIMEOUT);
-    // SAFETY: plain queries.
-    let (pid, tid) = unsafe { (GetCurrentProcessId(), GetCurrentThreadId()) };
+    // SAFETY: plain query.
+    let (pid, tid) = (std::process::id(), unsafe { GetCurrentThreadId() });
     let seq = 1u64;
     let hello =
         proto::encode_client(seq, &ClientMsg::Hello { build_hash: proto::BUILD_HASH, pid, tid, app_id: Vec::new() })
@@ -241,7 +126,7 @@ pub fn clear_learning_status(me: &Facts) -> ClearPipeResult {
 mod tests {
     use super::*;
     use windows::Win32::Foundation::{ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE};
-    use windows::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+    use windows::Win32::Storage::FileSystem::{FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX};
     use windows::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
     };
@@ -253,18 +138,18 @@ mod tests {
     #[test]
     fn server_ok_rejects_mismatched_server_image() {
         let me = token::process_facts().expect("own token");
-        let own_exe = exe_path().expect("own exe path");
+        let own_exe = fs::module_path(None).expect("own exe path");
         let bogus_host = PathBuf::from(r"C:\NonExistent\shanjie-host.exe");
 
         // 1. Image path verification: exact match succeeds, mismatched path fails closed.
         // SAFETY: pseudo handle of current process.
         unsafe {
             let self_proc = GetCurrentProcess();
-            assert!(image_ok(&own_exe, self_proc), "own image path matches");
-            assert!(!image_ok(&bogus_host, self_proc), "mismatched image path rejected");
+            assert!(pipeio::image_ok(&own_exe, self_proc), "own image path matches");
+            assert!(!pipeio::image_ok(&bogus_host, self_proc), "mismatched image path rejected");
             let want_token_ok = me.integrity == token::MEDIUM_RID && me.app_container.is_none() && !me.restricted;
             assert_eq!(
-                server_token_ok(&me, self_proc),
+                pipeio::server_token_ok(&me, self_proc),
                 want_token_ok,
                 "server_token_ok matches strict Medium non-AC non-restricted rule"
             );
@@ -333,7 +218,7 @@ mod tests {
         let expect_pass = me.integrity == token::MEDIUM_RID
             && me.app_container.is_none()
             && !me.restricted
-            && pipe_owner(server2.handle()).as_deref() == Some(me.user.as_slice());
+            && pipeio::pipe_owner(server2.handle()).as_deref() == Some(me.user.as_slice());
         assert_eq!(
             open_verified(&me, &name2, &own_exe).is_some(),
             expect_pass,

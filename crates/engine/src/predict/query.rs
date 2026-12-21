@@ -7,8 +7,8 @@ use crate::WordBuf;
 use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
+use std::sync::Mutex;
 
 const SEEN_STAMP_CAP: usize = 1_048_576;
 
@@ -52,6 +52,7 @@ impl SeenStamp {
 }
 
 static SEEN_POOL: Mutex<Option<SeenStamp>> = Mutex::new(None);
+static SEEN_DROP_ON_RETURN: AtomicBool = AtomicBool::new(false);
 
 struct SeenLoan {
     inner: Option<SeenStamp>,
@@ -61,7 +62,10 @@ impl SeenLoan {
     fn borrow() -> Self {
         let mut s = match SEEN_POOL.try_lock() {
             Ok(mut g) => g.take().unwrap_or_else(SeenStamp::new),
-            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner().take().unwrap_or_else(SeenStamp::new),
+            Err(std::sync::TryLockError::Poisoned(p)) => {
+                SEEN_POOL.clear_poison();
+                p.into_inner().take().unwrap_or_else(SeenStamp::new)
+            }
             Err(std::sync::TryLockError::WouldBlock) => SeenStamp::new(),
         };
         s.begin();
@@ -77,9 +81,13 @@ impl SeenLoan {
 impl Drop for SeenLoan {
     fn drop(&mut self) {
         if let Some(s) = self.inner.take() {
+            if SEEN_DROP_ON_RETURN.swap(false, AtomicOrdering::SeqCst) {
+                return;
+            }
             match SEEN_POOL.try_lock() {
                 Ok(mut g) if g.is_none() => *g = Some(s),
                 Err(std::sync::TryLockError::Poisoned(p)) => {
+                    SEEN_POOL.clear_poison();
                     let mut g = p.into_inner();
                     if g.is_none() {
                         *g = Some(s);
@@ -92,7 +100,14 @@ impl Drop for SeenLoan {
 }
 
 pub(crate) fn trim_seen_pool() {
-    let mut g = SEEN_POOL.lock().unwrap_or_else(PoisonError::into_inner);
+    SEEN_DROP_ON_RETURN.store(true, AtomicOrdering::SeqCst);
+    let mut g = match SEEN_POOL.lock() {
+        Ok(g) => g,
+        Err(p) => {
+            SEEN_POOL.clear_poison();
+            p.into_inner()
+        }
+    };
     *g = None;
 }
 

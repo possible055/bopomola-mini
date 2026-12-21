@@ -159,4 +159,3 @@ pub(in crate::tinylm) fn valid_params((alpha, tau, delta): (f64, f64, f64)) -> b
 }
 
 pub use compute::backend::{ActiveBackend, Backend, BackendFallback, InferenceBackend};
-pub use Backend as LogitsBackend;

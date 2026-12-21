@@ -1,4 +1,4 @@
-use super::sysinfo::{current_pid, local_filename_stamp};
+use super::sysinfo::local_filename_stamp;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -12,26 +12,21 @@ const MAX_KEEP_FILES: usize = 10;
 const FLUSH_INTERVAL: Duration = Duration::from_millis(500);
 const FLUSH_BATCH: usize = 64;
 
-pub enum TraceCmd {
-    Line(String),
-    Stop,
-}
-
 pub struct WriterHandle {
-    pub tx: SyncSender<TraceCmd>,
+    pub tx: SyncSender<String>,
     pub join: JoinHandle<()>,
 }
 
 pub fn spawn_writer(dir: PathBuf) -> Option<WriterHandle> {
     fs::create_dir_all(&dir).ok()?;
     let stamp = local_filename_stamp();
-    let pid = current_pid();
+    let pid = std::process::id();
     let base_name = format!("trace-{stamp}-pid{pid}");
     let first_path = dir.join(format!("{base_name}.jsonl"));
     let first_file = open_append(&first_path)?;
     prune_old_files(&dir, MAX_KEEP_FILES);
 
-    let (tx, rx) = mpsc::sync_channel::<TraceCmd>(CHANNEL_CAP);
+    let (tx, rx) = mpsc::sync_channel::<String>(CHANNEL_CAP);
     let join = std::thread::Builder::new()
         .name("bopomola-mini-trace".to_owned())
         .spawn(move || writer_loop(dir, base_name, first_file, rx))
@@ -44,14 +39,14 @@ fn open_append(path: &Path) -> Option<BufWriter<File>> {
     Some(BufWriter::with_capacity(64 * 1024, f))
 }
 
-fn writer_loop(dir: PathBuf, base_name: String, mut out: BufWriter<File>, rx: Receiver<TraceCmd>) {
+fn writer_loop(dir: PathBuf, base_name: String, mut out: BufWriter<File>, rx: Receiver<String>) {
     let mut written: u64 = 0;
     let mut part: u32 = 0;
     let mut since_flush: usize = 0;
 
     loop {
         match rx.recv_timeout(FLUSH_INTERVAL) {
-            Ok(TraceCmd::Line(line)) => {
+            Ok(line) => {
                 let bytes = line.len() as u64 + 1;
                 if written + bytes > MAX_FILE_BYTES && written > 0 {
                     let _ = out.flush();
@@ -72,7 +67,7 @@ fn writer_loop(dir: PathBuf, base_name: String, mut out: BufWriter<File>, rx: Re
                     }
                 }
             }
-            Ok(TraceCmd::Stop) | Err(RecvTimeoutError::Disconnected) => {
+            Err(RecvTimeoutError::Disconnected) => {
                 let _ = out.flush();
                 return;
             }

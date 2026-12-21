@@ -127,7 +127,7 @@ fn layered(base: &str, layers: &[(&str, OverlayLayer)]) -> Result<Lexicon, Error
     for (t, l) in layers {
         b.feed_overlay(t, *l);
     }
-    b.finish(None, apply_variant_order)
+    b.finish(None)
 }
 
 /// The k words: overlay-add.tsv and pack rows count, sandhi, names and `--extra-overlay` rows do not; any base row of the word (under any

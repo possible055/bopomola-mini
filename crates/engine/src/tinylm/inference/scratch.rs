@@ -188,7 +188,7 @@ pub(in crate::tinylm) fn ensure_len(buf: &mut ScratchBuf, need: usize) -> &mut [
 }
 
 impl Scratch {
-    pub(in crate::tinylm) fn new(n_layers: usize, d: usize, ctx: usize, v: usize) -> Self {
+    pub(in crate::tinylm) fn new(_n_layers: usize, d: usize, ctx: usize, v: usize) -> Self {
         let max_rows = BATCH.checked_mul(ctx);
         let max_score_rows = ctx.checked_sub(1).and_then(|c| BATCH.checked_mul(c));
         let x_cap = max_rows.and_then(|r| r.checked_mul(d));
@@ -196,17 +196,13 @@ impl Scratch {
         let big_hidden_cap = x_cap.and_then(|rd| rd.checked_mul(12));
         let big_logits_cap = max_score_rows.and_then(|r| r.checked_mul(v));
         let big_cap = big_hidden_cap.zip(big_logits_cap).map(|(a, b)| a.max(b));
-        let kv_cap = n_layers
-            .checked_mul(2)
-            .and_then(|n| max_rows.and_then(|r| n.checked_mul(r)))
-            .and_then(|nr| nr.checked_mul(d));
         Self {
             x: ScratchBuf::with_capacity(x_cap),
             ln: ScratchBuf::with_capacity(x_cap),
             proj: ScratchBuf::with_capacity(x_cap),
             rows: ScratchBuf::with_capacity(rows_cap),
             big: ScratchBuf::with_capacity(big_cap),
-            kv: ScratchBuf::with_capacity(kv_cap),
+            kv: ScratchBuf::with_capacity(None),
             pred: None,
         }
     }

@@ -1,42 +1,17 @@
-//! Cross-session exclusive lock (`host.lock`) and learning directory resolution for `shanjie-host.exe`
-//! (WIN-W4 §1.1, F9, F11, F12).
-//!
-//! Security invariants:
-//! - Resolves `%LOCALAPPDATA%` strictly via `SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_NO_PACKAGE_REDIRECTION, None)`
-//!   (never trusts mutable environment variables).
-//! - Verifies `<LocalAppData>` and `<LocalAppData>\<IDS.timing_dir>` layer-by-layer with
-//!   `FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT`: `FILE_TYPE_DISK`, `DIRECTORY`,
-//!   `!REPARSE_POINT`, and owner SID check on `<IDS.timing_dir>` (pinned without `FILE_SHARE_DELETE`
-//!   while opening `host.lock`).
-//! - Acquires `<IDS.timing_dir>\host.lock` with `FILE_FLAG_OPEN_REPARSE_POINT`, `share_mode = 0`,
-//!   and protected DACL `D:P(A;;FA;;;<TokenUser>)(A;;FA;;;SY)`, held for the lifetime of the host.
-//!   Never calls `SetSecurityInfo` on a directory; DACL hardening on the verified `host.lock` handle
-//!   uses `SetKernelObjectSecurity`.
-//! - If another session holds `host.lock` (`ERROR_SHARING_VIOLATION`) or any security check fails,
-//!   returns `AlreadyHeld` / `Failed` so the host stays alive in memory-only mode with
-//!   `learning_unavailable = true` and never touches `learning.tsv`.
-//! - R2: no paths, usernames, or user text are ever logged; `HostLock` does not derive `Debug`.
-
 use bopomola_protocol::ids::IDS;
-use bopomola_winutil::fs::{self, OwnedHandle, OwnedSd};
-use bopomola_winutil::{pipeio, token};
+use bopomola_winutil::fs::{self, disk_dir_is_plain, disk_file_info, CallerSids, OwnedHandle};
+use bopomola_winutil::pipeio;
 use std::path::{Path, PathBuf};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, ERROR_SHARING_VIOLATION, GENERIC_READ, GENERIC_WRITE, HANDLE,
 };
-use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
-use windows::Win32::Security::{
-    GetTokenInformation, SetKernelObjectSecurity, TokenOwner, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
-    SECURITY_ATTRIBUTES, TOKEN_OWNER, TOKEN_QUERY,
-};
+use windows::Win32::Security::{SetKernelObjectSecurity, DACL_SECURITY_INFORMATION, SECURITY_ATTRIBUTES};
 use windows::Win32::Storage::FileSystem::{
-    CreateDirectoryW, CreateFileW, GetFileType, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
-    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-    FILE_SHARE_DELETE, FILE_SHARE_NONE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK, OPEN_ALWAYS, READ_CONTROL,
-    WRITE_DAC,
+    CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_NONE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, OPEN_ALWAYS, READ_CONTROL, WRITE_DAC,
 };
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 pub(crate) struct CacheDir {
     pub path: PathBuf,
@@ -44,7 +19,7 @@ pub(crate) struct CacheDir {
 }
 
 pub(crate) fn cache_dir() -> Option<CacheDir> {
-    let mut path = local_app_data()?;
+    let mut path = fs::local_app_data_dir()?;
     let base =
         fs::open_nolink(&path, FILE_READ_ATTRIBUTES.0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, true)?;
     if !disk_dir_is_plain(base.0) {
@@ -100,78 +75,8 @@ pub enum LockOutcome {
     Failed,
 }
 
-/// Resolves the current user's `%LOCALAPPDATA%` without package redirection.
-pub fn local_app_data() -> Option<PathBuf> {
-    fs::local_app_data_dir()
-}
-
-pub(crate) struct CallerSids {
-    user: Vec<u8>,
-    owner: Vec<u8>,
-    user_str: String,
-}
-
-impl CallerSids {
-    pub(crate) fn current() -> Option<Self> {
-        let facts = token::process_facts()?;
-        let user_str = token::sid_string(&facts.user)?;
-        if !user_str.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-            return None;
-        }
-        let mut tok = HANDLE::default();
-        // SAFETY: current process pseudo-handle; token closed below.
-        unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok) }.ok()?;
-        let _tok_guard = OwnedHandle(tok);
-        let mut needed = 0u32;
-        // SAFETY: size query.
-        let _ = unsafe { GetTokenInformation(tok, TokenOwner, None, 0, &mut needed) };
-        if needed == 0 {
-            return None;
-        }
-        let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
-        // SAFETY: `buf` is 8-byte aligned and holds at least `needed` bytes.
-        unsafe { GetTokenInformation(tok, TokenOwner, Some(buf.as_mut_ptr().cast()), needed, &mut needed) }.ok()?;
-        // SAFETY: kernel-populated `TOKEN_OWNER`.
-        let owner = unsafe { token::sid_bytes((*buf.as_ptr().cast::<TOKEN_OWNER>()).Owner) }?;
-        Some(Self { user: facts.user, owner, user_str })
-    }
-
-    /// On plain Medium desktop (`self_check`), `TokenOwner == TokenUser`; under elevated test runners,
-    /// `TokenOwner` is `BUILTIN\Administrators` (matches `core/src/learn_store.rs`).
-    pub(crate) fn owns(&self, sid: &[u8]) -> bool {
-        sid == self.user.as_slice() || sid == self.owner.as_slice()
-    }
-
-    fn strict_sd(&self) -> Option<OwnedSd> {
-        let sddl: Vec<u16> = format!("D:P(A;;FA;;;{})(A;;FA;;;SY)", self.user_str).encode_utf16().chain([0]).collect();
-        let mut sd = PSECURITY_DESCRIPTOR::default();
-        // SAFETY: NUL-terminated SDDL; returned descriptor freed by `OwnedSd`.
-        unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(PCWSTR(sddl.as_ptr()), SDDL_REVISION_1, &mut sd, None)
-        }
-        .ok()?;
-        (!sd.0.is_null()).then_some(OwnedSd(sd))
-    }
-}
-
-pub(crate) fn disk_file_info(h: HANDLE) -> Option<BY_HANDLE_FILE_INFORMATION> {
-    // SAFETY: valid open file/directory handle.
-    if unsafe { GetFileType(h) } != FILE_TYPE_DISK {
-        return None;
-    }
-    fs::handle_file_info(h)
-}
-
-pub(crate) fn disk_dir_is_plain(h: HANDLE) -> bool {
-    // SAFETY: valid open file/directory handle.
-    let is_disk = unsafe { GetFileType(h) } == FILE_TYPE_DISK;
-    is_disk && fs::dir_is_plain(h)
-}
-
-/// Acquires the cross-session lock under `%LOCALAPPDATA%\<IDS.data_dir>\host.lock`
-/// and returns `<LocalAppData>\<IDS.data_dir>\learning` for `shanjie_engine_learning_open`.
 pub fn acquire_default() -> LockOutcome {
-    let Some(base) = local_app_data() else {
+    let Some(base) = fs::local_app_data_dir() else {
         return LockOutcome::Failed;
     };
     acquire_in_base(&base, IDS.data_dir)
@@ -302,7 +207,7 @@ mod tests {
         }
         // Must succeed even when the ONLY environment variable is `SystemRoot`.
         assert!(std::env::var_os("LOCALAPPDATA").is_none(), "LOCALAPPDATA must be absent in SystemRoot-only child");
-        let p = local_app_data().expect("SHGetKnownFolderPath must succeed with SystemRoot-only environment");
+        let p = fs::local_app_data_dir().expect("SHGetKnownFolderPath must succeed with SystemRoot-only environment");
         assert!(p.is_absolute() && p.is_dir(), "resolved LocalAppData must be an existing absolute directory");
     }
 

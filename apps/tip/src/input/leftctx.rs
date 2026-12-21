@@ -1,14 +1,6 @@
-//! Pure Rust left-context sanitization, terminal detection, and token policy gate
-//! (WIN-W5 §1.1, §1.2, F1, F2, F3, F5).
-//!
-//! Built on every platform so every edge case (token gate, terminal truncation, surrogate-pair
-//! boundary truncation, control chars, line breaks, 64-char cap) is unit-tested across CI.
-//! No struct here derives `Debug` (R2).
-
 use super::keys::{self, Key};
+use crate::token::MEDIUM_RID;
 
-/// `SECURITY_MANDATORY_MEDIUM_RID`.
-pub const MEDIUM_RID: u32 = 0x2000;
 /// Maximum Unicode scalar values sent for non-terminal left context (aligned with macOS / core).
 pub const MAX_LEFT_CHARS: usize = 64;
 /// Maximum UTF-16 code units kept from TSF before decoding (257 fetched to detect truncation).

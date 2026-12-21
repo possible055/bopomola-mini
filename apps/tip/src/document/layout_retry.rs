@@ -1,9 +1,3 @@
-//! Pure cross-platform state machines for `WIN-CAND-NOLAYOUT`:
-//! - Layer 1 (`DocEditPlan`, `plan_preedit_edit`): minimal TSF document writes when preedit/highlight/cursor are unchanged.
-//! - Layer 2 (`CompAnchorCache`, `LayoutRetryGate`): per-composition last-known anchor cache with anti-ABA clearing
-//!   and bounded `ITfTextLayoutSink::OnLayoutChange` retry gating.
-//!
-//! No Win32 types or imports: compiles and executes all unit tests on macOS, Linux, and Windows.
 use crate::ui::candidate::layout::{rect_usable, Rect};
 
 /// Maximum `OnLayoutChange` -> `ASYNC_READ` anchor retry attempts per fallback presentation.
@@ -77,17 +71,10 @@ impl CompAnchorCache {
         self.entry = Some(CompAnchorEntry { comp_key, ctx_key, rect, owner_raw });
     }
 
-    /// Returns `(rect, owner_raw)` iff `(comp_key, ctx_key)` matches the cached entry and `rect_usable` holds.
+    /// Returns `(rect, owner_raw)` iff `(comp_key, ctx_key)` matches the cached entry.
     pub fn get(&self, comp_key: usize, ctx_key: usize) -> Option<(Rect, usize)> {
         let e = self.entry?;
-        if e.comp_key == comp_key
-            && e.ctx_key == ctx_key
-            && rect_usable(e.rect.left, e.rect.top, e.rect.right, e.rect.bottom)
-        {
-            Some((e.rect, e.owner_raw))
-        } else {
-            None
-        }
+        (e.comp_key == comp_key && e.ctx_key == ctx_key).then_some((e.rect, e.owner_raw))
     }
 
     /// Clears the cached anchor (must be called on commit/empty preedit/end/focus/deactivate/error to prevent ABA reuse).

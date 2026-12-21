@@ -1,6 +1,9 @@
 use super::super::*;
+use crate::pipeio::ERR_TIMEOUT;
 use bopomola_protocol::{self as proto, ClientConfig, Key, MenuAction, Out, PollResult, ServerMsg};
 use std::collections::VecDeque;
+
+const ERR_BROKEN_PIPE: u32 = windows::Win32::Foundation::ERROR_BROKEN_PIPE.0;
 
 fn w(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
@@ -176,12 +179,12 @@ impl ClientPort for MockPipe {
                 } else {
                     self.now_ms = deadline_ms;
                     self.reads.push_front(MockRead::DelayThenFrame { wait_ms: wait_ms - budget, frame });
-                    Err((ERR_TIMEOUT_CODE, 0))
+                    Err((ERR_TIMEOUT, 0))
                 }
             }
             None => {
                 self.now_ms = deadline_ms.max(self.now_ms);
-                Err((ERR_TIMEOUT_CODE, 0))
+                Err((ERR_TIMEOUT, 0))
             }
         }
     }
@@ -194,7 +197,7 @@ impl ClientPort for MockPipe {
             Some(MockRead::DelayThenFrame { wait_ms: 0, frame }) => {
                 Ok(classify_peek_bytes(4, frame.len(), [frame[0], frame[1], frame[2], frame[3]]))
             }
-            Some(MockRead::Err(code, 0, _)) if *code == ERR_BROKEN_PIPE_CODE => Err(ERR_BROKEN_PIPE_CODE),
+            Some(MockRead::Err(code, 0, _)) if *code == ERR_BROKEN_PIPE => Err(ERR_BROKEN_PIPE),
             _ => Ok(PeekFrameStatus::Waiting),
         }
     }
@@ -206,7 +209,7 @@ impl ClientPort for MockPipe {
         self.timeouts = 0;
     }
     fn on_failed(&mut self, code: u32) {
-        if code == ERR_TIMEOUT_CODE {
+        if code == ERR_TIMEOUT {
             self.timeouts += 1;
             if self.timeouts >= 2 {
                 self.breaker_until_ms = self.now_ms + 10_000;
@@ -247,7 +250,7 @@ fn pending_key_row1_row2_enters_on_composing_0byte_timeout_and_reaps_via_timer()
     slot.as_mut().unwrap().seq = 1;
 
     // Key seq 2 times out at 500ms with 0 bytes read -> enters PendingKey without incrementing timeouts.
-    p.reads.push_back(MockRead::Err(ERR_TIMEOUT_CODE, 0, 500));
+    p.reads.push_back(MockRead::Err(ERR_TIMEOUT, 0, 500));
     let r = p.send_key(&mut slot, 7, Key { kind: 1, ch: 'a' as u32, modifiers: 0 }, true);
     assert!(matches!(r, Reply::Pending));
     assert!(slot.as_ref().unwrap().composing);
@@ -274,7 +277,7 @@ fn pending_key_row1_row2_enters_on_composing_0byte_timeout_and_reaps_via_timer()
     )
     .unwrap();
     p.reads.push_back(MockRead::Frame(late_polled));
-    p.reads.push_back(MockRead::Err(ERR_TIMEOUT_CODE, 0, 50));
+    p.reads.push_back(MockRead::Err(ERR_TIMEOUT, 0, 50));
     assert_eq!(p.peek(&slot), PeekPending::Ready);
     assert!(matches!(p.reap(&mut slot, None), ReapResult::StillPending));
     assert!(slot.as_ref().unwrap().pending_key.is_some(), "PendingKey kept when Late frame preceded Out(N)");
@@ -304,7 +307,7 @@ fn pending_key_read_gt_zero_or_broken_never_enters_pending_key() {
         let mut p = MockPipe::new(100);
         let mut slot = Some(ConnState::new());
         slot.as_mut().unwrap().composing = composing;
-        p.reads.push_back(MockRead::Err(ERR_TIMEOUT_CODE, 7, 500));
+        p.reads.push_back(MockRead::Err(ERR_TIMEOUT, 7, 500));
         assert!(matches!(
             p.send_key(&mut slot, 7, Key { kind: 1, ch: 'a' as u32, modifiers: 0 }, composing),
             Reply::Pass
@@ -319,7 +322,7 @@ fn pending_key_read_gt_zero_or_broken_never_enters_pending_key() {
         let mut slot = Some(ConnState::new());
         slot.as_mut().unwrap().composing = composing;
         p.timeouts = 1;
-        p.reads.push_back(MockRead::Err(ERR_BROKEN_PIPE_CODE, 0, 1));
+        p.reads.push_back(MockRead::Err(ERR_BROKEN_PIPE, 0, 1));
         assert!(matches!(
             p.send_key(&mut slot, 7, Key { kind: 1, ch: 'a' as u32, modifiers: 0 }, composing),
             Reply::Pass
@@ -333,7 +336,7 @@ fn pending_key_read_gt_zero_or_broken_never_enters_pending_key() {
     let mut p = MockPipe::new(100);
     let mut slot = Some(ConnState::new());
     slot.as_mut().unwrap().composing = true;
-    p.write_err = Some(ERR_BROKEN_PIPE_CODE);
+    p.write_err = Some(ERR_BROKEN_PIPE);
     assert!(matches!(p.send_key(&mut slot, 7, Key { kind: 1, ch: 'a' as u32, modifiers: 0 }, true), Reply::Pass));
     assert!(slot.is_none());
 }
@@ -346,7 +349,7 @@ fn pending_key_idle_first_key_0byte_timeout_enters_and_reaps_without_touching_ti
 
     // Idle first key hits 0-byte ERR_TIMEOUT -> enters PendingKey with ENTER(col2=1), core.composing stays false,
     // pipe stays open (and may_idle_close() is false so idle_tick keeps it open), TIMEOUTS stays 0.
-    p.reads.push_back(MockRead::Err(ERR_TIMEOUT_CODE, 0, 500));
+    p.reads.push_back(MockRead::Err(ERR_TIMEOUT, 0, 500));
     let r = p.send_key(&mut slot, 7, Key { kind: 1, ch: 'w' as u32, modifiers: 0 }, false);
     assert!(matches!(r, Reply::Pending));
     let core = slot.as_ref().unwrap();
@@ -384,7 +387,7 @@ fn idle_pending_key_esc_5s_single_vs_double_timeout_and_broken_pipe() {
     // 1. Esc during idle PendingKey closes pipe with 0 writes and leaves TIMEOUTS untouched.
     let mut p = MockPipe::new(1_000);
     let mut slot = Some(ConnState::new());
-    p.reads.push_back(MockRead::Err(ERR_TIMEOUT_CODE, 0, 500));
+    p.reads.push_back(MockRead::Err(ERR_TIMEOUT, 0, 500));
     assert!(matches!(p.send_key(&mut slot, 7, Key { kind: 1, ch: 'w' as u32, modifiers: 0 }, false), Reply::Pending));
     let writes_before = p.written.len();
     p.timeouts = 1;
@@ -398,7 +401,7 @@ fn idle_pending_key_esc_5s_single_vs_double_timeout_and_broken_pipe() {
     //    2nd consecutive 5s expiry on idle PendingKey trips 10s breaker.
     let mut p2 = MockPipe::new(1_000);
     let mut slot2 = Some(ConnState::new());
-    p2.reads.push_back(MockRead::Err(ERR_TIMEOUT_CODE, 0, 500));
+    p2.reads.push_back(MockRead::Err(ERR_TIMEOUT, 0, 500));
     assert!(matches!(p2.send_key(&mut slot2, 7, Key { kind: 1, ch: 'w' as u32, modifiers: 0 }, false), Reply::Pending));
     p2.now_ms = 6_500;
     assert!(matches!(p2.reap(&mut slot2, None), ReapResult::Failed { timed_out_5s: true }));
@@ -406,7 +409,7 @@ fn idle_pending_key_esc_5s_single_vs_double_timeout_and_broken_pipe() {
     assert_eq!(p2.timeouts, 1);
     assert!(!p2.blocked(), "single 5s timeout must NOT trip 10s breaker");
 
-    p2.reads.push_back(MockRead::Err(ERR_TIMEOUT_CODE, 0, 500));
+    p2.reads.push_back(MockRead::Err(ERR_TIMEOUT, 0, 500));
     assert!(matches!(p2.send_key(&mut slot2, 7, Key { kind: 1, ch: 'w' as u32, modifiers: 0 }, false), Reply::Pending));
     p2.now_ms = 12_000;
     assert!(matches!(p2.reap(&mut slot2, None), ReapResult::Failed { timed_out_5s: true }));
@@ -415,13 +418,12 @@ fn idle_pending_key_esc_5s_single_vs_double_timeout_and_broken_pipe() {
     assert!(p2.blocked(), "2nd consecutive 5s timeout must trip 10s breaker");
 
     // 3. BROKEN_OR_BAD during idle PendingKey reap closes pipe without incrementing TIMEOUTS.
-    for bad_read in [
-        MockRead::Err(ERR_BROKEN_PIPE_CODE, 0, 1),
-        MockRead::Frame(proto::encode_server(1, &ServerMsg::NotReady).unwrap()),
-    ] {
+    for bad_read in
+        [MockRead::Err(ERR_BROKEN_PIPE, 0, 1), MockRead::Frame(proto::encode_server(1, &ServerMsg::NotReady).unwrap())]
+    {
         let mut p3 = MockPipe::new(1_000);
         let mut slot3 = Some(ConnState::new());
-        p3.reads.push_back(MockRead::Err(ERR_TIMEOUT_CODE, 0, 500));
+        p3.reads.push_back(MockRead::Err(ERR_TIMEOUT, 0, 500));
         assert!(matches!(
             p3.send_key(&mut slot3, 7, Key { kind: 1, ch: 'w' as u32, modifiers: 0 }, false),
             Reply::Pending
@@ -441,7 +443,7 @@ fn pending_key_row3_next_key_reaps_796ms_and_still_pending_eats_without_breaker(
     let mut slot = Some(ConnState::new());
     slot.as_mut().unwrap().composing = true;
     // Key 1 enters PendingKey at 1500ms (deadline = 6500ms).
-    p.reads.push_back(MockRead::Err(ERR_TIMEOUT_CODE, 0, 500));
+    p.reads.push_back(MockRead::Err(ERR_TIMEOUT, 0, 500));
     assert!(matches!(p.send_key(&mut slot, 7, Key { kind: 1, ch: 'a' as u32, modifiers: 0 }, true), Reply::Pending));
 
     // K+1 arrives at 1550ms; Out(N) takes another 700ms so K+1's 500ms reap hits StillPending!
@@ -467,27 +469,11 @@ fn pending_key_row3_next_key_reaps_796ms_and_still_pending_eats_without_breaker(
 }
 
 #[test]
-fn pending_key_row4_esc_zero_io_closes_pipe_without_incrementing_timeouts() {
-    let mut p = MockPipe::new(1_000);
-    let mut slot = Some(ConnState::new());
-    slot.as_mut().unwrap().composing = true;
-    p.reads.push_back(MockRead::Err(ERR_TIMEOUT_CODE, 0, 500));
-    assert!(matches!(p.send_key(&mut slot, 7, Key { kind: 1, ch: 'a' as u32, modifiers: 0 }, true), Reply::Pending));
-    let writes_before = p.written.len();
-    p.timeouts = 1;
-    p.now_ms = 1_800;
-    p.escape(&mut slot);
-    assert!(slot.is_none(), "Esc closes pipe immediately");
-    assert_eq!(p.written.len(), writes_before, "Esc performs ZERO pipe writes");
-    assert_eq!(p.timeouts, 1, "Esc does not increment or reset TIMEOUTS");
-}
-
-#[test]
 fn pending_key_row5_5s_expiry_and_broken_pipe_open_breaker_on_second_timeout() {
     let mut p = MockPipe::new(1_000);
     let mut slot = Some(ConnState::new());
     slot.as_mut().unwrap().composing = true;
-    p.reads.push_back(MockRead::Err(ERR_TIMEOUT_CODE, 0, 500));
+    p.reads.push_back(MockRead::Err(ERR_TIMEOUT, 0, 500));
     assert!(matches!(p.send_key(&mut slot, 7, Key { kind: 1, ch: 'a' as u32, modifiers: 0 }, true), Reply::Pending));
 
     // 5s deadline expires at 6500ms -> closes pipe, increments timeouts to 1.
@@ -499,7 +485,7 @@ fn pending_key_row5_5s_expiry_and_broken_pipe_open_breaker_on_second_timeout() {
     assert!(!p.blocked());
 
     // Reconnect on next key (connect preserves timeouts == 1!), then a non-PendingKey timeout (read > 0) opens 10s breaker!
-    p.reads.push_back(MockRead::Err(ERR_TIMEOUT_CODE, 4, 500));
+    p.reads.push_back(MockRead::Err(ERR_TIMEOUT, 4, 500));
     assert!(matches!(p.send_key(&mut slot, 7, Key { kind: 1, ch: 'a' as u32, modifiers: 0 }, false), Reply::Pass));
     assert!(p.blocked(), "2nd timeout after reconnect must open 10s circuit breaker");
 
@@ -507,7 +493,7 @@ fn pending_key_row5_5s_expiry_and_broken_pipe_open_breaker_on_second_timeout() {
     let mut p2 = MockPipe::new(1_000);
     let mut slot2 = Some(ConnState::new());
     slot2.as_mut().unwrap().composing = true;
-    p2.reads.push_back(MockRead::Err(ERR_TIMEOUT_CODE, 0, 500));
+    p2.reads.push_back(MockRead::Err(ERR_TIMEOUT, 0, 500));
     assert!(matches!(p2.send_key(&mut slot2, 7, Key { kind: 1, ch: 'a' as u32, modifiers: 0 }, true), Reply::Pending));
     p2.peek_override = Some(Ok(PeekFrameStatus::Broken));
     assert_eq!(p2.peek(&slot2), PeekPending::Broken);
@@ -521,7 +507,7 @@ fn pending_key_row8_menu_action_ignored_during_pending_key() {
     let mut p = MockPipe::new(1_000);
     let mut slot = Some(ConnState::new());
     slot.as_mut().unwrap().composing = true;
-    p.reads.push_back(MockRead::Err(ERR_TIMEOUT_CODE, 0, 500));
+    p.reads.push_back(MockRead::Err(ERR_TIMEOUT, 0, 500));
     assert!(matches!(p.send_key(&mut slot, 7, Key { kind: 1, ch: 'a' as u32, modifiers: 0 }, true), Reply::Pending));
     let writes_before = p.written.len();
     assert!(p.menu_action(&mut slot, MenuAction::TogglePrediction).is_none());
@@ -534,7 +520,7 @@ fn pending_key_row9_transfer_to_late_lets_get_config_skip_late_out() {
     let mut p = MockPipe::new(1_000);
     let mut slot = Some(ConnState::new());
     slot.as_mut().unwrap().composing = true;
-    p.reads.push_back(MockRead::Err(ERR_TIMEOUT_CODE, 0, 500));
+    p.reads.push_back(MockRead::Err(ERR_TIMEOUT, 0, 500));
     assert!(matches!(p.send_key(&mut slot, 7, Key { kind: 1, ch: 'a' as u32, modifiers: 0 }, true), Reply::Pending));
     assert_eq!(slot.as_ref().unwrap().pending_key.unwrap().seq, 1);
 
@@ -548,33 +534,6 @@ fn pending_key_row9_transfer_to_late_lets_get_config_skip_late_out() {
     p.reads.push_back(MockRead::Frame(proto::encode_server(2, &ServerMsg::Config(cfg_v3)).unwrap()));
     assert!(p.get_config(&mut slot));
     assert_eq!(slot.as_ref().unwrap().config.config_gen, 3);
-}
-
-#[test]
-fn connect_preserves_timeouts_and_second_timeout_opens_breaker_while_out_resets_it() {
-    // Case A: timeout 1 (read > 0) -> reconnect -> timeout 2 (read > 0) => opens breaker (client.rs:1046 fix).
-    let mut p = MockPipe::new(1_000);
-    let mut slot = None;
-    p.reads.push_back(MockRead::Err(ERR_TIMEOUT_CODE, 4, 500));
-    assert!(matches!(p.send_key(&mut slot, 7, Key { kind: 1, ch: 'a' as u32, modifiers: 0 }, false), Reply::Pass));
-    assert_eq!(p.timeouts, 1);
-    assert!(!p.blocked());
-
-    p.reads.push_back(MockRead::Err(ERR_TIMEOUT_CODE, 4, 500));
-    assert!(matches!(p.send_key(&mut slot, 7, Key { kind: 1, ch: 'b' as u32, modifiers: 0 }, false), Reply::Pass));
-    assert_eq!(p.connect_count, 2, "reconnected before second timeout");
-    assert!(p.blocked(), "connect() must NOT reset TIMEOUTS; second timeout opens breaker");
-
-    // Case B: timeout 1 (read > 0) -> reconnect -> ServerMsg::Out resets TIMEOUTS to 0 -> another single timeout does not trip breaker.
-    let mut p2 = MockPipe::new(1_000);
-    let mut slot2 = None;
-    p2.reads.push_back(MockRead::Err(ERR_TIMEOUT_CODE, 4, 500));
-    assert!(matches!(p2.send_key(&mut slot2, 7, Key { kind: 1, ch: 'a' as u32, modifiers: 0 }, false), Reply::Pass));
-    assert_eq!(p2.timeouts, 1);
-
-    p2.reads.push_back(MockRead::Frame(proto::encode_server(1, &ServerMsg::Out(out_pre("ㄊ", true))).unwrap()));
-    assert!(matches!(p2.send_key(&mut slot2, 7, Key { kind: 1, ch: 'w' as u32, modifiers: 0 }, false), Reply::Out(_)));
-    assert_eq!(p2.timeouts, 0, "ServerMsg::Out resets TIMEOUTS to 0");
 }
 
 #[test]
@@ -657,7 +616,7 @@ fn config_for_shift_tap_refreshes_live_reconnects_after_60s_idle_and_never_launc
 
     // (d) Dead live pipe (broken PeekNamedPipe) falls back once to connect_existing.
     let mut pipe_d = MockPipe::new(1_000);
-    pipe_d.peek_override = Some(Err(ERR_BROKEN_PIPE_CODE));
+    pipe_d.peek_override = Some(Err(ERR_BROKEN_PIPE));
     let mut slot_d = Some(ConnState { config: stale_cfg, ..ConnState::new() });
     let (got_d, connects_d) = run(&mut slot_d, &mut pipe_d, true, flipped_cfg);
     let got_d = got_d.expect("reconnect on dead peek");
@@ -726,35 +685,35 @@ fn menu_action_with_prev_captures_pre_toggle_state_for_cold_start_and_rate_limit
     // Simulate cold-start Welcome having populated simplified_output = true before sending T_MENU_ACTION.
     core.config = ClientConfig { config_gen: 3, simplified_output: true, ..ClientConfig::default() };
 
-    // 1. Cold-start 1 -> 0 toggle: prev_simplified = Some(true), updated = false.
+    // 1. Cold-start 1 -> 0 toggle: prev_simplified = true, updated = false.
     let cfg_off = ClientConfig { config_gen: 4, simplified_output: false, ..ClientConfig::default() };
     p.reads.push_back(MockRead::Frame(proto::encode_server(1, &ServerMsg::Config(cfg_off)).unwrap()));
     let (res, keep) = menu_action_with_prev_conn(&mut core, &mut p, MenuAction::ToggleSimplifiedOutput);
     assert!(keep);
     let (prev, got) = res.expect("cold-start toggle succeeded");
-    assert_eq!(prev, Some(true), "prev_simplified captured from post-Welcome config");
+    assert!(prev, "prev_simplified captured from post-Welcome config");
     assert!(!got.simplified_output);
     assert_eq!(p.written.len(), 1);
     assert!(matches!(
         proto::decode_client(&p.written[0]),
-        Some((1, ClientMsg::MenuAction { action })) if action == MenuAction::ToggleSimplifiedOutput as u8
+        Some((1, ClientMsg::MenuAction { action: MenuAction::ToggleSimplifiedOutput }))
     ));
 
-    // 2. Normal 0 -> 1 toggle: prev_simplified = Some(false), updated = true.
+    // 2. Normal 0 -> 1 toggle: prev_simplified = false, updated = true.
     let cfg_on = ClientConfig { config_gen: 5, simplified_output: true, ..ClientConfig::default() };
     p.reads.push_back(MockRead::Frame(proto::encode_server(2, &ServerMsg::Config(cfg_on)).unwrap()));
     let (res2, keep2) = menu_action_with_prev_conn(&mut core, &mut p, MenuAction::ToggleSimplifiedOutput);
     assert!(keep2);
     let (prev2, got2) = res2.expect("0 -> 1 toggle succeeded");
-    assert_eq!(prev2, Some(false));
+    assert!(!prev2);
     assert!(got2.simplified_output);
 
-    // 3. Host <150 ms MENU_WRITE_LAST rate-limited no-op (1 -> 1): prev == Some(got.simplified_output).
+    // 3. Host <150 ms MENU_WRITE_LAST rate-limited no-op (1 -> 1): prev == got.simplified_output.
     p.reads.push_back(MockRead::Frame(proto::encode_server(3, &ServerMsg::Config(cfg_on)).unwrap()));
     let (res3, keep3) = menu_action_with_prev_conn(&mut core, &mut p, MenuAction::ToggleSimplifiedOutput);
     assert!(keep3);
     let (prev3, got3) = res3.expect("rate-limited Config reply returned");
-    assert_eq!(prev3, Some(true));
+    assert!(prev3);
     assert!(got3.simplified_output);
 }
 

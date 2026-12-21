@@ -1,18 +1,3 @@
-//! The wire format between the shanjie TSF client (the DLL), the settings app, and the resident host (docs/spec/windows-tip.md §5.3).
-//!
-//! Fixed width, little endian, no self-describing serialisation. Every message is `u32 len` (the whole message, these four bytes
-//! included), `u16 proto`, `u16 type`, `u64 seq`, then the body of its type. A string is a `u32` count of UTF-16 units and the units;
-//! a boolean is one byte, 0 or 1.
-//!
-//! The parsing rules of both ends live here: the length is checked before anything is allocated (`frame_len`), types are
-//! white-listed per direction, a string may not run past the body or exceed its per-field UTF-16 cap (`text_bounded`), a body may
-//! not have bytes left over, and a host connection starts with exactly one `Hello` (`HostSession`). Every failure is `None` or
-//! `Accept::Drop`: the caller drops the connection without an answer. `out_ok` holds the client's extra checks of an `Out`,
-//! `snapshot_ok` those of the `Out` a `Polled` carries.
-//!
-//! R2: the messages carry typed text, app identifiers and diagnostic snapshots, so nothing here derives `Debug`
-//! (no sensitive text reaches a log through `{:?}`).
-
 mod codec;
 pub mod ids;
 mod validate;
@@ -48,63 +33,10 @@ pub fn sanitize_app_profile_name(raw: &str) -> Option<String> {
     Some(raw.to_ascii_lowercase())
 }
 
-/// Embedded build version from `SHANJIE_VERSION` (WIN-W9 §1.3).
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct AppVersion {
-    pub major: u16,
-    pub minor: u16,
-    pub patch: u16,
-    pub text: &'static str,
-}
-
-impl AppVersion {
-    pub const fn tuple(self) -> (u16, u16, u16) {
-        (self.major, self.minor, self.patch)
-    }
-}
-
 include!(concat!(env!("OUT_DIR"), "/version.rs"));
 
-/// 2: `Out` carries `candidate_first` and `candidate_total` and `candidates` is filled.
-/// 3: `Welcome` carries `key_scheme`.
-/// 4: semantic rerank (`Out.pending`, `Poll` / `Polled`, `T_PUSHED` malformed).
-/// 5 (WIN-W1..W9): fixed-width `ClientConfig` in `Welcome` and `T_CONFIG`, `T_GET_CONFIG`, `T_PICK`, `T_SET_ASCII`,
-/// `T_GET_DIAG` / `T_DIAG`, `T_CLEAR_LEARNING` / `T_CLEARED`, `T_PAGE`, `Hello.app_id`, `Key.allow_learning` / `left_context`,
-/// `CAND_MAX = 45`, and extended `Out` / `Polled` fields.
-/// 6 (WIN-W12): extends `ClientConfig` with 5 fixed-width, zero-string fields (`demote_sensitive`, `rerank`, `loaded_packs_mask`,
-/// `app_chat_state`, `update_avail`) and adds `T_MENU_ACTION (0x0C / 12)` (`ClientMsg::MenuAction { action: u8 }`, closed enum `0..=10`),
-/// while preserving `T_PAGE (0x0B / 11)`. A PROTO 5 host answers a PROTO 6 `Hello` with `Refuse { 1 }`, and vice versa.
-/// 7 (WIN-SHIFT-TOGGLE): extends `ClientConfig` to 22 fixed-width fields (`shift_toggle`, `shift_side` after `english`).
-/// A PROTO 6 host answers a PROTO 7 `Hello` with `Refuse { 1 }`, and vice versa.
-/// 8 (FLYPY): extends `ClientConfig.layout` to `0..=2` (`2` = 小鶴雙拼) and `MenuAction` to `0..=11` (`11` = `SetLayoutFlypy`).
-/// A PROTO 7 host answers a PROTO 8 `Hello` with `Refuse { 1 }`, and vice versa.
-/// 9 (PINYIN): extends `ClientConfig.layout` to `0..=3` (`3` = 漢語拼音) and `MenuAction` to `0..=12` (`12` = `SetLayoutPinyin`).
-/// A PROTO 8 host answers a PROTO 9 `Hello` with `Refuse { 1 }`, and vice versa.
-/// 10 (LINUX-C4+C5): adds the client message `T_SET_APP (0x0D / 13)` (`ClientMsg::SetApp { ctx, app_id }`, no answer), so one
-/// connection serving many apps (the fcitx5 addon) names the app of each `ctx`; the Windows host never receives it and drops a
-/// connection that sends it. `Pick` and `SetAscii` gain a trailing `allow_learning` byte (the client's privacy gate sampled with
-/// the click or the toggle, like `Key.allow_learning`): the host's learning write for them is its own gate AND this flag, so it
-/// only narrows. A PROTO 9 host answers a PROTO 10 `Hello` with `Refuse { 1 }`.
-/// 11 (WIN-CAND-SIZE): appends `candidate_size: u8` (`0..=2`, default `0`) to the end of `ClientConfig` (body offset 37,
-/// after `update_avail`), preserving `learning_status_flags` at offset 26 and all existing bool offsets. A PROTO 10 host
-/// answers a PROTO 11 `Hello` with `Refuse { 1 }`, and vice versa.
-/// 12 (WIN-RAW-PREEDIT / v1.2.0 unified wire bump): widens `LOADED_PACKS_MAX_MASK` from `0x1F` (5 packs) to `0x7F`
-/// (7 packs; `ClientConfig` stays 23 fields / 38 bytes), and appends `unfinished_span_utf16_start: u32` and
-/// `unfinished_span_utf16_len: u32` after `active_span_utf16_len` in `Out` (fixed header 48 -> 56 bytes). A PROTO 11 host
-/// answers a PROTO 12 `Hello` with `Refuse { 1 }`, and vice versa.
-/// 13 (PACK-ASTRO): widens `LOADED_PACKS_MAX_MASK` from `0x7F` (7 packs) to `0xFF` (8 packs; `ClientConfig` stays 23 fields / 38 bytes).
-/// A PROTO 12 host answers a PROTO 13 `Hello` with `Refuse { 1 }`, and vice versa.
-/// 14 (#338 Pinyin/Shuangpin punctuation layout): extends `ClientConfig.punct_layout` domain from `{0, 1}` to `{0, 1, 3}`
-/// (`3` = 拼音／雙拼; `2` remains rejected on Windows wire; `ClientConfig` stays 23 fields / 38 bytes). A PROTO 13 host
-/// answers a PROTO 14 `Hello` with `Refuse { 1 }`, and vice versa.
-/// 15 (WIN-PARITY-1): appends `ctrl_punct: bool` (offset 38) and `space_behavior: u8` (`0..=2`, offset 39) to the tail
-/// of `ClientConfig` (25 fields / 40 body bytes, preserving offsets 9, 26, 29 and `candidate_size` at 37). A PROTO 14 host
-/// answers a PROTO 15 `Hello` with `Refuse { 1 }`, and vice versa.
-/// 16 (WIN-PARITY-2): appends `simplified_output: bool` (offset 40) to the tail of `ClientConfig` (26 fields / 41 body bytes,
-/// preserving offsets 9, 26, 29, 37, 38, 39) and adds `MenuAction::ToggleSimplifiedOutput = 13` (`MenuAction::MAX = 13`).
-/// 18 (BopoMola Mini): removes unused Linux `T_SET_APP` and `T_PUSHED`, closes `MenuAction` to `0..=12`,
-/// and drops upstream `update_avail` in favor of `mode_hint` (25 fields / 38 body bytes).
-pub const PROTO: u16 = 18;
+/// Bump on any wire-format change.
+pub const PROTO: u16 = 19;
 /// The most candidates one `Out` may carry (expanded grid up to 5 x 9 = 45; fits well inside `MAX_LEN`).
 pub const CAND_MAX: usize = 45;
 /// The longest candidate text of an `Out`, in UTF-16 units.
@@ -260,8 +192,7 @@ const fn fnv1a(b: &[u8]) -> u64 {
     h
 }
 
-/// `\\.\pipe\<ids::IDS.pipe_prefix><user SID>-<session id>`, `shanjie-dev-` in the development build and `shanjie-` in the release build (§5.2).
-/// No protocol version in the name: two ends of different versions still meet, so the host can answer `Refuse { 1 }`.
+/// No protocol version in the name so mismatched clients still connect and receive `Refuse { REFUSE_PROTO }`.
 pub fn pipe_name(user_sid: &str, session: u32) -> String {
     format!(r"\\.\pipe\{}{user_sid}-{session}", ids::IDS.pipe_prefix)
 }
@@ -412,9 +343,8 @@ pub enum ClientMsg {
         ctx: u64,
         delta: i8,
     },
-    /// Taskbar right-click menu action (`action` must be a valid `MenuAction` `0..=12`).
     MenuAction {
-        action: u8,
+        action: MenuAction,
     },
 }
 

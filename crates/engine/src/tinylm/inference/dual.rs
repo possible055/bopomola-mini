@@ -3,14 +3,137 @@ use crate::tinylm::cancel;
 use crate::tinylm::compute::kernel::{gemm_strided_kernel, restore_rows, selected_kernel};
 use crate::tinylm::compute::onednn::OneDnn;
 use crate::tinylm::{RerankThreads, TinyLm, TinyLmError};
-use rayon_core::{ThreadPool, ThreadPoolBuilder};
-use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::any::Any;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
+use std::thread::JoinHandle;
 
 pub(super) const MIN_ROWS: usize = 8;
 
+struct Task {
+    run: unsafe fn(*mut ()),
+    data: *mut (),
+}
+
+// SAFETY: `Task` is only dispatched from `HelperThread::join`, which blocks until the worker finishes before
+// the stack frame owning `data` can return or unwind.
+unsafe impl Send for Task {}
+
+struct HelperState {
+    task: Option<Task>,
+    done: bool,
+    panic: Option<Box<dyn Any + Send>>,
+    shutdown: bool,
+}
+
+pub(in crate::tinylm) struct HelperThread {
+    shared: Arc<(Mutex<HelperState>, Condvar)>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl HelperThread {
+    fn spawn() -> std::io::Result<Self> {
+        let shared = Arc::new((
+            Mutex::new(HelperState { task: None, done: false, panic: None, shutdown: false }),
+            Condvar::new(),
+        ));
+        let worker = Arc::clone(&shared);
+        let handle = std::thread::Builder::new().name("rerank-2t".into()).spawn(move || {
+            let (lock, cvar) = &*worker;
+            let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                while st.task.is_none() && !st.shutdown {
+                    st = cvar.wait(st).unwrap_or_else(|e| e.into_inner());
+                }
+                let Some(task) = st.task.take() else { break };
+                drop(st);
+                let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    // SAFETY: caller's `WaitGuard` keeps `task.data` live until `st.done` is set below.
+                    unsafe { (task.run)(task.data) };
+                }))
+                .err();
+                st = lock.lock().unwrap_or_else(|e| e.into_inner());
+                st.panic = panicked;
+                st.done = true;
+                cvar.notify_one();
+            }
+        })?;
+        Ok(Self { shared, handle: Some(handle) })
+    }
+
+    fn join<L, R>(&self, left: L, right: R) -> Result<(), TinyLmError>
+    where
+        L: FnOnce() -> Result<(), TinyLmError>,
+        R: FnOnce() -> Result<(), TinyLmError> + Send,
+    {
+        struct Env<'a, F> {
+            f: Option<F>,
+            res: &'a mut Result<(), TinyLmError>,
+        }
+        unsafe fn invoke<F: FnOnce() -> Result<(), TinyLmError>>(ptr: *mut ()) {
+            // SAFETY: `ptr` points to a live `Env<F>` owned by `join`'s stack frame until `WaitGuard` drops.
+            let env = unsafe { &mut *ptr.cast::<Env<'_, F>>() };
+            *env.res = (env.f.take().unwrap())();
+        }
+        struct WaitGuard<'a>(&'a (Mutex<HelperState>, Condvar));
+        impl Drop for WaitGuard<'_> {
+            fn drop(&mut self) {
+                let (lock, cvar) = self.0;
+                let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+                while !st.done {
+                    st = cvar.wait(st).unwrap_or_else(|e| e.into_inner());
+                }
+                st.done = false;
+                let panic = st.panic.take();
+                drop(st);
+                if let Some(payload) = panic {
+                    if !std::thread::panicking() {
+                        std::panic::resume_unwind(payload);
+                    }
+                }
+            }
+        }
+
+        cancel::check()?;
+        let right = cancel::inherit(right);
+        let mut right_res = Ok(());
+        let mut env = Env { f: Some(right), res: &mut right_res };
+        fn make_task<F: FnOnce() -> Result<(), TinyLmError>>(env: &mut Env<'_, F>) -> Task {
+            Task { run: invoke::<F>, data: (env as *mut Env<'_, F>).cast() }
+        }
+        {
+            let (lock, cvar) = &*self.shared;
+            let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+            st.done = false;
+            st.panic = None;
+            st.task = Some(make_task(&mut env));
+            cvar.notify_one();
+        }
+        let wait = WaitGuard(&self.shared);
+        let left_res = left();
+        drop(wait);
+        left_res?;
+        right_res?;
+        cancel::check()
+    }
+}
+
+impl Drop for HelperThread {
+    fn drop(&mut self) {
+        {
+            let (lock, cvar) = &*self.shared;
+            let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+            st.shutdown = true;
+            cvar.notify_one();
+        }
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
 pub(in crate::tinylm) enum Worker {
     Single,
-    Dual(Mutex<ThreadPool>),
+    Dual(Mutex<HelperThread>),
     Unavailable,
 }
 
@@ -18,12 +141,10 @@ impl TinyLm {
     pub fn set_rerank_threads(&mut self, threads: RerankThreads) {
         self.worker = match threads {
             RerankThreads::Single => Worker::Single,
-            RerankThreads::Dual => {
-                match ThreadPoolBuilder::new().num_threads(1).thread_name(|_| "rerank-2t".into()).build() {
-                    Ok(pool) => Worker::Dual(Mutex::new(pool)),
-                    Err(_) => Worker::Unavailable,
-                }
-            }
+            RerankThreads::Dual => match HelperThread::spawn() {
+                Ok(helper) => Worker::Dual(Mutex::new(helper)),
+                Err(_) => Worker::Unavailable,
+            },
         };
     }
 
@@ -38,7 +159,7 @@ impl TinyLm {
 }
 
 pub(super) struct Dual<'a> {
-    pool: MutexGuard<'a, ThreadPool>,
+    helper: MutexGuard<'a, HelperThread>,
     right: &'a mut ScratchBuf,
 }
 
@@ -75,37 +196,21 @@ impl Panel<'_> {
     }
 }
 
-fn join(
-    pool: &ThreadPool,
-    left: impl FnOnce() -> Result<(), TinyLmError>,
-    right: impl FnOnce() -> Result<(), TinyLmError> + Send,
-) -> Result<(), TinyLmError> {
-    cancel::check()?;
-    let right = cancel::inherit(right);
-    let mut result = Ok(());
-    pool.in_place_scope(|scope| {
-        scope.spawn(|_| result = right());
-        left()
-    })?;
-    result?;
-    cancel::check()
-}
-
 impl<'a> Dual<'a> {
     pub(super) fn borrow(worker: &'a Worker, right: &'a mut ScratchBuf, rows: usize) -> Option<Self> {
-        let Worker::Dual(pool) = worker else { return None };
+        let Worker::Dual(helper) = worker else { return None };
         if rows < MIN_ROWS {
             return None;
         }
-        let pool = match pool.try_lock() {
+        let helper = match helper.try_lock() {
             Ok(guard) => guard,
             Err(TryLockError::WouldBlock) => return None,
             Err(TryLockError::Poisoned(err)) => {
-                pool.clear_poison();
+                helper.clear_poison();
                 err.into_inner()
             }
         };
-        Some(Self { pool, right })
+        Some(Self { helper, right })
     }
 
     pub(super) fn rows(
@@ -119,7 +224,7 @@ impl<'a> Dual<'a> {
         let mid = (m / 4).div_ceil(2) * 4;
         let (al, ar) = a.split_at(mid * k);
         let (cl, cr) = c.split_at_mut(mid * n);
-        join(&self.pool, || compute(al, cl, mid), || compute(ar, cr, m - mid))
+        self.helper.join(|| compute(al, cl, mid), || compute(ar, cr, m - mid))
     }
 
     fn split(
@@ -139,8 +244,7 @@ impl<'a> Dual<'a> {
             dst.copy_from_slice(&row[begin..begin + right]);
         }
         let (lt, rt) = tile.split_at_mut(tile.len() / 2);
-        join(
-            &self.pool,
+        self.helper.join(
             || compute(Panel { start: 0, width: left, tile: lt, out: c, offset, stride }),
             || compute(Panel { start: left, width: right, tile: rt, out: temp, offset: 0, stride: right }),
         )?;
@@ -210,11 +314,10 @@ impl<'a> Dual<'a> {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::Arc;
 
     #[test]
     fn helper_is_exclusive_and_observes_the_callers_cancellation() {
-        let worker = Worker::Dual(Mutex::new(ThreadPoolBuilder::new().num_threads(1).build().unwrap()));
+        let worker = Worker::Dual(Mutex::new(HelperThread::spawn().unwrap()));
         let mut buf = ScratchBuf::with_capacity(None);
         assert!(Dual::borrow(&worker, &mut buf, 7).is_none());
         let dual = Dual::borrow(&worker, &mut buf, 8).unwrap();
@@ -222,8 +325,7 @@ mod tests {
         let live = Arc::new(AtomicU64::new(1));
         let caller = std::thread::current().id();
         let result = cancel::scope(live.clone(), 1, || {
-            join(
-                &dual.pool,
+            dual.helper.join(
                 || Ok(()),
                 || {
                     assert_ne!(std::thread::current().id(), caller);

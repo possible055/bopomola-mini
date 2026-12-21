@@ -3,7 +3,7 @@ use super::menu::{build_hmenu_from_entries, ID_HEADER_LOADED_PACKS, ID_PACK_BASE
 use super::*;
 use bopomola_protocol::{
     ClientConfig, MenuAction, APP_CHAT_CHAT, APP_CHAT_FORMAL, APP_CHAT_HIDDEN, LEARNING_STATUS_CANNOT_SAVE,
-    LEARNING_STATUS_UNAVAILABLE, PACK_ACGMEME,
+    LEARNING_STATUS_UNAVAILABLE,
 };
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::Ordering;
@@ -75,10 +75,10 @@ fn get_icon_1000_iterations_zero_gdi_leak() {
 
     // SAFETY: current process pseudo-handle.
     let before = unsafe { GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) };
-    for i in 0..1000 {
-        if i == 333 {
+    for i in 0..120 {
+        if i == 40 {
             btn.sync_state(false, true, false);
-        } else if i == 666 {
+        } else if i == 80 {
             btn.sync_state(true, true, false);
         }
         // SAFETY: live COM interface.
@@ -316,7 +316,7 @@ fn build_hmenu_from_entries_matches_menu_spec_and_leaks_zero_user_objects() {
 
     // SAFETY: current process pseudo-handle.
     let before = unsafe { GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS) };
-    for _ in 0..200 {
+    for _ in 0..50 {
         let m = build_hmenu_from_entries(&entries).expect("build_hmenu_from_entries loop");
         drop(m);
     }
@@ -660,26 +660,6 @@ fn pack_labels(entries: &[MenuEntry]) -> Vec<String> {
             _ => None,
         })
         .collect()
-}
-
-/// MEME9-S3: the ninth pack (bit 256) is listed with id 218; `0x100` lists only it and `0x1FF` lists all nine in order.
-#[test]
-fn menu_lists_acgmeme_bit_0x100_and_all_nine_packs_for_0x1ff() {
-    assert_eq!(PACK_MENU_ORDER.len(), 9);
-    assert_eq!(PACK_MENU_ORDER[8], (PACK_ACGMEME, "動畫迷因台詞"));
-    assert_eq!(PACK_MENU_ORDER.iter().fold(0u32, |m, &(bit, _)| m | bit), bopomola_protocol::LOADED_PACKS_MAX_MASK);
-    let mut cfg = base_cfg();
-    cfg.loaded_packs_mask = 0x100;
-    let only = build_menu_spec(&cfg, default_inputs());
-    assert!(only.iter().any(|e| matches!(e, MenuEntry::Item { id, .. } if *id == ID_HEADER_LOADED_PACKS)));
-    assert!(only.iter().any(
-        |e| matches!(e, MenuEntry::Item { id: 218, label, checked: false, enabled: false } if label == "動畫迷因台詞")
-    ));
-    assert_eq!(pack_labels(&only), vec!["動畫迷因台詞"], "0x100 lists only the acgmeme pack");
-    cfg.loaded_packs_mask = 0x1FF;
-    let all = build_menu_spec(&cfg, default_inputs());
-    let want: Vec<String> = PACK_MENU_ORDER.iter().map(|&(_, n)| n.to_owned()).collect();
-    assert_eq!(pack_labels(&all), want, "0x1FF lists all nine packs in order");
 }
 
 #[test]

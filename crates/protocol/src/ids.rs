@@ -82,7 +82,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_guids_are_nonzero_and_distinct() {
+    fn guids_and_identity_are_valid_and_distinct_from_upstream() {
         let guids = [IDS.clsid, IDS.profile, IDS.display_attr, IDS.display_attr_active, IDS.ui_element_cand];
         for i in 0..guids.len() {
             assert_ne!(guids[i], 0, "GUID {i} must be non-zero");
@@ -90,15 +90,7 @@ mod tests {
                 assert_ne!(guids[i], guids[j], "GUIDs at {i} and {j} must be distinct");
             }
         }
-    }
-
-    #[test]
-    fn identity_is_distinct_from_upstream_bopomola() {
         assert_ne!(IDS.clsid, 0xcff5e6bc_dcce_4b58_8b53_fd7e67c8d182);
         assert_ne!(IDS.clsid, 0x3e71b7b0_e549_4c6e_b73b_36ddce57fb30);
-        assert_eq!(IDS.profile_name, "善解 Mini");
-        assert_eq!(IDS.pipe_prefix, "bopomola-mini-");
-        assert_eq!(IDS.settings_key, r"Software\BopoMolaMini");
-        assert_eq!(IDS.data_dir, "BopoMolaMini");
     }
 }

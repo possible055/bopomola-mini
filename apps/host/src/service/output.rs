@@ -44,13 +44,17 @@ impl InputService {
         slot.composing = !o.preedit.is_empty() || o.selected.is_some();
         slot.window = o.selected.is_some();
         slot.selected_top = o.selected == Some(0) && o.first == 0 && o.columns == 0;
-        let pre_len = o.preedit.encode_utf16().count();
+        let preedit: Vec<u16> = o.preedit.encode_utf16().collect();
+        let pre_len = preedit.len();
         let (u_start, u_len) = slot.engine.unfinished_span();
-        let unfinished_len =
-            if u_len > 0 && u64::from(u_start) + u64::from(u_len) <= pre_len as u64 { u_len } else { 0 };
+        let unfinished_span = if u_len > 0 && u64::from(u_start) + u64::from(u_len) <= pre_len as u64 {
+            (u_start, u_len)
+        } else {
+            (0, 0)
+        };
         slot.space_commits_ready = !o.preedit.is_empty()
             && o.selected.is_none()
-            && unfinished_len == 0
+            && unfinished_span.1 == 0
             && (o.cursor_utf16.min(pre_len as u32) as usize) == pre_len;
         slot.snap = None;
         let rerank_queued = self.sync_rerank(slot);
@@ -63,7 +67,20 @@ impl InputService {
             slot.engine.set_left_context("");
             slot.engine.set_learning(false);
         }
-        (self.convert_output(slot, cfg_gen, took_over, &o, pending, pred_pending), rerank_queued, pred_queued)
+        (
+            self.convert_output_with_preedit(
+                slot,
+                cfg_gen,
+                took_over,
+                &o,
+                preedit,
+                unfinished_span,
+                pending,
+                pred_pending,
+            ),
+            rerank_queued,
+            pred_queued,
+        )
     }
 
     pub(super) fn convert_output(
@@ -75,16 +92,34 @@ impl InputService {
         pending: bool,
         pred_pending: bool,
     ) -> Out {
+        let preedit: Vec<u16> = o.preedit.encode_utf16().collect();
+        let (u_start, u_len) = slot.engine.unfinished_span();
+        let unfinished_span = if u_len > 0 && u64::from(u_start) + u64::from(u_len) <= preedit.len() as u64 {
+            (u_start, u_len)
+        } else {
+            (0, 0)
+        };
+        self.convert_output_with_preedit(slot, cfg_gen, took_over, o, preedit, unfinished_span, pending, pred_pending)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn convert_output_with_preedit(
+        &self,
+        slot: &EngineSlot,
+        cfg_gen: u64,
+        took_over: bool,
+        o: &Output,
+        preedit: Vec<u16>,
+        (unfinished_span_utf16_start, unfinished_span_utf16_len): (u32, u32),
+        pending: bool,
+        pred_pending: bool,
+    ) -> Out {
         let commit_str = if slot.simplified_on && !o.commit.is_empty() {
             slot.simplified.as_deref().map_or_else(|| o.commit.clone(), |c| c.convert(&o.commit))
         } else {
             o.commit.clone()
         };
-        let preedit: Vec<u16> = o.preedit.encode_utf16().collect();
-        let pre_len = preedit.len() as u64;
-        let (u_start, u_len) = slot.engine.unfinished_span();
-        let (unfinished_span_utf16_start, unfinished_span_utf16_len) =
-            if u_len > 0 && u64::from(u_start) + u64::from(u_len) <= pre_len { (u_start, u_len) } else { (0, 0) };
+        let pre_len = preedit.len() as u32;
         let candidates: Vec<Vec<u16>> =
             o.candidates.iter().take(CAND_MAX).map(|c| c.encode_utf16().collect()).collect();
         let has_cands = !candidates.is_empty();
@@ -99,7 +134,7 @@ impl InputService {
             pred_pending,
             commit: commit_str.encode_utf16().collect(),
             preedit,
-            cursor_utf16: o.cursor_utf16.min(pre_len as u32),
+            cursor_utf16: o.cursor_utf16.min(pre_len),
             candidate_selected: if has_cands { selected } else { -1 },
             candidate_first: if has_cands { o.first } else { 0 },
             candidate_total: if has_cands { o.total } else { 0 },

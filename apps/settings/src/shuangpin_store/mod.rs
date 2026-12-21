@@ -1,39 +1,18 @@
-//! Import, reset and presence check of the custom Double Pinyin scheme for `shanjie-settings.exe` (SHUANGPIN-SCHEME-2,
-//! SEC-01 / SEC-03 / SEC-05 / SEC-06).
-//!
-//! Source (the file the user picked): the UTF-16 path is scanned within `1..32_768` units and must be a plain local drive path
-//! (`X:\…`, no `/`, no `:` after the drive, no empty / `.` / `..` component, no trailing `\`, no DOS device stem). It is opened in two
-//! stages: a metadata-only probe with `FILE_FLAG_OPEN_REPARSE_POINT` (refuses directories and every reparse point but the Cloud Files /
-//! OneDrive placeholder tags), then the read handle (non-reparse files keep `FILE_FLAG_OPEN_REPARSE_POINT`, so a symlink swapped in
-//! after the probe is opened as itself and refused); both must be disk files whose final path is `\\?\X:\…`, never `\\?\UNC\`. Size
-//! `1..=65536`, read bounded at 65537, then `shanjie_shuangpin_validate` must answer 0.
-//!
-//! Destination `%LOCALAPPDATA%\<IDS.timing_dir>\shuangpin-custom.dat`, the same three layers as the host's reader (`config/shuangpin.rs`):
-//! Layer 1 `<LocalAppData>` real directory (owner not checked); Layer 2 `<IDS.timing_dir>` created with `D:P(A;;FA;;;<TokenUser>)(A;;FA;;;SY)`
-//! if absent and pinned without `FILE_SHARE_DELETE`, owned by `TokenUser` or `TokenOwner`; Layer 3 written as `.tmp` (`CREATE_NEW`,
-//! share none, the same DACL, Medium label `S:(ML;;NRNW;;;ME)` set on the handle), flushed, and renamed onto `.dat` through the still
-//! open handle (`FileRenameInfoEx`, replace + POSIX semantics). Any failure before the rename deletes the `.tmp` through its handle; the
-//! handle is closed right after the rename, before the registry is written (R3 item 2).
-//!
-//! R2: no path, file name or file content reaches a log; the error texts are fixed strings.
-
 #[cfg(test)]
 mod tests;
 
 use bopomola_config::sanitize_shuangpin_custom_name;
 
-/// The custom scheme's file name under `<IDS.timing_dir>` (shared with the host's `config/shuangpin.rs` and the uninstaller).
 pub(crate) const CUSTOM_FILE_NAME: &str = "shuangpin-custom.dat";
-/// The temporary name an import writes before the atomic rename.
 pub(crate) const TMP_FILE_NAME: &str = "shuangpin-custom.dat.tmp";
-/// `SHANJIE_SHUANGPIN_MAX_BYTES` (shanjie.h).
 pub(crate) const MAX_BYTES: usize = 65_536;
-/// Exclusive upper bound on the UTF-16 units of a source path (the Win32 long-path limit).
 pub(crate) const PATH_MAX_UNITS: usize = 32_768;
-/// Reset result bit: the registry now selects Microsoft Double Pinyin.
-pub(crate) const RESET_REGISTRY_WRITTEN: i32 = 1;
-/// Reset result bit: `.dat` and `.tmp` are gone (or were never there).
-pub(crate) const RESET_FILES_REMOVED: i32 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ResetOutcome {
+    pub registry_written: bool,
+    pub files_removed: bool,
+}
 
 /// Why an import failed; the message is a fixed zh-TW string with no path or file content.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -111,11 +90,11 @@ pub(crate) use imp::{import, installed_name, reset};
 
 mod imp {
     use super::*;
-    use crate::clear_offline::{handle_file_info, mark_delete, CallerSids};
+    use crate::clear_offline::mark_delete;
     use bopomola_config::registry as reg;
     use bopomola_config::{RegistryStore, VAL_SHUANGPIN_CUSTOM_GEN, VAL_SHUANGPIN_CUSTOM_NAME, VAL_SHUANGPIN_SCHEME};
     use bopomola_protocol::ids::IDS;
-    use bopomola_winutil::fs::{self, OwnedHandle, OwnedSd};
+    use bopomola_winutil::fs::{self, disk_dir_is_plain, disk_file_info, CallerSids, OwnedHandle, OwnedSd};
     use bopomola_winutil::pipeio;
     use std::path::{Path, PathBuf};
     use windows::core::PCWSTR;
@@ -302,16 +281,11 @@ mod imp {
     }
 
     fn dir_ok(h: &OwnedHandle, sids: Option<&CallerSids>) -> bool {
-        // SAFETY: valid open handle.
-        let is_disk = unsafe { GetFileType(h.0) } == FILE_TYPE_DISK;
-        is_disk
-            && fs::dir_is_plain(h.0)
-            && sids.is_none_or(|s| fs::handle_owner_sid(h.0).as_deref().is_some_and(|o| s.owns(o)))
+        disk_dir_is_plain(h.0) && sids.is_none_or(|s| fs::handle_owner_sid(h.0).as_deref().is_some_and(|o| s.owns(o)))
     }
 
-    /// A regular single-link disk file owned by the caller (`TokenUser` or `TokenOwner`).
     fn file_ok(h: &OwnedHandle, sids: &CallerSids) -> bool {
-        let Some(info) = handle_file_info(h.0) else {
+        let Some(info) = disk_file_info(h.0) else {
             return false;
         };
         (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0) == 0
@@ -582,29 +556,30 @@ mod imp {
         import_in(path, &base, IDS.data_dir, hkcu.0, IDS.settings_key)
     }
 
-    /// Deletes `.dat` and `.tmp` (absent is fine) and writes the Microsoft default to the registry. The registry is written even when a
-    /// file was refused (the safe default). The answer is [`RESET_REGISTRY_WRITTEN`] | [`RESET_FILES_REMOVED`] for what succeeded.
-    pub(super) fn reset_in(local_app_data: &Path, timing_dir_name: &str, reg_root: HKEY, reg_subkey: &str) -> i32 {
-        // Registry first: when it cannot be written, the stored file stays, so the registry (still scheme 2) and the file agree and
-        // the user can retry; deleting first would leave scheme 2 pointing at no file.
-        let reg_ok = write_shuangpin_reset_under(reg_root, reg_subkey).is_ok();
-        if !reg_ok {
-            return 0;
+    pub(super) fn reset_in(
+        local_app_data: &Path,
+        timing_dir_name: &str,
+        reg_root: HKEY,
+        reg_subkey: &str,
+    ) -> ResetOutcome {
+        // Registry first: if it cannot be written, keep the stored file so registry and disk stay consistent.
+        if write_shuangpin_reset_under(reg_root, reg_subkey).is_err() {
+            return ResetOutcome { registry_written: false, files_removed: false };
         }
-        let files_ok = match pin(local_app_data, timing_dir_name, false) {
+        let files_removed = match pin(local_app_data, timing_dir_name, false) {
             Ok(Some(p)) => delete_checked(&p, CUSTOM_FILE_NAME).is_ok() & delete_checked(&p, TMP_FILE_NAME).is_ok(),
             Ok(None) => true,
             Err(StoreErr) => false,
         };
-        RESET_REGISTRY_WRITTEN | if files_ok { RESET_FILES_REMOVED } else { 0 }
+        ResetOutcome { registry_written: true, files_removed }
     }
 
-    pub(crate) fn reset() -> i32 {
+    pub(crate) fn reset() -> ResetOutcome {
         let Some(base) = fs::local_app_data_dir() else {
-            return 0;
+            return ResetOutcome { registry_written: false, files_removed: false };
         };
         let Ok(hkcu) = reg::open_hkcu(KEY_READ | KEY_WRITE) else {
-            return 0;
+            return ResetOutcome { registry_written: false, files_removed: false };
         };
         reset_in(&base, IDS.data_dir, hkcu.0, IDS.settings_key)
     }

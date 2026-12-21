@@ -21,6 +21,7 @@ export struct AppProfileEntry {
 export component CandidatesPage inherits ScrollView {
     horizontal-scrollbar-policy: always-off;
 
+    in property <int> layout-idx: 0;
     in-out property <bool> prediction: true;
     in-out property <bool> browser-first-syllable: false;
     in-out property <bool> abbreviation: false;
@@ -80,8 +81,15 @@ export component CandidatesPage inherits ScrollView {
 
             SettingRow {
                 title: "聯想預測列";
+                subtitle: root.layout-idx == 2
+                    ? "雙拼僅顯示英文補完"
+                    : root.layout-idx == 3
+                    ? "漢語拼音不適用"
+                    : "";
+                enabled: root.layout-idx != 3;
 
                 M3Switch {
+                    enabled: root.layout-idx != 3;
                     checked <=> root.prediction;
                     toggled => { root.set-bool("prediction", root.prediction); }
                 }
@@ -91,11 +99,12 @@ export component CandidatesPage inherits ScrollView {
 
             SettingRow {
                 title: "瀏覽器首音節隱藏預測列";
+                subtitle: "限注音排列且未開簡碼";
                 indented: true;
-                enabled: root.prediction;
+                enabled: (root.layout-idx == 0 || root.layout-idx == 1) && root.prediction && !root.abbreviation;
 
                 M3Switch {
-                    enabled: root.prediction;
+                    enabled: (root.layout-idx == 0 || root.layout-idx == 1) && root.prediction && !root.abbreviation;
                     checked <=> root.browser-first-syllable;
                     toggled => { root.set-bool("browser_first_syllable", root.browser-first-syllable); }
                 }
@@ -105,11 +114,12 @@ export component CandidatesPage inherits ScrollView {
 
             SettingRow {
                 title: "簡碼輸入";
+                subtitle: "限注音排列";
                 indented: true;
-                enabled: root.prediction;
+                enabled: (root.layout-idx == 0 || root.layout-idx == 1) && root.prediction;
 
                 M3Switch {
-                    enabled: root.prediction;
+                    enabled: (root.layout-idx == 0 || root.layout-idx == 1) && root.prediction;
                     checked <=> root.abbreviation;
                     toggled => { root.set-bool("abbreviation", root.abbreviation); }
                 }
@@ -130,8 +140,11 @@ export component CandidatesPage inherits ScrollView {
 
             SettingRow {
                 title: "會意重排（TinyLM）";
+                subtitle: "需先開啟「降低敏感詞排序」";
+                enabled: root.demote-sensitive;
 
                 M3Switch {
+                    enabled: root.demote-sensitive;
                     checked <=> root.rerank;
                     toggled => { root.set-bool("rerank", root.rerank); }
                 }
@@ -142,11 +155,11 @@ export component CandidatesPage inherits ScrollView {
             SettingRow {
                 title: "重排強度";
                 indented: true;
-                enabled: root.rerank;
+                enabled: root.demote-sensitive && root.rerank;
 
                 ComboBox {
                     width: Theme.combo-width;
-                    enabled: root.rerank;
+                    enabled: root.demote-sensitive && root.rerank;
                     model: ["保守", "標準", "積極"];
                     current-index <=> root.rerank-level-idx;
                     selected(_) => { root.set-int("rerank_level", root.rerank-level-idx); }
@@ -180,31 +193,37 @@ export component CandidatesPage inherits ScrollView {
 
                     FilterChip {
                         text: "ㄣ / ㄥ";
+                        enabled: root.layout-idx != 3;
                         selected <=> root.fuzzy-en-eng;
                         toggled(c) => { root.toggle-fuzzy-bit(0, c); }
                     }
                     FilterChip {
                         text: "ㄓ / ㄗ";
+                        enabled: root.layout-idx != 3;
                         selected <=> root.fuzzy-zh-z;
                         toggled(c) => { root.toggle-fuzzy-bit(1, c); }
                     }
                     FilterChip {
                         text: "ㄔ / ㄘ";
+                        enabled: root.layout-idx != 3;
                         selected <=> root.fuzzy-ch-c;
                         toggled(c) => { root.toggle-fuzzy-bit(2, c); }
                     }
                     FilterChip {
                         text: "ㄕ / ㄙ";
+                        enabled: root.layout-idx != 3;
                         selected <=> root.fuzzy-sh-s;
                         toggled(c) => { root.toggle-fuzzy-bit(3, c); }
                     }
                     FilterChip {
                         text: "相鄰鍵誤按";
+                        enabled: root.layout-idx == 0;
                         selected <=> root.fuzzy-adjacent;
                         toggled(c) => { root.toggle-fuzzy-bit(4, c); }
                     }
                     FilterChip {
                         text: "同欄單符";
+                        enabled: root.layout-idx == 0 || root.layout-idx == 1;
                         selected <=> root.fuzzy-one-sym;
                         toggled(c) => { root.toggle-fuzzy-bit(5, c); }
                     }

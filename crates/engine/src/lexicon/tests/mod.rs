@@ -50,8 +50,3 @@ fn assert_same_lexicon(a: &Lexicon, b: &Lexicon, what: &str) {
     assert_eq!(a.overlay_extra, b.overlay_extra, "{what}: overlay_extra");
     assert_eq!(a.variants, b.variants, "{what}: variant rows");
 }
-
-fn spread(mut ms: Vec<f64>) -> (f64, f64, f64) {
-    ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    (ms[0], ms[ms.len() / 2], ms[ms.len() - 1])
-}

@@ -88,9 +88,7 @@ impl State {
         self.tracking_leave = false;
         self.wheel_accum = 0;
         self.on_action = None;
-        if let Some(mut snap) = self.hover_snap.take() {
-            snap.clear_and_zero();
-        }
+        self.hover_snap = None;
     }
 }
 
@@ -178,8 +176,6 @@ pub(super) fn set_shown(shown: bool) {
             if let Some(st) = g.as_mut() {
                 st.shown = shown;
                 if !shown {
-                    st.passive = false;
-                    st.mode = None;
                     st.clear_interactive_and_zero();
                 }
             }
@@ -197,8 +193,7 @@ fn client_xy(lparam: LPARAM) -> (i32, i32) {
 /// Takes the window out of `STATE` and destroys it (state first: `DestroyWindow` sends `WM_NCDESTROY` to the procedure).
 pub(super) fn destroy_window() {
     let taken = STATE.with(|s| s.try_borrow_mut().ok().and_then(|mut g| g.take()));
-    if let Some(mut st) = taken {
-        st.clear_interactive_and_zero();
+    if let Some(st) = taken {
         if gfx::mine(st.hwnd) {
             // SAFETY: a window of this thread; the procedure runs here.
             unsafe {
@@ -414,9 +409,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 STATE.with(|s| {
                     if let Ok(mut g) = s.try_borrow_mut() {
                         if g.as_ref().is_some_and(|st| st.hwnd == hwnd) {
-                            if let Some(mut st) = g.take() {
-                                st.clear_interactive_and_zero();
-                            }
+                            let _ = g.take();
                         }
                     }
                 });

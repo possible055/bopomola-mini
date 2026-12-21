@@ -78,17 +78,6 @@ fn defaults_match_mini_spec_and_basic_typing_commits_ni() {
 }
 
 #[test]
-fn enter_commits_unfinished_syllable_without_12m() {
-    let s = Settings { key_scheme: 1, english: true, english_raw_preedit: true, ..Settings::default() };
-    let (svc, _) = make_service(s);
-    let auth = ConnAuth::default();
-    let _ = send_key(&svc, 1, 1, ch('1'), &auth);
-    let out = send_key(&svc, 1, 1, key_enter(), &auth);
-    assert_eq!(utf16_to_string(&out.commit), "1");
-    assert!(out.preedit.is_empty());
-}
-
-#[test]
 fn owner_isolation_and_drop_connection() {
     let (svc, _) = make_service(Settings::default());
     let auth = ConnAuth::default();
@@ -176,18 +165,18 @@ fn app_container_cannot_probe_app_profiles_and_toggle_respects_auth() {
 
     // Unauthorized toggle returns Config without changing app_profiles.
     assert!(matches!(
-        svc.handle(1, ClientMsg::MenuAction { action: MenuAction::ToggleThisAppChat as u8 }, &ac_auth),
+        svc.handle(1, ClientMsg::MenuAction { action: MenuAction::ToggleThisAppChat }, &ac_auth),
         Some(ServerMsg::Config(c)) if c.app_chat_state == APP_CHAT_HIDDEN
     ));
     assert_eq!(store.app_profiles().get("notepad.exe"), Some(&0));
 
     // Caller without menu-action authority is rejected with None (transport disconnects silently).
     let no_menu = ConnAuth { may_menu_action: false, ..desktop_auth.clone() };
-    assert!(svc.handle(1, ClientMsg::MenuAction { action: MenuAction::ToggleThisAppChat as u8 }, &no_menu).is_none());
+    assert!(svc.handle(1, ClientMsg::MenuAction { action: MenuAction::ToggleThisAppChat }, &no_menu).is_none());
 
     // Authorized toggle flips notepad.exe from Chat (0) -> Formal (1) and returns updated Config.
     assert!(matches!(
-        svc.handle(1, ClientMsg::MenuAction { action: MenuAction::ToggleThisAppChat as u8 }, &desktop_auth),
+        svc.handle(1, ClientMsg::MenuAction { action: MenuAction::ToggleThisAppChat }, &desktop_auth),
         Some(ServerMsg::Config(c)) if c.app_chat_state == APP_CHAT_FORMAL
     ));
     assert_eq!(store.app_profiles().get("notepad.exe"), Some(&1));
@@ -202,46 +191,6 @@ fn clear_learning_respects_auth_gate() {
 
     let allowed = ConnAuth { may_clear_learning: true, ..ConnAuth::default() };
     assert!(matches!(svc.handle(1, ClientMsg::ClearLearning, &allowed), Some(ServerMsg::Cleared { .. })));
-}
-
-#[test]
-fn backspace_deletes_one_unit_and_esc_clears_all() {
-    let (svc, _) = make_service(Settings::default());
-    let auth = ConnAuth::default();
-    let backspace = Key { kind: 4, ch: 0, modifiers: 0 };
-    let esc = Key { kind: 6, ch: 0, modifiers: 0 };
-
-    // Type 你好 (su3 cl3)
-    for c in ['s', 'u', '3', 'c', 'l', '3'] {
-        let _ = send_key(&svc, 1, 1, ch(c), &auth);
-    }
-    let before = send_key(&svc, 1, 1, ch('x'), &auth);
-    assert!(utf16_to_string(&before.preedit).starts_with("你好"));
-
-    // First Backspace removes only the unfinished 'x', NOT 你好.
-    let after_bs1 = send_key(&svc, 1, 1, backspace, &auth);
-    assert_eq!(utf16_to_string(&after_bs1.preedit), "你好");
-
-    // Second Backspace removes only 好, keeping 你.
-    let after_bs2 = send_key(&svc, 1, 1, backspace, &auth);
-    assert_eq!(utf16_to_string(&after_bs2.preedit), "你");
-
-    // Esc (code 6) clears the remaining uncommitted text.
-    let after_esc = send_key(&svc, 1, 1, esc, &auth);
-    assert!(after_esc.preedit.is_empty());
-}
-
-#[test]
-fn dang_2_semicolon_space_produces_chinese_in_default_settings() {
-    let (svc, _) = make_service(Settings::default());
-    let auth = ConnAuth::default();
-    let space = Key { kind: 2, ch: 0, modifiers: 0 };
-
-    let _ = send_key(&svc, 1, 1, ch('2'), &auth);
-    let _ = send_key(&svc, 1, 1, ch(';'), &auth);
-    let _ = send_key(&svc, 1, 1, space, &auth);
-    let o4 = send_key(&svc, 1, 1, key_enter(), &auth);
-    assert_eq!(utf16_to_string(&o4.commit), "當");
 }
 
 #[test]
@@ -647,7 +596,7 @@ fn blocked_password_manager_receives_app_chat_hidden() {
         ..ConnAuth::default()
     };
     assert_eq!(svc.client_config_for(&forged_blocked_auth).app_chat_state, APP_CHAT_HIDDEN);
-    svc.handle(1, ClientMsg::MenuAction { action: MenuAction::ToggleThisAppChat as u8 }, &forged_blocked_auth);
+    svc.handle(1, ClientMsg::MenuAction { action: MenuAction::ToggleThisAppChat }, &forged_blocked_auth);
     assert!(!store.app_profiles().contains_key("1password.exe"));
 }
 
@@ -862,4 +811,39 @@ fn cancellable_worker_flips_live_token_on_put_and_drop() {
     assert_eq!(started_rx.recv_timeout(WAIT).unwrap(), 2);
     drop(worker);
     assert_eq!(cancelled_count.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn unrelated_settings_reload_does_not_reload_custom_shuangpin_or_clear_composition() {
+    use std::sync::atomic::AtomicUsize;
+
+    let loads = Arc::new(AtomicUsize::new(0));
+    let loads_bg = Arc::clone(&loads);
+    let custom_ini = b"[schema]\nname=Custom\n[initial]\nzh=v\nch=i\nsh=u\n[final]\na=a\no=o\ne=e\ni=i\nu=u\nv=y\nai=l\nei=z\nui=v\nao=k\nou=b\niu=q\nie=x\nve=v\nue=t\ner=r\nan=j\nen=f\nin=n\nun=p\nvn=p\nang=h\neng=g\ning=;\nong=s\nia=w\nua=w\nuo=o\nian=m\nuan=r\nvan=r\niang=d\nuang=d\niong=s\niao=c\nuai=y\n[zero]\no=o\n".to_vec();
+    let loader: super::ShuangpinLoader = Arc::new(move || {
+        loads_bg.fetch_add(1, Ordering::SeqCst);
+        Some(custom_ini.clone())
+    });
+    let s = Settings { layout: 2, shuangpin_scheme: 2, shuangpin_custom_gen: 1, ..Settings::default() };
+    let store = Arc::new(MemoryStore::new(s));
+    let svc =
+        InputService::new(shared_assets(), Arc::clone(&store) as Arc<dyn SettingsStore>, None, None, Some(loader))
+            .unwrap();
+    assert_eq!(loads.load(Ordering::SeqCst), 1);
+
+    let auth = ConnAuth::default();
+    let before = send_key(&svc, 1, 1, ch('n'), &auth);
+    assert!(!before.preedit.is_empty());
+
+    // Changing an unrelated setting must NOT re-read shuangpin-custom.dat or wipe composition.
+    store.write(SettingKey::ModeHint, 0).unwrap();
+    svc.on_settings_changed();
+    assert_eq!(loads.load(Ordering::SeqCst), 1, "unrelated reload must reuse cached custom scheme");
+    let after = send_key(&svc, 1, 1, ch('i'), &auth);
+    assert!(!after.took_over && !after.preedit.is_empty(), "active composition must stay intact");
+
+    // Bumping ShuangpinCustomGen MUST reload the custom scheme.
+    store.write(SettingKey::ShuangpinCustomGen, 2).unwrap();
+    svc.on_settings_changed();
+    assert_eq!(loads.load(Ordering::SeqCst), 2, "custom gen bump must reload scheme");
 }

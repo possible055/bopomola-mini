@@ -127,7 +127,7 @@ pub fn encode_client(seq: u64, m: &ClientMsg) -> Option<Vec<u8>> {
             e.u8(*delta as u8);
         }
         ClientMsg::MenuAction { action } => {
-            e.u8(*action);
+            e.u8(*action as u8);
         }
     }
     e.finish()
@@ -198,9 +198,9 @@ pub fn encode_server(seq: u64, m: &ServerMsg) -> Option<Vec<u8>> {
         }
         ServerMsg::Config(c) => e.config(c),
         ServerMsg::Backend { active, issue, threads } => {
-            // Keep the two-byte status frame and the original 1T codes.
-            e.u8((*threads as u8) << 4 | *active as u8);
+            e.u8(*active as u8);
             e.u8(*issue as u8);
+            e.u8(*threads as u8);
         }
         ServerMsg::Cleared { ok } => e.flag(*ok),
     }
@@ -411,11 +411,7 @@ pub fn decode_client(frame: &[u8]) -> Option<(u64, ClientMsg)> {
             }
             ClientMsg::Page { ctx, delta }
         }
-        T_MENU_ACTION => {
-            let action = d.u8()?;
-            MenuAction::from_u8(action)?;
-            ClientMsg::MenuAction { action }
-        }
+        T_MENU_ACTION => ClientMsg::MenuAction { action: MenuAction::from_u8(d.u8()?)? },
         _ => return None,
     };
     d.end((h.seq, m))
@@ -449,29 +445,25 @@ pub fn decode_server(frame: &[u8]) -> Option<(u64, ServerMsg)> {
             ServerMsg::Polled(Polled { config_gen, pending, pred_pending, what })
         }
         T_CONFIG => ServerMsg::Config(d.config()?),
-        T_BACKEND => {
-            let code = d.u8()?;
-            ServerMsg::Backend {
-                active: *[
-                    ActiveBackend::OneDnn,
-                    ActiveBackend::Rust,
-                    ActiveBackend::AvxVnni,
-                    ActiveBackend::Avx512Vnni,
-                    ActiveBackend::Avx2,
-                ]
-                .get((code & 0x0f) as usize)?,
-                issue: *[
-                    BackendIssue::None,
-                    BackendIssue::OneDnnUnavailable,
-                    BackendIssue::UnsupportedCpu,
-                    BackendIssue::UnsupportedModel,
-                    BackendIssue::CacheUnavailable,
-                ]
-                .get(d.u8()? as usize)?,
-                threads: *[ThreadStatus::Single, ThreadStatus::Dual, ThreadStatus::Unavailable]
-                    .get((code >> 4) as usize)?,
-            }
-        }
+        T_BACKEND => ServerMsg::Backend {
+            active: *[
+                ActiveBackend::OneDnn,
+                ActiveBackend::Rust,
+                ActiveBackend::AvxVnni,
+                ActiveBackend::Avx512Vnni,
+                ActiveBackend::Avx2,
+            ]
+            .get(d.u8()? as usize)?,
+            issue: *[
+                BackendIssue::None,
+                BackendIssue::OneDnnUnavailable,
+                BackendIssue::UnsupportedCpu,
+                BackendIssue::UnsupportedModel,
+                BackendIssue::CacheUnavailable,
+            ]
+            .get(d.u8()? as usize)?,
+            threads: *[ThreadStatus::Single, ThreadStatus::Dual, ThreadStatus::Unavailable].get(d.u8()? as usize)?,
+        },
         T_CLEARED => ServerMsg::Cleared { ok: d.flag()? },
         _ => return None,
     };

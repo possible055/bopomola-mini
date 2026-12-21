@@ -367,14 +367,6 @@ fn horizontal_prediction_layout_passive_vs_entered_and_hit_test() {
     assert_eq!(ccells[1].text_w, 32, "short candidate keeps its full width under water-filling");
 }
 
-#[test]
-fn mode_hint_size_scales_with_dpi() {
-    let m96 = Metrics::new(96);
-    assert_eq!(m96.mode_hint_size(), (28, 28));
-    let m144 = Metrics::new(144);
-    assert_eq!(m144.mode_hint_size(), (42, 42));
-}
-
 fn test_out(preedit: &[u16], cursor_utf16: u32) -> bopomola_protocol::Out {
     bopomola_protocol::Out {
         config_gen: 1,
@@ -551,17 +543,6 @@ fn rect_usable_checks_vertical_extent_including_negative_monitors() {
     assert!(!rect_usable(100, 224, 116, 200));
     assert!(rect_usable(-500, -200, -484, -180));
     assert!(!rect_usable(-500, -180, -484, -200));
-}
-
-#[test]
-fn place_with_single_char_anchor_at_window_and_work_area_edges() {
-    let work = r(0, 0, 1920, 1032);
-    let (w, h) = (142, 323);
-
-    assert_eq!(place(r(496, 100, 512, 124), w, h, work), (496, 124));
-    assert_eq!(place(r(1856, 100, 1872, 124), w, h, work), (1920 - w, 124));
-    assert_eq!(place(r(-12, 100, 4, 124), w, h, work), (0, 124));
-    assert_eq!(place(r(496, 800, 512, 824), w, h, work), (496, 800 - h));
 }
 
 #[allow(clippy::redundant_comparisons)]

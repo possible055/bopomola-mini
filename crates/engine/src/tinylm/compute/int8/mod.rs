@@ -6,6 +6,8 @@ use std::arch::x86_64::*;
 use std::path::Path;
 
 const K: usize = 128;
+// Keep 128-wide weight packets; only single-pass AVX2 reranking uses 32-wide activation scales.
+const RERANK_GROUPS: usize = K / 32;
 const N: usize = 16;
 const M: usize = 4;
 type Pair = [__m256i; 2];
@@ -84,8 +86,8 @@ impl Packed {
         // SAFETY: a Packed instance is constructed only after Isa::detect.
         unsafe {
             match self.isa {
-                Isa::Avx2 => linear::<AVX2_PASSES>(self.isa, a, scales, c, dims, packets),
-                Isa::AvxVnni | Isa::Avx512 => linear::<2>(self.isa, a, scales, c, dims, packets),
+                Isa::Avx2 if AVX2_PASSES == 1 => linear::<1, RERANK_GROUPS>(Isa::Avx2, a, scales, c, dims, packets),
+                _ => linear::<2, 1>(self.isa, a, scales, c, dims, packets),
             }
         }
     }
@@ -100,22 +102,24 @@ impl Packed {
         // SAFETY: a Packed instance is constructed only after Isa::detect.
         unsafe {
             match self.isa {
-                Isa::Avx2 => fused_head::<AVX2_PASSES>(self.isa, a, scales, c, m, self.cache.head()),
-                Isa::AvxVnni | Isa::Avx512 => fused_head::<2>(self.isa, a, scales, c, m, self.cache.head()),
+                Isa::Avx2 if AVX2_PASSES == 1 => {
+                    fused_head::<1, RERANK_GROUPS>(Isa::Avx2, a, scales, c, m, self.cache.head())
+                }
+                _ => fused_head::<2, 1>(self.isa, a, scales, c, m, self.cache.head()),
             }
         }
     }
 }
 
 #[target_feature(enable = "avx2")]
-fn avx2_dot(x: &Digits, packet: &Packet) -> [Pair; M] {
+fn avx2_dot(x: &Digits, weights: &[Pair], start: usize) -> [Pair; M] {
     let mut acc = [[_mm256_setzero_si256(); 2]; M];
     let ones = _mm256_set1_epi16(1);
-    for (p, weights) in packet.w.iter().enumerate() {
+    for (p, weights) in weights.iter().enumerate() {
         // Unsigned |w| includes 128. Signed activations never reach -128, so each pair fits i16 (2 * 128 * 127).
         let magnitudes = [_mm256_abs_epi8(weights[0]), _mm256_abs_epi8(weights[1])];
         for (row, digits) in acc.iter_mut().zip(x) {
-            let a = _mm256_set1_epi32(digits[p]);
+            let a = _mm256_set1_epi32(digits[start + p]);
             for h in 0..2 {
                 let signed = _mm256_sign_epi8(a, weights[h]);
                 let pairs = _mm256_maddubs_epi16(magnitudes[h], signed);
@@ -147,35 +151,49 @@ dot!(avx_dot, "avx2,avxvnni", _mm256_dpbusd_avx_epi32);
 dot!(avx512_dot, "avx2,avx512vnni,avx512vl", _mm256_dpbusd_epi32);
 
 #[target_feature(enable = "avx2")]
-unsafe fn product(isa: Isa, blocks: &[Block], packet: &Packet) -> [[__m256; 2]; M] {
+unsafe fn product<const GROUPS: usize>(isa: Isa, blocks: &[Block<GROUPS>], packet: &Packet) -> [[__m256; 2]; M] {
     let mut sums = [[_mm256_setzero_ps(); 2]; M];
+    let words_per_group = K / 4 / GROUPS;
     for block in blocks {
-        // SAFETY: the caller passes the ISA selected for this model by Isa::detect.
-        let acc = unsafe {
-            match isa {
-                Isa::Avx2 => avx2_dot(&block.digits, packet),
-                Isa::AvxVnni => avx_dot(&block.digits, packet),
-                Isa::Avx512 => avx512_dot(&block.digits, packet),
-            }
-        };
-        for ((row, values), &factor) in sums.iter_mut().zip(acc).zip(&block.scale) {
-            let s = _mm256_set1_ps(factor);
-            for (out, v) in row.iter_mut().zip(values) {
-                *out = _mm256_add_ps(*out, _mm256_mul_ps(s, _mm256_cvtepi32_ps(v)));
+        for (group, scales) in block.scale.iter().enumerate() {
+            let start = group * words_per_group;
+            // SAFETY: the caller passes the ISA selected for this model by Isa::detect.
+            let acc = unsafe {
+                match isa {
+                    Isa::Avx2 => avx2_dot(&block.digits, &packet.w[start..start + words_per_group], start),
+                    Isa::AvxVnni => avx_dot(&block.digits, packet),
+                    Isa::Avx512 => avx512_dot(&block.digits, packet),
+                }
+            };
+            for ((row, values), &factor) in sums.iter_mut().zip(acc).zip(scales) {
+                let s = _mm256_set1_ps(factor);
+                for (out, v) in row.iter_mut().zip(values) {
+                    *out = _mm256_add_ps(*out, _mm256_mul_ps(s, _mm256_cvtepi32_ps(v)));
+                }
             }
         }
     }
     sums
 }
 
-#[derive(Default, Clone)]
-struct Block {
+#[derive(Clone)]
+struct Block<const GROUPS: usize> {
     digits: Digits,
-    scale: [f32; M],
+    scale: [[f32; M]; GROUPS],
+}
+
+impl<const GROUPS: usize> Block<GROUPS> {
+    const ZERO: Self = Self { digits: [[0; K / 4]; M], scale: [[0.0; M]; GROUPS] };
 }
 
 #[target_feature(enable = "avx2")]
-fn encode(isa: Isa, input: &[f32], scales: &[f32], blocks: &mut [Block], r: usize) -> Result<(), TinyLmError> {
+fn encode<const GROUPS: usize>(
+    isa: Isa,
+    input: &[f32],
+    scales: &[f32],
+    blocks: &mut [Block<GROUPS>],
+    r: usize,
+) -> Result<(), TinyLmError> {
     let mut rem = [_mm256_setzero_ps(); K / 8];
     assert!(input.len() == K && scales.len() == K);
     for ((xs, ss), dst) in input.chunks_exact(8).zip(scales.chunks_exact(8)).zip(&mut rem) {
@@ -187,41 +205,48 @@ fn encode(isa: Isa, input: &[f32], scales: &[f32], blocks: &mut [Block], r: usiz
         Isa::AvxVnni | Isa::Avx512 => _mm_set1_epi8(-128),
     };
     let abs = _mm256_set1_epi32(i32::MAX);
-    for block in blocks {
-        let mut max_bits = _mm256_setzero_si256();
-        for &v in &rem {
-            max_bits = _mm256_max_epi32(max_bits, _mm256_and_si256(_mm256_castps_si256(v), abs));
-        }
-        // SAFETY: the vector contains eight nonnegative IEEE-754 bit patterns.
-        let lanes: [u32; 8] = unsafe { std::mem::transmute(max_bits) };
-        let peak = f32::from_bits(lanes.into_iter().max().unwrap());
-
-        let scale = peak / 127.0;
-        let inv = if peak == 0.0 { 0.0 } else { 127.0 / peak };
-        if !peak.is_finite() || !inv.is_finite() {
-            return Err(TinyLmError::Format);
-        }
-        block.scale[r] = scale;
-        let factor = _mm256_set1_ps(inv);
-        let dequant = _mm256_set1_ps(scale);
-        for (xs, words) in rem.chunks_exact_mut(2).zip(block.digits[r].chunks_exact_mut(4)) {
-            let mut halves = [_mm_setzero_si128(); 2];
-            for (dst, x) in halves.iter_mut().zip(xs) {
-                let q = _mm256_round_ps::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(_mm256_mul_ps(*x, factor));
-                *x = _mm256_sub_ps(*x, _mm256_mul_ps(q, dequant));
-                let ints = _mm256_cvttps_epi32(q);
-                *dst = _mm_packs_epi32(_mm256_castsi256_si128(ints), _mm256_extracti128_si256::<1>(ints));
+    let words_per_group = K / 4 / GROUPS;
+    for (group, rem) in rem.chunks_exact_mut(K / 8 / GROUPS).enumerate() {
+        let start = group * words_per_group;
+        for block in blocks.iter_mut() {
+            let mut max_bits = _mm256_setzero_si256();
+            for &v in rem.iter() {
+                max_bits = _mm256_max_epi32(max_bits, _mm256_and_si256(_mm256_castps_si256(v), abs));
             }
-            let bytes = _mm_xor_si128(_mm_packs_epi16(halves[0], halves[1]), offset);
-            // SAFETY: four consecutive i32 words store the 16 packed bytes.
-            unsafe { _mm_storeu_si128(words.as_mut_ptr().cast(), bytes) };
+            // SAFETY: the vector contains eight nonnegative IEEE-754 bit patterns.
+            let lanes: [u32; 8] = unsafe { std::mem::transmute(max_bits) };
+            let peak = f32::from_bits(lanes.into_iter().max().unwrap());
+
+            let scale = peak / 127.0;
+            let inv = if peak == 0.0 { 0.0 } else { 127.0 / peak };
+            if !peak.is_finite() || !inv.is_finite() {
+                return Err(TinyLmError::Format);
+            }
+            block.scale[group][r] = scale;
+            let factor = _mm256_set1_ps(inv);
+            let dequant = _mm256_set1_ps(scale);
+            for (xs, words) in
+                rem.chunks_exact_mut(2).zip(block.digits[r][start..start + words_per_group].chunks_exact_mut(4))
+            {
+                let mut halves = [_mm_setzero_si128(); 2];
+                for (dst, x) in halves.iter_mut().zip(xs) {
+                    let q =
+                        _mm256_round_ps::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(_mm256_mul_ps(*x, factor));
+                    *x = _mm256_sub_ps(*x, _mm256_mul_ps(q, dequant));
+                    let ints = _mm256_cvttps_epi32(q);
+                    *dst = _mm_packs_epi32(_mm256_castsi256_si128(ints), _mm256_extracti128_si256::<1>(ints));
+                }
+                let bytes = _mm_xor_si128(_mm_packs_epi16(halves[0], halves[1]), offset);
+                // SAFETY: four consecutive i32 words store the 16 packed bytes.
+                unsafe { _mm_storeu_si128(words.as_mut_ptr().cast(), bytes) };
+            }
         }
     }
     Ok(())
 }
 
 #[target_feature(enable = "avx2")]
-unsafe fn linear<const PASSES: usize>(
+unsafe fn linear<const PASSES: usize, const GROUPS: usize>(
     isa: Isa,
     a: &[f32],
     scales: &[f32],
@@ -230,7 +255,7 @@ unsafe fn linear<const PASSES: usize>(
     panels: &[Packet],
 ) -> Result<(), TinyLmError> {
     assert_eq!((a.len(), scales.len(), c.len(), panels.len()), (m * k, k, m * n, k / K * (n / N)));
-    let mut blocks = vec![Block::default(); m.div_ceil(M) * PASSES];
+    let mut blocks = vec![Block::<GROUPS>::ZERO; m.div_ceil(M) * PASSES];
     for p in (0..k).step_by(K) {
         cancel::check()?;
         for i in 0..m {
@@ -258,7 +283,7 @@ unsafe fn linear<const PASSES: usize>(
 }
 
 #[target_feature(enable = "avx2")]
-unsafe fn fused_head<const PASSES: usize>(
+unsafe fn fused_head<const PASSES: usize, const GROUPS: usize>(
     isa: Isa,
     a: &[f32],
     scales: &[f32],
@@ -269,7 +294,7 @@ unsafe fn fused_head<const PASSES: usize>(
     let n = scales.len();
     let cols = n.div_ceil(N);
     assert_eq!(packed.len(), 4 * cols);
-    let mut blocks = vec![Block::default(); 4 * m.div_ceil(M) * PASSES];
+    let mut blocks = vec![Block::<GROUPS>::ZERO; 4 * m.div_ceil(M) * PASSES];
     for (tile, items) in blocks.chunks_exact_mut(4 * PASSES).enumerate() {
         for (p, group) in items.chunks_exact_mut(PASSES).enumerate() {
             for r in 0..(m - tile * M).min(M) {
@@ -342,11 +367,39 @@ fn avx2_matches_signed_scalar_at_pair_limits() {
     }
     let mut output = [0.5; (M + 1) * N];
     // SAFETY: AVX2 was checked above, independently of the preferred ISA.
-    unsafe { linear::<2>(Isa::Avx2, &input, &[1.0; K], &mut output, (M + 1, K, N), &[packet]) }.unwrap();
+    unsafe { linear::<2, 1>(Isa::Avx2, &input, &[1.0; K], &mut output, (M + 1, K, N), std::slice::from_ref(&packet)) }
+        .unwrap();
     for (row, scores) in input.chunks_exact(K).zip(output.chunks_exact(N)) {
         for (j, &score) in scores.iter().enumerate() {
             let sum: f32 = row.iter().enumerate().map(|(k, &x)| x * f32::from(weights[k / 4][j][k % 4])).sum();
             assert_eq!(score, 0.5 + sum);
         }
     }
+
+    let mut row = [0.0; K];
+    for (chunk, factor) in row.chunks_exact_mut(32).zip([1.0, 0.0, 0.25, 0.0625]) {
+        chunk[0] = 127.0 * factor;
+        chunk[1] = -5.75 * factor;
+        chunk[2] = 2.25 * factor;
+    }
+    let expected: [f32; N] = std::array::from_fn(|j| {
+        [1.0, 0.0, 0.25, 0.0625]
+            .into_iter()
+            .enumerate()
+            .map(|(g, scale)| {
+                let w = weights[g * 8][j];
+                scale * (127.0 * f32::from(w[0]) - 6.0 * f32::from(w[1]) + 2.0 * f32::from(w[2]))
+            })
+            .sum()
+    });
+    let packets: [Packet; 4] = std::array::from_fn(|_| Packet { w: packet.w, corr: packet.corr });
+    let mut scores = [0.5; N];
+    let mut logits = [0.5; N - 1];
+    // SAFETY: AVX2 was checked above.
+    unsafe {
+        linear::<1, RERANK_GROUPS>(Isa::Avx2, &row, &[1.0; K], &mut scores, (1, K, N), &packets[..1]).unwrap();
+        fused_head::<1, RERANK_GROUPS>(Isa::Avx2, &row.repeat(4), &[0.25; N - 1], &mut logits, 1, &packets).unwrap();
+    }
+    assert_eq!(scores, expected.map(|x| x + 0.5));
+    assert_eq!(logits, scores[..N - 1]);
 }

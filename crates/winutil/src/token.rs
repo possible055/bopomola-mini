@@ -1,6 +1,3 @@
-//! Token facts both ends check (docs/spec/windows-tip.md §5.2 and §5.5): the user, the logon session, the integrity
-//! level, AppContainer, restricted, elevated. Shared by the text service and the resident host (the host includes this file by path,
-//! so it refers to nothing else in either crate). Any query that fails makes `facts` `None`: callers refuse, never assume.
 use windows::core::PWSTR;
 use windows::Win32::Foundation::{CloseHandle, LocalFree, APPMODEL_ERROR_NO_PACKAGE, HANDLE, HLOCAL};
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;

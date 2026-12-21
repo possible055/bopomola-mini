@@ -108,7 +108,7 @@ pub fn resolve_profile(profile_mode: u8, hashed_overrides: &HashMap<u64, u8>, po
             };
             if !policy.is_app_container {
                 if let Some(&ov) = hashed_overrides.get(&hash) {
-                    return u32::from(ov.min(1));
+                    return u32::from(ov);
                 }
             }
             if policy.identity.is_builtin_chat {

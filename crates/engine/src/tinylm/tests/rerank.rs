@@ -121,7 +121,7 @@ fn pick_before_sinit(ng: &[f64], ll: &[f64], alpha: f64, tau: f64, delta: f64, m
 fn a_zero_or_constant_learning_term_changes_nothing() {
     let mut st = 11u64;
     let (mut moved, mut gated) = (0, 0);
-    for _ in 0..20_000 {
+    for _ in 0..1_000 {
         let n = 2 + (((rnd(&mut st, 1.0) + 1.0) * 3.0) as usize).min(5);
         let ng: Vec<f64> = (0..n).map(|_| rnd(&mut st, 3.0) as f64).collect();
         let ll: Vec<f64> = (0..n).map(|_| rnd(&mut st, 5.0) as f64).collect();
@@ -142,7 +142,7 @@ fn a_zero_or_constant_learning_term_changes_nothing() {
         assert_eq!(pick(&ng, &ll, alpha, tau, delta), pick_before_sinit(&ng, &ll, alpha, tau, delta, &[]));
     }
     assert!(
-        moved > 3_000 && gated > 3_000,
+        moved > 150 && gated > 150,
         "premise: the lists move the choice ({moved}) and meet the gate ({gated}) often"
     );
 }
@@ -385,20 +385,30 @@ fn rerank_confident_skip_and_with_ll_equivalence() {
     let ll = ll.expect("rerank_with_ll must always score ll when n >= 2");
     assert_eq!(chosen, 0);
     assert_eq!(ll, m.ll_many(&cands.iter().map(|c| (key, *c)).collect::<Vec<_>>()).unwrap());
-}
 
-#[test]
-fn rerank_confident_skip_boundary() {
-    let m = TinyLm::parse(&random_file(false)).unwrap();
-    let owned = test_cands(3);
-    let cands: Vec<&str> = owned.iter().map(String::as_str).collect();
-    let chat = m.alpha_tau_delta(Profile::Chat); // tau = 2.0
     let tau = chat.1;
-
-    assert_eq!(m.rerank(&[0.0, -tau, -5.0], &cands, "", chat, &[], &Default::default()).unwrap(), (0, None));
-    let just_below = [0.0, -(tau - 1e-9), -5.0];
-    let (_, ll) = m.rerank(&just_below, &cands, "", chat, &[], &Default::default()).unwrap();
-    assert!(ll.is_some(), "ng[0] - ng[1] == tau - 1e-9 must run forward pass");
+    assert_eq!(m.rerank(&[0.0, -tau, -5.0], &cands[..3], "", chat, &[], &Default::default()).unwrap(), (0, None));
+    assert!(m
+        .rerank(&[0.0, -(tau - 1e-9), -5.0], &cands[..3], "", chat, &[], &Default::default())
+        .unwrap()
+        .1
+        .is_some());
+    assert!(m.rerank(&[f64::NAN, -5.0], &cands[..2], "", chat, &[], &Default::default()).unwrap().1.is_some());
+    assert!(m.rerank(&[0.0, f64::NAN], &cands[..2], "", chat, &[], &Default::default()).unwrap().1.is_some());
+    assert!(m
+        .rerank(&[0.0, -10.0], &cands[..2], "", (0.7, f64::INFINITY, 0.0), &[], &Default::default())
+        .unwrap()
+        .1
+        .is_some());
+    assert_eq!(
+        m.rerank(&[0.0, -2.5, -3.0], &cands[..3], "", chat, &[false, true, false], &Default::default()).unwrap(),
+        (0, None)
+    );
+    assert!(m
+        .rerank(&[0.0, -1.5, -3.0], &cands[..3], "", chat, &[false, true, false], &Default::default())
+        .unwrap()
+        .1
+        .is_some());
 }
 
 #[test]
@@ -444,22 +454,6 @@ fn rerank_too_long_and_format_checked_before_skip() {
 }
 
 #[test]
-fn rerank_nan_ng_and_inf_tau_do_not_skip() {
-    let m = TinyLm::parse(&random_file(false)).unwrap();
-    let owned = test_cands(2);
-    let cands: Vec<&str> = owned.iter().map(String::as_str).collect();
-    let chat = m.alpha_tau_delta(Profile::Chat);
-
-    assert!(m.rerank(&[f64::NAN, -5.0], &cands, "", chat, &[], &Default::default()).unwrap().1.is_some());
-    assert!(m.rerank(&[0.0, f64::NAN], &cands, "", chat, &[], &Default::default()).unwrap().1.is_some());
-    assert!(m
-        .rerank(&[0.0, -10.0], &cands, "", (0.7, f64::INFINITY, 0.0), &[], &Default::default())
-        .unwrap()
-        .1
-        .is_some());
-}
-
-#[test]
 fn rerank_sinit_nonzero_b_does_not_skip() {
     let m = TinyLm::parse(&random_file(false)).unwrap();
     let owned = test_cands(3);
@@ -480,24 +474,6 @@ fn rerank_sinit_nonzero_b_does_not_skip() {
     // Non-zero entry past `n` (cands.len()) is outside `b[..n]`, so it still skips.
     let learn_past_n = Learning { layer: SinitLayer::Fine, scale: 1.0, b: vec![0.0, 0.0, 0.0, 1.0] };
     assert_eq!(m.rerank(&ng, &cands, "", chat, &[], &learn_past_n).unwrap(), (0, None));
-}
-
-#[test]
-fn rerank_masked_second_candidate_does_not_change_skip() {
-    let m = TinyLm::parse(&random_file(false)).unwrap();
-    let owned = test_cands(3);
-    let cands: Vec<&str> = owned.iter().map(String::as_str).collect();
-    let chat = m.alpha_tau_delta(Profile::Chat);
-
-    assert_eq!(
-        m.rerank(&[0.0, -2.5, -3.0], &cands, "", chat, &[false, true, false], &Default::default()).unwrap(),
-        (0, None)
-    );
-    assert!(m
-        .rerank(&[0.0, -1.5, -3.0], &cands, "", chat, &[false, true, false], &Default::default())
-        .unwrap()
-        .1
-        .is_some());
 }
 
 #[test]

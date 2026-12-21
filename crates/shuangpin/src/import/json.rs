@@ -352,50 +352,31 @@ impl<'a> JsonParser<'a> {
 }
 
 fn parse_single_first_key(s: &str) -> Result<char, SchemeError> {
-    if s.len() > MAX_MAPPING_STR_BYTES {
+    let [b] = s.as_bytes() else { return Err(SchemeError::Invalid) };
+    if !b.is_ascii_alphabetic() {
         return Err(SchemeError::Invalid);
     }
-    let mut it = s.chars();
-    let c = it.next().ok_or(SchemeError::Invalid)?;
-    if it.next().is_some() || !c.is_ascii_alphabetic() {
-        return Err(SchemeError::Invalid);
-    }
-    Ok(c.to_ascii_lowercase())
+    Ok(b.to_ascii_lowercase() as char)
 }
 
 fn parse_single_second_key(s: &str) -> Result<char, SchemeError> {
-    if s.len() > MAX_MAPPING_STR_BYTES {
-        return Err(SchemeError::Invalid);
-    }
-    let mut it = s.chars();
-    let c = it.next().ok_or(SchemeError::Invalid)?;
-    if it.next().is_some() {
-        return Err(SchemeError::Invalid);
-    }
-    let lower = c.to_ascii_lowercase();
-    if lower.is_ascii_lowercase() || lower == ';' {
-        Ok(lower)
+    let [b] = s.as_bytes() else { return Err(SchemeError::Invalid) };
+    let lower = b.to_ascii_lowercase();
+    if lower.is_ascii_lowercase() || lower == b';' {
+        Ok(lower as char)
     } else {
         Err(SchemeError::Invalid)
     }
 }
 
 fn parse_pair_key(s: &str) -> Result<(char, char), SchemeError> {
-    if s.len() > MAX_MAPPING_STR_BYTES {
+    let [b1, b2] = s.as_bytes() else { return Err(SchemeError::Invalid) };
+    let k1 = b1.to_ascii_lowercase();
+    let k2 = b2.to_ascii_lowercase();
+    if !k1.is_ascii_lowercase() || !(k2.is_ascii_lowercase() || k2 == b';') {
         return Err(SchemeError::Invalid);
     }
-    let mut it = s.chars();
-    let c1 = it.next().ok_or(SchemeError::Invalid)?;
-    let c2 = it.next().ok_or(SchemeError::Invalid)?;
-    if it.next().is_some() {
-        return Err(SchemeError::Invalid);
-    }
-    let k1 = c1.to_ascii_lowercase();
-    let k2 = c2.to_ascii_lowercase();
-    if !k1.is_ascii_lowercase() || !(k2.is_ascii_lowercase() || k2 == ';') {
-        return Err(SchemeError::Invalid);
-    }
-    Ok((k1, k2))
+    Ok((k1 as char, k2 as char))
 }
 
 /// Entry point for JSON-locked scheme parsing (strictly dispatches between Shanjie Native JSON

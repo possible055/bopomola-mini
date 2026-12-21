@@ -11,9 +11,9 @@ mod tests;
 mod tolerant;
 
 pub use builder::OverlayLayer;
-pub(crate) use builder::{apply_variant_order, overlay_row, Builder, Ent, Reading, MANUAL_TAG};
+pub(crate) use builder::{overlay_row, Builder, Ent, Reading, MANUAL_TAG};
 #[cfg(test)]
-pub(crate) use builder::{apply_variant_order_scanning, SRC_BASE, SRC_OVL_PACK};
+pub(crate) use builder::{SRC_BASE, SRC_OVL_PACK};
 pub(crate) use core::{Core, CoreBytes, CoreParts, Tab};
 pub use decode::{
     decode, decode_beam, decode_beam_toneless, ContextKeyed, GlobalBoost, Learner, NoLearning, Promotion,

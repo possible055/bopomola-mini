@@ -444,28 +444,6 @@ impl CappedCore {
         self.found.iter().all(|&f| f)
     }
 
-    /// The bytes of each field (`core_size` prints them), each with `map` when it is read from a mapped file and `heap` otherwise; the
-    /// entry count; and how many entry scores are not finite.
-    #[cfg(test)]
-    pub(crate) fn field_bytes(&self) -> (Vec<(&'static str, usize, &'static str)>, usize, usize) {
-        let legal = self.legal.get().map_or(Vec::new(), |l| l.set_bytes().to_vec());
-        let ents = match &self.ents {
-            CappedEnts::Built(v) => (v.capacity() * std::mem::size_of::<crate::Ent>(), "heap"),
-            CappedEnts::Mapped { n, .. } => (n * CAPPED_ENT_BYTES, "map"),
-        };
-        let mut rows = vec![
-            ("ents", ents.0, ents.1),
-            ("deltas", self.deltas.capacity() * std::mem::size_of::<(usize, f64)>(), "heap"),
-            ("found", self.found.capacity(), "heap"),
-            ("overlay_bits", self.overlay_bits.capacity() * 8, "heap"),
-            ("pack_bits", self.pack_bits.capacity() * 8, "heap"),
-            ("ceil_bits", self.ceil_bits.capacity() * 8, "heap"),
-            ("packs", self.packs.capacity() * 8, "heap"),
-        ];
-        rows.extend(legal.into_iter().map(|(name, b)| (name, b, "heap")));
-        (rows, self.ents.len(), (0..self.ents.len()).filter(|&p| !self.ents.get(p).score.is_finite()).count())
-    }
-
     /// Whether `o` is this capped core field by field (scores bit for bit; the prediction index and the legal tails, built on first use,
     /// aside): the first field that differs.
     #[cfg(test)]

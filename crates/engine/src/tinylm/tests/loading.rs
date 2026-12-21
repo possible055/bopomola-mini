@@ -174,7 +174,9 @@ fn backend_selection_respects_model_and_dll_availability() {
         (model.logits_backend(), model.fallback)
     };
     assert_eq!(load(InferenceBackend::Rust), (Backend::Plain, None));
-    assert_eq!(load(InferenceBackend::OneDnn(missing)), (Backend::Plain, Some(BackendFallback::OneDnnUnavailable)));
+    let (onednn_backend, onednn_reason) = load(InferenceBackend::OneDnn(missing));
+    assert_eq!(onednn_backend, Backend::Plain);
+    assert!(matches!(onednn_reason, Some(BackendFallback::OneDnnUnavailable | BackendFallback::UnsupportedCpu)));
     let (backend, reason) = load(InferenceBackend::Int8 { cache_dir: None, fallback_dll: missing });
     assert_eq!(backend, Backend::Plain);
     assert!(matches!(reason, Some(BackendFallback::UnsupportedCpu | BackendFallback::UnsupportedModel)));

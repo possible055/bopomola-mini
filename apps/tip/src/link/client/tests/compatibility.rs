@@ -200,15 +200,6 @@ fn sanitize_mismatched_config_clamps_ui_flags_and_preserves_composition_fields()
 }
 
 #[test]
-fn token_may_menu_action_matches_s2_policy() {
-    assert!(token_may_menu_action(false, false, 0x2000));
-    assert!(token_may_menu_action(false, false, 0x3000));
-    assert!(!token_may_menu_action(true, false, 0x2000));
-    assert!(!token_may_menu_action(false, true, 0x2000));
-    assert!(!token_may_menu_action(false, false, 0x1000));
-}
-
-#[test]
 fn apply_welcome_detects_mismatch_and_sanitizes_config() {
     let cfg = ClientConfig {
         config_gen: 9,

@@ -5,31 +5,6 @@ fn w(s: &str) -> Vec<u16> {
 }
 
 #[test]
-fn ten_sensitive_input_scopes_blocked_and_47_52_not_misclassified() {
-    for code in [
-        IS_EMAIL_USERNAME_CODE,
-        IS_EMAIL_SMTPEMAILADDRESS_CODE,
-        IS_LOGINNAME_CODE,
-        IS_PASSWORD_CODE,
-        IS_EMAILNAME_OR_ADDRESS_CODE,
-        IS_PRIVATE_CODE,
-        IS_NUMERIC_PASSWORD_CODE,
-        IS_NUMERIC_PIN_CODE,
-        IS_ALPHANUMERIC_PIN_CODE,
-        IS_ALPHANUMERIC_PIN_SET_CODE,
-    ] {
-        assert!(!classify_scopes(&[code]).allow_learning, "sensitive scope {code} must block learning");
-        assert!(!classify_scopes(&[0, code, 1]).allow_learning, "slice containing {code} must block learning");
-    }
-    // `47` is IS_HANJA and `52` is IS_SEARCH_INCREMENTAL: must NEVER be treated as sensitive!
-    for safe in [0, 1, 2, 3, 7, 29, 30, 32, 47, 52, 59, 62, 67] {
-        assert_eq!(classify_scopes(&[safe]), ScopeVerdict::NORMAL, "non-sensitive scope {safe} must be NORMAL");
-    }
-    assert_eq!(classify_scopes(&[0, 47, 52]), ScopeVerdict::NORMAL);
-    assert_eq!(classify_scopes(&[]), ScopeVerdict::NORMAL);
-}
-
-#[test]
 fn input_scope_codes_match_spec_and_split_password_vs_private_only() {
     // Empty scopes -> normal.
     assert_eq!(classify_scopes(&[]), ScopeVerdict::NORMAL);

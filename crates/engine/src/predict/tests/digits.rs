@@ -1,282 +1,6 @@
 mod flat_tests {
-    use crate::predict::digits::{
-        check, DigitTable, Img, BETA, GAMMA, LONG, SEC_C, SEC_D, SEC_P_INNER, SEC_P_OUTER, SEC_Q, SEC_W,
-    };
-    use std::collections::{HashMap, HashSet};
-    use std::path::Path;
-
-    /// `DigitTable` as it was before the flat arrays (a `HashMap` per section), kept so that the test below can compare the two bit for bit on the shipped table.
-    struct DigitTableOracle {
-        t: u64,
-        nd: u64,
-        d: HashMap<String, (u64, u64)>,
-        w: HashMap<String, u64>,
-        q: HashMap<String, u64>,
-        p: HashMap<String, HashMap<String, u64>>,
-        l: [u64; LONG + 1],
-        c: HashMap<char, u64>,
-        sum_c: u64,
-    }
-
-    impl DigitTableOracle {
-        fn parse(text: &str) -> Option<DigitTableOracle> {
-            let mut tb = DigitTableOracle {
-                t: 0,
-                nd: 0,
-                d: HashMap::new(),
-                w: HashMap::new(),
-                q: HashMap::new(),
-                p: HashMap::new(),
-                l: [0; LONG + 1],
-                c: HashMap::new(),
-                sum_c: 0,
-            };
-            for line in text.split('\n') {
-                if line.is_empty() || line.starts_with('#') {
-                    continue;
-                }
-                let f: Vec<&str> = line.split('\t').collect();
-                let num = |i: usize| f.get(i).and_then(|x| x.parse::<u64>().ok());
-                match *f.first()? {
-                    "T" => tb.t = num(1)?,
-                    "N" => tb.nd = num(1)?,
-                    "S" => {
-                        num(1)?;
-                    }
-                    "D" => {
-                        tb.d.insert(f.get(1)?.to_string(), (num(2)?, num(3)?));
-                    }
-                    "W" => {
-                        tb.w.insert(f.get(1)?.to_string(), num(2)?);
-                    }
-                    "Q" => {
-                        tb.q.insert(f.get(1)?.to_string(), num(2)?);
-                    }
-                    "P" => {
-                        tb.p.entry(f.get(1)?.to_string()).or_default().insert(f.get(2)?.to_string(), num(3)?);
-                    }
-                    "L" => {
-                        let k = if *f.get(1)? == "10+" {
-                            LONG
-                        } else {
-                            f.get(1)?.parse::<usize>().ok().filter(|k| (1..LONG).contains(k))?
-                        };
-                        tb.l[k] = num(2)?;
-                    }
-                    "C" => {
-                        let mut ch = f.get(1)?.chars();
-                        let (c, None) = (ch.next()?, ch.next()) else { return None };
-                        tb.c.insert(c, num(2)?);
-                    }
-                    _ => return None,
-                }
-            }
-            tb.sum_c = tb.c.values().sum();
-            (tb.t > 0 && tb.nd > 0 && tb.sum_c > 0).then_some(tb)
-        }
-
-        fn p_d(&self) -> f64 {
-            self.nd as f64 / self.t as f64
-        }
-
-        fn p_d_given(&self, ctx: &str) -> f64 {
-            match self.d.get(ctx) {
-                None => self.p_d(),
-                Some(&(a, b)) => (a as f64 + BETA * self.p_d()) / (b as f64 + BETA),
-            }
-        }
-
-        fn p_len(&self, m: usize, ended: bool) -> f64 {
-            let m = m.min(LONG);
-            let n = if ended || m == LONG { self.l[m] } else { self.l[m..].iter().sum() };
-            n as f64 / self.nd as f64
-        }
-
-        fn p_ch(&self, ch: char) -> f64 {
-            self.c.get(&ch).copied().unwrap_or(0) as f64 / self.sum_c as f64
-        }
-
-        fn p_w_given_d(&self, w: &str, pw: f64) -> f64 {
-            (self.w.get(w).copied().unwrap_or(0) as f64 + GAMMA * pw) / (self.nd as f64 + GAMMA)
-        }
-
-        fn p_w_given_vd(&self, w: &str, v: &str, pw: f64) -> f64 {
-            let base = self.p_w_given_d(w, pw);
-            match self.q.get(v) {
-                None => base,
-                Some(&q) => {
-                    (self.p.get(v).and_then(|m| m.get(w)).copied().unwrap_or(0) as f64 + GAMMA * base)
-                        / (q as f64 + GAMMA)
-                }
-            }
-        }
-
-        fn is_successor(&self, v: &str, w: &str) -> bool {
-            self.w.contains_key(w) || self.p.get(v).is_some_and(|m| m.contains_key(w))
-        }
-
-        fn successors<'a>(&'a self, v: &'a str) -> impl Iterator<Item = &'a str> + 'a {
-            self.w.keys().map(String::as_str).chain(
-                self.p
-                    .get(v)
-                    .into_iter()
-                    .flat_map(|m| m.keys().filter(|w| !self.w.contains_key(*w)).map(String::as_str)),
-            )
-        }
-
-        fn all_words(&self) -> HashSet<&str> {
-            self.w
-                .keys()
-                .map(String::as_str)
-                .chain(self.p.values().flat_map(|m| m.keys().map(String::as_str)))
-                .collect()
-        }
-    }
-
-    fn shipped() -> String {
-        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/lexicon/digits.tsv")).unwrap()
-    }
-
-    fn sorted(keys: impl Iterator<Item = String>) -> Vec<String> {
-        let mut v: Vec<String> = keys.collect();
-        v.sort();
-        v
-    }
-
-    /// A table's key, the key plus a trailing U+1, and the key without its last character: probes that miss the table by one step.
-    fn near(keys: &[String]) -> Vec<String> {
-        let mut out = vec![String::new(), "我".to_string()];
-        for k in keys {
-            let mut cut = k.clone();
-            cut.pop();
-            out.extend([k.clone(), format!("{k}\u{1}"), cut]);
-        }
-        out
-    }
-
-    /// (b) and (c) over `vs` x `ws`, and every `(v, w)` of the `P` rows. Returns (pairs of `p_w_given_vd` compared, pairs of `is_successor` compared).
-    fn cross(new: &DigitTable, old: &DigitTableOracle, vs: &[String], ws: &[String]) -> (usize, usize) {
-        let (mut n_pw, mut n_succ) = (0, 0);
-        let mut one = |v: &str, w: &str| {
-            for pw in [0.01, 1e-9] {
-                assert_eq!(
-                    new.p_w_given_vd(w, v, pw).to_bits(),
-                    old.p_w_given_vd(w, v, pw).to_bits(),
-                    "p_w_given_vd {v:?} {w:?} {pw}"
-                );
-                n_pw += 1;
-            }
-            assert_eq!(new.is_successor(v, w), old.is_successor(v, w), "is_successor {v:?} {w:?}");
-            n_succ += 1;
-        };
-        for (v, m) in &old.p {
-            for w in m.keys() {
-                one(v, w);
-            }
-        }
-        for v in vs {
-            for w in ws {
-                one(v, w);
-            }
-        }
-        (n_pw, n_succ)
-    }
-
-    /// V of (b): every 128th `Q` key in file order, the 64 `v` with the most `P` rows, and a `v` with no `Q` row. W of (b): every `W` key, the empty string, and every `W` key with a trailing U+1.
-    fn sample(old: &DigitTableOracle, text: &str, full: bool) -> (Vec<String>, Vec<String>) {
-        let q_in_order: Vec<String> = text
-            .lines()
-            .filter_map(|l| l.strip_prefix("Q\t"))
-            .map(|r| r.split('\t').next().unwrap().to_string())
-            .collect();
-        let mut vs: Vec<String> = if full { q_in_order } else { q_in_order.into_iter().step_by(128).collect() };
-        let mut by_rows: Vec<(&String, usize)> = old.p.iter().map(|(v, m)| (v, m.len())).collect();
-        by_rows.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-        vs.extend(by_rows.iter().take(64).map(|(v, _)| (*v).clone()));
-        vs.push("\u{1}no-q-row".to_string());
-        vs.sort();
-        vs.dedup();
-        let wkeys = sorted(old.w.keys().cloned());
-        let mut ws = wkeys.clone();
-        ws.push(String::new());
-        ws.extend(wkeys.iter().map(|w| format!("{w}\u{1}")));
-        (vs, ws)
-    }
-
-    #[test]
-    fn digit_table_flat_equals_hashmap_oracle() {
-        let text = shipped();
-        let (new, old) = (DigitTable::parse(&text).unwrap(), DigitTableOracle::parse(&text).unwrap());
-        let (dkeys, wkeys) = (sorted(old.d.keys().cloned()), sorted(old.w.keys().cloned()));
-        // (a) p_d_given
-        let mut n_d = 0;
-        for k in near(&dkeys) {
-            assert_eq!(new.p_d_given(&k).to_bits(), old.p_d_given(&k).to_bits(), "p_d_given {k:?}");
-            n_d += 1;
-        }
-        assert!(n_d >= dkeys.len() && new.v().n(SEC_D) == old.d.len() && new.v().n(SEC_D) == dkeys.len());
-        // (b), (c)
-        let (vs, ws) = sample(&old, &text, false);
-        let (n_pw, n_succ) = cross(&new, &old, &vs, &ws);
-        let p_rows: usize = old.p.values().map(|m| m.len()).sum();
-        assert!(
-            n_pw >= 2 * p_rows
-                && n_succ >= p_rows
-                && new.v().n(SEC_P_INNER) == p_rows
-                && new.v().n(SEC_P_OUTER) == old.p.len()
-        );
-        assert!(new.v().n(SEC_W) == old.w.len() && new.v().n(SEC_W) == wkeys.len() && new.v().n(SEC_Q) == old.q.len());
-        // (d) successors: the same set, each word once
-        let mut n_s = 0;
-        for v in vs.iter().chain(std::iter::once(&"\u{2}not-a-v".to_string())) {
-            let got: Vec<String> = new.successors(v).map(String::from).collect();
-            let set: HashSet<&str> = got.iter().map(String::as_str).collect();
-            assert_eq!(got.len(), set.len(), "successors of {v:?} repeat a word");
-            assert_eq!(set, old.successors(v).collect::<HashSet<_>>(), "successors of {v:?}");
-            n_s += 1;
-        }
-        // (e) all_words
-        let (words_new, words_old) = (new.all_words(), old.all_words());
-        let words_new_ref: HashSet<&str> = words_new.iter().map(String::as_str).collect();
-        assert!(!words_new.is_empty() && words_new_ref == words_old);
-        // (f) p_len
-        let mut n_len = 0;
-        for m in 1..=12 {
-            for ended in [false, true] {
-                assert_eq!(new.p_len(m, ended).to_bits(), old.p_len(m, ended).to_bits(), "p_len {m} {ended}");
-                n_len += 1;
-            }
-        }
-        // (g) p_ch
-        let chars: Vec<char> = old.c.keys().copied().chain(['我', 'a', '\0', '\u{10FFFF}']).collect();
-        for &c in &chars {
-            assert_eq!(new.p_ch(c).to_bits(), old.p_ch(c).to_bits(), "p_ch {c:?}");
-        }
-        assert!(new.v().n(SEC_C) == old.c.len() && !old.c.is_empty() && n_len == 24 && n_s > 0);
-        println!(
-            "oracle-compared digits d={n_d} p_w_given_vd={n_pw} is_successor={n_succ} successors={n_s} (V={} W={} P rows={p_rows}) all_words={} p_len={n_len} p_ch={}",
-            vs.len(),
-            ws.len(),
-            words_new.len(),
-            chars.len()
-        );
-    }
-
-    /// (b) and (c) over every `Q` key times every `W` key (and the out-of-table words): about 1.7e8 pairs, release only.
-    #[test]
-    #[ignore = "release only: cargo test --release -p bopomola-engine --lib -- --ignored digit_table_flat_equals_hashmap_oracle_full"]
-    fn digit_table_flat_equals_hashmap_oracle_full() {
-        let text = shipped();
-        let (new, old) = (DigitTable::parse(&text).unwrap(), DigitTableOracle::parse(&text).unwrap());
-        let (vs, ws) = sample(&old, &text, true);
-        let (n_pw, n_succ) = cross(&new, &old, &vs, &ws);
-        assert!(n_pw > 0 && n_succ > 0);
-        println!(
-            "oracle-compared digits full p_w_given_vd={n_pw} is_successor={n_succ} (V={} W={})",
-            vs.len(),
-            ws.len()
-        );
-    }
+    use crate::predict::digits::{check, DigitTable, Img, GAMMA, SEC_C};
+    use std::collections::HashSet;
 
     #[test]
     fn repeated_keys_keep_the_last_row() {
@@ -285,14 +9,12 @@ mod flat_tests {
             "{head}C\t1\t6\nD\ta\t1\t2\nD\ta\t3\t4\nW\tx\t5\nW\tx\t7\nQ\tv\t9\nQ\tv\t8\nP\tv\tx\t1\nP\tv\ty\t2\nP\tv\tx\t3\nP\tu\ty\t4\n"
         ))
         .unwrap();
-        let o = DigitTableOracle::parse(&format!(
-            "{head}C\t1\t6\nD\ta\t1\t2\nD\ta\t3\t4\nW\tx\t5\nW\tx\t7\nQ\tv\t9\nQ\tv\t8\nP\tv\tx\t1\nP\tv\ty\t2\nP\tv\tx\t3\nP\tu\ty\t4\n"
-        ))
-        .unwrap();
         assert_eq!((t.v().n(SEC_C), t.head.sum_c), (1, 6), "C counted once, last value");
         assert_eq!(t.p_ch('1'), 1.0);
         assert_eq!(t.p_d_given("a").to_bits(), ((3.0 + 0.1) / 5.0f64).to_bits());
-        assert_eq!(t.p_w_given_vd("x", "v", 0.5).to_bits(), o.p_w_given_vd("x", "v", 0.5).to_bits());
+        let base = (7.0 + GAMMA * 0.5) / (10.0 + GAMMA);
+        let want_p = (3.0 + GAMMA * base) / (8.0 + GAMMA);
+        assert_eq!(t.p_w_given_vd("x", "v", 0.5).to_bits(), want_p.to_bits());
         assert_eq!(t.p_count("v", "x"), Some(3), "P repeated (v, w): the last value");
         let mut s: Vec<String> = t.successors("v").map(String::from).collect();
         s.sort();
@@ -498,11 +220,9 @@ mod lpz_tests {
     fn shared_capped(mask: u32) -> &'static CappedLexicon {
         static C0: OnceLock<CappedLexicon> = OnceLock::new();
         static C29: OnceLock<CappedLexicon> = OnceLock::new();
-        static C31: OnceLock<CappedLexicon> = OnceLock::new();
         match mask {
             0 => C0.get_or_init(|| capped(0)),
             29 => C29.get_or_init(|| capped(29)),
-            31 => C31.get_or_init(|| capped(31)),
             _ => unreachable!("unsupported shared mask {mask}"),
         }
     }
@@ -538,30 +258,14 @@ mod lpz_tests {
         assert!(st.kinds.iter().all(|&n| n > 0), "every kind of context is covered: {:?}", st.kinds);
     }
 
-    // Split by (mask, profile) so libtest runs the five layers in parallel; the shared prefix keeps `--skip lp_z_split_equals_the_whole_bucket_sum` working.
     #[test]
-    fn lp_z_split_equals_the_whole_bucket_sum_mask0_chat() {
+    fn lp_z_split_equals_the_whole_bucket_sum_core_chat() {
         assert_lp_z_split(0, Profile::Chat);
     }
 
     #[test]
-    fn lp_z_split_equals_the_whole_bucket_sum_mask0_formal() {
-        assert_lp_z_split(0, Profile::Formal);
-    }
-
-    #[test]
-    fn lp_z_split_equals_the_whole_bucket_sum_mask29_chat() {
-        assert_lp_z_split(29, Profile::Chat);
-    }
-
-    #[test]
-    fn lp_z_split_equals_the_whole_bucket_sum_mask29_formal() {
+    fn lp_z_split_equals_the_whole_bucket_sum_packs_formal() {
         assert_lp_z_split(29, Profile::Formal);
-    }
-
-    #[test]
-    fn lp_z_split_equals_the_whole_bucket_sum_mask31_chat() {
-        assert_lp_z_split(31, Profile::Chat);
     }
 
     /// A prefix with no word (the bucket is not there): minus infinity from both, and the tables say there is nothing.

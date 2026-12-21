@@ -1,26 +1,9 @@
 use bopomola_protocol::ids::IDS;
 use bopomola_protocol::{ClientConfig, LEARNING_STATUS_CANNOT_SAVE, LEARNING_STATUS_UNAVAILABLE};
+use bopomola_winutil::token::{self, Facts};
 
-/// `SECURITY_MANDATORY_MEDIUM_RID`.
-pub const MEDIUM_RID: u32 = 0x2000;
-
-/// Pure self-check predicate: settings runs only as a plain unpackaged Medium desktop user.
-pub fn self_check_ok(
-    integrity: u32,
-    is_app_container: bool,
-    restricted: bool,
-    elevated: bool,
-    session: u32,
-    is_service: bool,
-    has_package: bool,
-) -> bool {
-    integrity == MEDIUM_RID
-        && !is_app_container
-        && !restricted
-        && !elevated
-        && session != 0
-        && !is_service
-        && !has_package
+pub fn self_check_ok(f: &Facts, is_service: bool, has_package: bool) -> bool {
+    token::is_plain_medium_user(f) && f.session != 0 && !is_service && !has_package
 }
 
 /// Single-instance mutex name scoped to build identity, user SID, and logon session.
@@ -52,20 +35,22 @@ pub fn window_title() -> String {
     format!("{} 設定", IDS.profile_name)
 }
 
-pub fn memory_status_text(host_cfg: Option<ClientConfig>) -> String {
+pub fn memory_status(host_cfg: Option<ClientConfig>) -> (&'static str, bool) {
     match host_cfg {
-        Some(c) if c.learning_status_flags & LEARNING_STATUS_UNAVAILABLE != 0 => "僅本次暫存（未寫入磁碟）".to_owned(),
-        Some(c) if c.learning_status_flags & LEARNING_STATUS_CANNOT_SAVE != 0 => {
-            "儲存失敗，請檢查資料夾權限".to_owned()
-        }
-        Some(_) => "運作正常".to_owned(),
-        None => "常駐服務未連線".to_owned(),
+        Some(c) if c.learning_status_flags & LEARNING_STATUS_UNAVAILABLE != 0 => ("僅本次暫存（未寫入磁碟）", false),
+        Some(c) if c.learning_status_flags & LEARNING_STATUS_CANNOT_SAVE != 0 => ("儲存失敗，請檢查資料夾權限", false),
+        Some(_) => ("運作正常", true),
+        None => ("常駐服務未連線", false),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn facts(integrity: u32, app_container: bool, restricted: bool, elevated: bool, session: u32) -> Facts {
+        Facts { user: vec![1], session, integrity, app_container: app_container.then(|| vec![2]), restricted, elevated }
+    }
 
     #[test]
     fn cli_mode_allowlist_is_closed() {
@@ -78,18 +63,13 @@ mod tests {
 
     #[test]
     fn self_check_enforces_plain_medium_user() {
-        assert!(self_check_ok(MEDIUM_RID, false, false, false, 1, false, false));
-        assert!(!self_check_ok(0x3000, false, false, false, 1, false, false));
-        assert!(!self_check_ok(MEDIUM_RID, true, false, false, 1, false, false));
-        assert!(!self_check_ok(MEDIUM_RID, false, true, false, 1, false, false));
-        assert!(!self_check_ok(MEDIUM_RID, false, false, true, 1, false, false));
-        assert!(!self_check_ok(MEDIUM_RID, false, false, false, 0, false, false));
-        assert!(!self_check_ok(MEDIUM_RID, false, false, false, 1, true, false));
-        assert!(!self_check_ok(MEDIUM_RID, false, false, false, 1, false, true));
-    }
-
-    #[test]
-    fn window_title_includes_space_before_suffix() {
-        assert_eq!(window_title(), "善解 Mini 設定");
+        assert!(self_check_ok(&facts(token::MEDIUM_RID, false, false, false, 1), false, false));
+        assert!(!self_check_ok(&facts(0x3000, false, false, false, 1), false, false));
+        assert!(!self_check_ok(&facts(token::MEDIUM_RID, true, false, false, 1), false, false));
+        assert!(!self_check_ok(&facts(token::MEDIUM_RID, false, true, false, 1), false, false));
+        assert!(!self_check_ok(&facts(token::MEDIUM_RID, false, false, true, 1), false, false));
+        assert!(!self_check_ok(&facts(token::MEDIUM_RID, false, false, false, 0), false, false));
+        assert!(!self_check_ok(&facts(token::MEDIUM_RID, false, false, false, 1), true, false));
+        assert!(!self_check_ok(&facts(token::MEDIUM_RID, false, false, false, 1), false, true));
     }
 }

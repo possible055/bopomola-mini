@@ -213,7 +213,7 @@ impl TinyLm {
             q
         };
         let t_gemm = trace::start();
-        let od = (be == Backend::OneDnn).then_some(self.runtime.onednn()).flatten();
+        let od = if be == Backend::OneDnn { Some(self.runtime.onednn().ok_or(TinyLmError::Format)?) } else { None };
         let kernel = selected_kernel();
         if let Some(worker) = dual.filter(|_| n >= 2 && n % 2 == 0) {
             check_gemm_q8(a, q, scales, c, (m, k, n), false);
@@ -265,7 +265,7 @@ impl TinyLm {
         transpose: bool,
         dual: Option<&mut Dual<'_>>,
     ) -> Result<(), TinyLmError> {
-        let od = (be == Backend::OneDnn).then_some(self.runtime.onednn()).flatten();
+        let od = if be == Backend::OneDnn { Some(self.runtime.onednn().ok_or(TinyLmError::Format)?) } else { None };
         let run = |a: &[f32], c: &mut [f32], rows| {
             if let Some(od) = od {
                 od.sgemm_strided(a, 0, k, b, c, 0, n, (rows, k, n), transpose);
@@ -357,7 +357,8 @@ impl TinyLm {
                     }
                     return Err(TinyLmError::Format);
                 }
-                let od = (be == Backend::OneDnn).then_some(self.runtime.onednn()).flatten();
+                let od =
+                    if be == Backend::OneDnn { Some(self.runtime.onednn().ok_or(TinyLmError::Format)?) } else { None };
                 let kernel = selected_kernel();
                 let per = Q8_TILE_ROWS;
                 let chunk_rows_raw = ((512usize << 10) / k.max(1)).clamp(per, 1024);

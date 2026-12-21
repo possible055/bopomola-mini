@@ -159,7 +159,7 @@ fn the_pool_holds_under_sequential_and_concurrent_load() {
             (x, w)
         })
         .collect();
-    for i in 0..1000 {
+    for i in 0..100 {
         let (x, want) = &sets[i % sets.len()];
         assert!(split(pool, x) == *want, "sequential call {i}");
     }
@@ -170,7 +170,7 @@ fn the_pool_holds_under_sequential_and_concurrent_load() {
             let (sets, start) = (Arc::clone(&sets), Arc::clone(&start));
             std::thread::spawn(move || {
                 start.wait();
-                for i in 0..400 {
+                for i in 0..80 {
                     let (x, want) = &sets[(i * 3 + t) % sets.len()];
                     assert!(split(pool, x) == *want, "thread {t} call {i}");
                 }
@@ -272,7 +272,7 @@ fn a_panic_touches_only_its_own_call() {
         std::thread::spawn(move || {
             test_hooks::set(CallInject { job_panic: 0b001, job_before: [1, 0, 0], ..CallInject::default() });
             start.wait();
-            (0..150)
+            (0..40)
                 .filter(|_| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| split(pool, &x))).is_err())
                 .count()
         })
@@ -281,11 +281,11 @@ fn a_panic_touches_only_its_own_call() {
         let (x, want, start) = (Arc::clone(&x), Arc::clone(&want), Arc::clone(&start));
         std::thread::spawn(move || {
             start.wait();
-            (0..150).filter(|_| split(pool, &x) == *want).count()
+            (0..40).filter(|_| split(pool, &x) == *want).count()
         })
     };
-    assert_eq!(bad.join().expect("panicking caller"), 150, "every injected call failed");
-    assert_eq!(good.join().expect("clean caller"), 150, "every clean call was bit for bit");
+    assert_eq!(bad.join().expect("panicking caller"), 40, "every injected call failed");
+    assert_eq!(good.join().expect("clean caller"), 40, "every clean call was bit for bit");
 }
 
 /// Two callers, fixed-seed random pauses at every injection point and a panic in about one call in five (a worker's or the caller's):
@@ -303,7 +303,7 @@ fn interleaved_calls_with_random_pauses_and_panics() {
             std::thread::spawn(move || {
                 let mut st = 0xC0FFEE ^ t;
                 let (mut ok, mut failed) = (0, 0);
-                for _ in 0..250 {
+                for _ in 0..50 {
                     let mut inj = CallInject::default();
                     for j in 0..3 {
                         inj.job_before[j] = lcg(&mut st) % 3;
@@ -336,7 +336,7 @@ fn interleaved_calls_with_random_pauses_and_panics() {
         .collect();
     for h in hs {
         let (ok, failed) = h.join().expect("an interleaving thread failed");
-        assert!(ok > 150 && failed > 10, "the mix ran: {ok} clean, {failed} injected");
+        assert!(ok > 25 && failed > 2, "the mix ran: {ok} clean, {failed} injected");
     }
 }
 

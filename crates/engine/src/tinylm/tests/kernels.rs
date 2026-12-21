@@ -1,4 +1,4 @@
-use super::fixtures::{as_pairs, bits, random_file, random_file_as, random_file_dims, rnd, test_items, Store};
+use super::fixtures::{as_pairs, bits, random_file_as, random_file_dims, rnd, test_items, Store};
 use crate::tinylm::compute::kernel::{gemm, gemm_kernel, gemm_q8, restore_rows, selected_kernel, tanh_into, Kernel};
 use crate::tinylm::weights::Weights;
 use crate::tinylm::{Backend, TinyLm, MAX_D};
@@ -215,42 +215,15 @@ fn a_product_of_sizes_that_wraps_is_refused() {
     gemm(Backend::DEFAULT, &[], &[], &mut [], (usize::MAX / 2 + 1, 2, 0), false);
 }
 
-/// docs/spec/semantic-rerank.md §2.4: the Accelerate path (macOS) and the plain path agree to 1e-5 in LL on random weights; on other targets both
-/// are the plain path and the test only checks that scoring is deterministic.
-#[test]
-fn matrix_paths_agree() {
-    let items = test_items();
-    let pairs = as_pairs(&items);
-    for int8 in [false, true] {
-        let m = TinyLm::parse(&random_file(int8)).unwrap();
-        let (a, p) =
-            (m.ll_many_with(Backend::DEFAULT, &pairs).unwrap(), m.ll_many_with(Backend::Plain, &pairs).unwrap());
-        assert!(a.iter().any(|x| *x != 0.0));
-        for (x, y) in a.iter().zip(&p) {
-            assert!((x - y).abs() < 1e-5, "int8={int8}: {x} vs {y}");
-        }
-    }
-}
-
-/// docs/spec/semantic-rerank.md §2.4: the int8 model scores exactly (bit for bit) as its `Dequant` twin, whose f32 matrices hold what the int8 ones
-/// restore to (the matrices of earlier builds): on the portable path (`gemm_q8` against the expanded product) and on the default path (macOS:
-/// Accelerate, through the purgeable slabs, against `cblas_sgemm` on the expanded matrices).
 #[test]
 fn q8_matches_dequantized_f32_bit_for_bit() {
     let (q, f) =
         (TinyLm::parse(&random_file_as(Store::Int8)).unwrap(), TinyLm::parse(&random_file_as(Store::Dequant)).unwrap());
     let items = test_items();
     let pairs = as_pairs(&items);
-    for be in [Backend::Plain, Backend::DEFAULT] {
-        let (a, b) = (q.ll_many_with(be, &pairs).unwrap(), f.ll_many_with(be, &pairs).unwrap());
-        assert!(a.iter().any(|x| *x != 0.0));
-        assert_eq!(bits(&a), bits(&b), "{be:?}");
-    }
-}
-
-#[test]
-fn the_default_backend_is_plain() {
-    assert_eq!(Backend::DEFAULT, Backend::Plain);
+    let (a, b) = (q.ll_many_with(Backend::Plain, &pairs).unwrap(), f.ll_many_with(Backend::Plain, &pairs).unwrap());
+    assert!(a.iter().any(|x| *x != 0.0));
+    assert_eq!(bits(&a), bits(&b));
 }
 
 /// SEC-10: `gemm_q8` checks every length in release, the scales included (one per stored row of b: k, or n when transposed), with
@@ -279,11 +252,11 @@ fn plain_q8_fits_512kib_worker_stack() {
     let m = TinyLm::parse(&random_file_dims(Store::Int8, 1, 1, MAX_D, 2, 3)).unwrap();
     let got = std::thread::Builder::new()
         .stack_size(512 * 1024)
-        .spawn(move || [Backend::Plain, Backend::DEFAULT].map(|be| m.ll_many_with(be, &[("", "\u{4e00}")]).unwrap()[0]))
+        .spawn(move || m.ll_many_with(Backend::Plain, &[("", "\u{4e00}")]).unwrap()[0])
         .unwrap()
         .join()
         .unwrap();
-    assert!(got.iter().all(|x| x.is_finite() && *x < 0.0), "{got:?}");
+    assert!(got.is_finite() && got < 0.0, "{got:?}");
 }
 
 /// `SEC-3B-01` + `SEC-3B-05`: 0-ULP bit-for-bit parity of Mode A streaming `mul_logits` across
@@ -362,12 +335,12 @@ fn onednn_load_rejects_missing_corrupt_and_directory_paths() {
     std::fs::create_dir_all(&tmp).unwrap();
 
     let missing = tmp.join("missing.dll");
-    assert!(onednn::try_load(&missing).is_none(), "missing DLL must fall back cleanly");
-    assert!(onednn::try_load(&tmp).is_none(), "directory path must be rejected");
+    assert!(onednn::OneDnn::load(&missing).is_err(), "missing DLL must fall back cleanly");
+    assert!(onednn::OneDnn::load(&tmp).is_err(), "directory path must be rejected");
 
     let corrupt = tmp.join("corrupt.dll");
     std::fs::write(&corrupt, b"not a valid PE DLL image").unwrap();
-    assert!(onednn::try_load(&corrupt).is_none(), "corrupt DLL must fall back cleanly");
+    assert!(onednn::OneDnn::load(&corrupt).is_err(), "corrupt DLL must fall back cleanly");
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

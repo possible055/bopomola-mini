@@ -1,103 +1,24 @@
-//! Pure Win32 locked offline clear of learned choice memory for `shanjie-settings.exe`
-//! (WIN-W4 §1.2, §3.1, F3, F9). Does NOT depend on `core`.
-//!
-//! Invoked ONLY when opening the resident host's named pipe returns `ERROR_FILE_NOT_FOUND`
-//! (no resident host running in the current logon session).
-//!
-//! Security invariants:
-//! 1. Resolves `%LOCALAPPDATA%` via `SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_NO_PACKAGE_REDIRECTION, None)`.
-//! 2. Opens `<IDS.timing_dir>` and `learning` with `OPEN_EXISTING | FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT`
-//!    and NO `FILE_SHARE_DELETE`: if either directory does not exist, returns `Ok(true)` immediately
-//!    WITHOUT creating any directory or `host.lock`.
-//! 3. Verifies on each pinned handle: `FILE_TYPE_DISK`, `FILE_ATTRIBUTE_DIRECTORY`, `!FILE_ATTRIBUTE_REPARSE_POINT`,
-//!    and owner SID == current user.
-//! 4. Acquires `<IDS.timing_dir>\host.lock` (`OPEN_ALWAYS`, `FILE_FLAG_OPEN_REPARSE_POINT`, `share_mode = 0`,
-//!    strict DACL `D:P(A;;FA;;;<TokenUser>)(A;;FA;;;SY)`): `ERROR_SHARING_VIOLATION` fails closed (`Err(())`)
-//!    so another session's host is never raced.
-//! 5. Under lock, deletes ONLY `learning.tsv`, `learning.tsv.tmp`, and `learning.tsv.corrupt` via
-//!    `FILE_FLAG_OPEN_REPARSE_POINT` + handle verification + `FileDispositionInfoEx`, then cleans up `host.lock`.
-
 use bopomola_protocol::ids::IDS;
-use bopomola_winutil::fs::{self, OwnedHandle, OwnedSd};
-use bopomola_winutil::{pipeio, token};
+use bopomola_winutil::fs::{self, disk_dir_is_plain, disk_file_info, CallerSids, OwnedHandle};
+use bopomola_winutil::pipeio;
 use std::path::Path;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, ERROR_PATH_NOT_FOUND,
     GENERIC_READ, GENERIC_WRITE, HANDLE,
 };
-use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
-use windows::Win32::Security::{
-    GetTokenInformation, TokenOwner, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_OWNER, TOKEN_QUERY,
-};
+use windows::Win32::Security::SECURITY_ATTRIBUTES;
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FileDispositionInfo, FileDispositionInfoEx, GetFileType, SetFileInformationByHandle,
-    BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO,
-    FILE_DISPOSITION_INFO_EX, FILE_DISPOSITION_INFO_EX_FLAGS, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_NONE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK,
-    OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL,
+    CreateFileW, FileDispositionInfo, FileDispositionInfoEx, SetFileInformationByHandle, DELETE,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_FLAG_DELETE,
+    FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
+    FILE_DISPOSITION_INFO_EX_FLAGS, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+    FILE_SHARE_DELETE, FILE_SHARE_NONE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL,
 };
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 const LOCK_FILE_NAME: &str = "host.lock";
 const LEARNING_SUBDIR: &str = "learning";
 const LEARNING_FILES: [&str; 3] = ["learning.tsv", "learning.tsv.tmp", "learning.tsv.corrupt"];
-
-pub(crate) struct CallerSids {
-    user: Vec<u8>,
-    owner: Vec<u8>,
-    user_str: String,
-}
-
-impl CallerSids {
-    pub(crate) fn current() -> Option<Self> {
-        let facts = token::process_facts()?;
-        let user_str = token::sid_string(&facts.user)?;
-        if !user_str.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-            return None;
-        }
-        let mut tok = HANDLE::default();
-        // SAFETY: current process pseudo handle; closed below.
-        unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok) }.ok()?;
-        let _tok_guard = OwnedHandle(tok);
-        let mut needed = 0u32;
-        // SAFETY: size query.
-        let _ = unsafe { GetTokenInformation(tok, TokenOwner, None, 0, &mut needed) };
-        if needed == 0 {
-            return None;
-        }
-        let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
-        // SAFETY: 8-byte aligned buffer of size `needed`.
-        unsafe { GetTokenInformation(tok, TokenOwner, Some(buf.as_mut_ptr().cast()), needed, &mut needed) }.ok()?;
-        // SAFETY: kernel-populated `TOKEN_OWNER`.
-        let owner = unsafe { token::sid_bytes((*buf.as_ptr().cast::<TOKEN_OWNER>()).Owner) }?;
-        Some(Self { user: facts.user, owner, user_str })
-    }
-
-    pub(crate) fn owns(&self, sid: &[u8]) -> bool {
-        sid == self.user.as_slice() || sid == self.owner.as_slice()
-    }
-
-    pub(crate) fn strict_sd(&self) -> Option<OwnedSd> {
-        let sddl: Vec<u16> = format!("D:P(A;;FA;;;{})(A;;FA;;;SY)", self.user_str).encode_utf16().chain([0]).collect();
-        let mut sd = PSECURITY_DESCRIPTOR::default();
-        // SAFETY: NUL-terminated SDDL; returned descriptor freed by `OwnedSd`.
-        unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(PCWSTR(sddl.as_ptr()), SDDL_REVISION_1, &mut sd, None)
-        }
-        .ok()?;
-        (!sd.0.is_null()).then_some(OwnedSd(sd))
-    }
-}
-
-pub(crate) fn handle_file_info(h: HANDLE) -> Option<BY_HANDLE_FILE_INFORMATION> {
-    // SAFETY: valid open handle.
-    if unsafe { GetFileType(h) } != FILE_TYPE_DISK {
-        return None;
-    }
-    fs::handle_file_info(h)
-}
 
 pub(crate) fn mark_delete(h: HANDLE) -> bool {
     let ex = FILE_DISPOSITION_INFO_EX {
@@ -167,8 +88,7 @@ fn open_pinned_dir(path: &Path, require_owner: Option<&CallerSids>) -> OpenDirRe
             };
         }
     };
-    // SAFETY: valid open handle.
-    if unsafe { GetFileType(h.0) } != FILE_TYPE_DISK || !fs::dir_is_plain(h.0) {
+    if !disk_dir_is_plain(h.0) {
         return OpenDirResult::Error;
     }
     if let Some(sids) = require_owner {
@@ -244,7 +164,7 @@ fn clear_in_base(local_app_data: &Path, timing_dir_name: &str) -> Option<()> {
         }
         .ok()?,
     );
-    let lock_info = handle_file_info(lock_h.0)?;
+    let lock_info = disk_file_info(lock_h.0)?;
     if (lock_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0) != 0
         || (lock_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0
         || lock_info.nNumberOfLinks != 1
@@ -284,7 +204,7 @@ fn clear_in_base(local_app_data: &Path, timing_dir_name: &str) -> Option<()> {
                 continue;
             }
         };
-        let Some(info) = handle_file_info(fh.0) else {
+        let Some(info) = disk_file_info(fh.0) else {
             all_ok = false;
             continue;
         };

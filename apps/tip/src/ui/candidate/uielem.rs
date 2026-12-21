@@ -1,5 +1,6 @@
 use crate::guard;
 use crate::guids::UI_ELEMENT_CAND;
+use crate::tsf::{com_identity_key, same_com_identity};
 use std::cell::RefCell;
 use windows::core::{BOOL, BSTR, GUID};
 use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_NOTIMPL, E_POINTER, HWND, TRUE};
@@ -9,7 +10,7 @@ use windows::Win32::UI::TextServices::{
     TF_CLUIE_SELECTION, TF_CLUIE_STRING,
 };
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer, USER_TIMER_MINIMUM};
-use windows_core::{implement, ComObject, Error, Interface, Result};
+use windows_core::{implement, ComObject, Error, Result};
 
 /// `TF_INVALID_UIELEMENTID` (`msctf.h`, `(DWORD)-1`).
 pub const TF_INVALID_UIELEMENTID: u32 = u32::MAX;
@@ -83,9 +84,9 @@ impl Cache {
     /// Updates the cache from the new visible page and computes the exact `TF_CLUIE_*` change bitmask.
     fn update(&mut self, items: &[Vec<u16>], selected: usize, columns: u8, doc_mgr: Option<ITfDocumentMgr>) -> u32 {
         let mut flags = 0u32;
-        let old_dm_raw = self.doc_mgr.as_ref().map(|d| d.as_raw());
-        let new_dm_raw = doc_mgr.as_ref().map(|d| d.as_raw());
-        if old_dm_raw != new_dm_raw {
+        let old_dm = self.doc_mgr.as_ref().map(com_identity_key);
+        let new_dm = doc_mgr.as_ref().map(com_identity_key);
+        if old_dm != new_dm {
             flags |= TF_CLUIE_DOCUMENTMGR;
         }
         if self.items.len() != items.len() {
@@ -471,7 +472,7 @@ pub fn update_or_begin(
     let existing = ACTIVE
         .try_with(|cell| match cell.try_borrow() {
             Ok(g) => match g.as_ref() {
-                Some(a) if a.mgr.as_raw() == mgr.as_raw() => {
+                Some(a) if same_com_identity(&a.mgr, mgr) => {
                     Existing::Same { elem: a.elem.clone(), elem_id: a.elem_id, host_hides_d2d: a.host_hides_d2d }
                 }
                 Some(_) => Existing::Different,

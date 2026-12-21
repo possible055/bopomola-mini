@@ -19,7 +19,7 @@ use std::rc::Rc;
 use windows::Win32::UI::TextServices::{
     ITfComposition, ITfCompositionSink, ITfCompositionSink_Impl, ITfContext, GUID_PROP_ATTRIBUTE,
 };
-use windows_core::{IUnknownImpl, Interface, Ref, Result};
+use windows_core::{IUnknownImpl, Ref, Result};
 
 pub(in crate::com::service) fn capture_action(
     ec: u32,
@@ -175,7 +175,7 @@ impl TextService_Impl {
                 let (o2, ctx2) = (outcome.clone(), ctx.clone());
                 let granted = doc::request(&ctx, tid, doc::SYNC_WRITE, move |ec| {
                     let svc = svc.get();
-                    if !svc.comp.borrow().as_ref().is_some_and(|c| c.ctx.as_raw() == ctx2.as_raw()) {
+                    if !svc.comp.borrow().as_ref().is_some_and(|c| same_com_identity(&c.ctx, &ctx2)) {
                         return Ok(());
                     }
                     let comp_range = svc.comp.borrow().as_ref().and_then(|c| {

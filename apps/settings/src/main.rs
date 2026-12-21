@@ -10,6 +10,7 @@ use bopomola_config::{
     RegistryStore, SettingKey, Settings, SettingsStore, FUZZY_ALL_MASK, HALF_PUNCT_ALL_MASK, HALF_PUNCT_ITEMS,
 };
 use bopomola_protocol::ids::IDS;
+use bopomola_winutil::fs::OwnedHandle;
 use slint::{ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,15 +34,7 @@ fn main() {
         std::process::exit(2);
     };
     let is_service = token::is_service_account(&me.user);
-    if !helpers::self_check_ok(
-        me.integrity,
-        me.app_container.is_some(),
-        me.restricted,
-        me.elevated,
-        me.session,
-        is_service,
-        token::has_package(),
-    ) {
+    if !helpers::self_check_ok(&me, is_service, token::has_package()) {
         std::process::exit(2);
     }
     let Some(sid) = token::sid_string(&me.user) else {
@@ -73,27 +66,7 @@ fn main() {
     }
 }
 
-struct MutexGuard(windows::Win32::Foundation::HANDLE);
-
-impl Drop for MutexGuard {
-    fn drop(&mut self) {
-        // SAFETY: owned mutex handle closed once.
-        unsafe {
-            let _ = windows::Win32::Foundation::CloseHandle(self.0);
-        }
-    }
-}
-
-fn find_settings_hwnd() -> Option<windows::Win32::Foundation::HWND> {
-    use windows::core::PCWSTR;
-    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
-
-    let title: Vec<u16> = helpers::window_title().encode_utf16().chain([0]).collect();
-    // SAFETY: NUL-terminated window title string.
-    unsafe { FindWindowW(None, PCWSTR(title.as_ptr())) }.ok().filter(|h| !h.is_invalid())
-}
-
-fn acquire_mutex(name: &str) -> Option<MutexGuard> {
+fn acquire_mutex(name: &str) -> Option<OwnedHandle> {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
     use windows::Win32::System::Threading::CreateMutexW;
@@ -101,12 +74,10 @@ fn acquire_mutex(name: &str) -> Option<MutexGuard> {
 
     let w: Vec<u16> = name.encode_utf16().chain([0]).collect();
     // SAFETY: NUL-terminated mutex name.
-    let h = unsafe { CreateMutexW(None, false, PCWSTR(w.as_ptr())) }.ok()?;
+    let h = OwnedHandle(unsafe { CreateMutexW(None, false, PCWSTR(w.as_ptr())) }.ok()?);
     // SAFETY: checking error right after `CreateMutexW`.
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        unsafe {
-            let _ = windows::Win32::Foundation::CloseHandle(h);
-        }
+        drop(h);
         if let Some(hwnd) = find_settings_hwnd() {
             // SAFETY: valid top-level HWND returned by `FindWindowW`.
             unsafe {
@@ -116,7 +87,7 @@ fn acquire_mutex(name: &str) -> Option<MutexGuard> {
         }
         return None;
     }
-    Some(MutexGuard(h))
+    Some(h)
 }
 
 fn run_clear_learning_dialog() {
@@ -140,6 +111,15 @@ fn run_clear_learning_dialog() {
     unsafe {
         let _ = MessageBoxW(None, PCWSTR(msg.as_ptr()), PCWSTR(title.as_ptr()), icon);
     }
+}
+
+fn find_settings_hwnd() -> Option<windows::Win32::Foundation::HWND> {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+
+    let title: Vec<u16> = helpers::window_title().encode_utf16().chain([0]).collect();
+    // SAFETY: NUL-terminated window title string.
+    unsafe { FindWindowW(None, PCWSTR(title.as_ptr())) }.ok().filter(|h| !h.is_invalid())
 }
 
 fn pick_shuangpin_file() -> Option<String> {
@@ -213,14 +193,19 @@ fn spawn_refresh_host_status(weak: slint::Weak<SettingsWindow>, busy: Arc<Atomic
         w.set_learning_busy(true);
         w.set_backend_status(SharedString::from("查詢中…"));
         w.set_memory_status(SharedString::from("檢查中…"));
+        w.set_memory_status_ok(false);
     }
     let busy_ui = Arc::clone(&busy);
     std::thread::spawn(move || {
-        let (status, backend) = actions::fetch_host_status();
+        let ((status, status_ok), backend) = bopomola_winutil::guard::run(
+            (("常駐服務未連線", false), "常駐服務未連線".to_owned()),
+            actions::fetch_host_status,
+        );
         if slint::invoke_from_event_loop(move || {
             busy_ui.store(false, Ordering::Release);
             if let Some(w) = weak.upgrade() {
                 w.set_memory_status(SharedString::from(status));
+                w.set_memory_status_ok(status_ok);
                 w.set_backend_status(SharedString::from(backend));
                 w.set_learning_busy(false);
             }
@@ -240,22 +225,35 @@ fn run_gui() -> Result<(), slint::PlatformError> {
 
     let status_timer = Rc::new(Timer::default());
 
-    apply_settings_to_ui(&win, &store.load());
+    let initial = store.load();
+    apply_settings_to_ui(&win, &initial);
     refresh_shuangpin_ui(&win);
     refresh_app_profiles_ui(&win, store.as_ref());
+    let last_watched = Arc::new(std::sync::Mutex::new(initial));
 
     let ipc_busy = Arc::new(AtomicBool::new(false));
     spawn_refresh_host_status(win.as_weak(), Arc::clone(&ipc_busy));
 
     let w_watch = win.as_weak();
     let s_watch = Arc::clone(&store);
+    let last_w = Arc::clone(&last_watched);
     let _watch_handle = store.watch(Box::new(move || {
         let w = w_watch.clone();
         let s = Arc::clone(&s_watch);
+        let lw = Arc::clone(&last_w);
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(win) = w.upgrade() {
-                apply_settings_to_ui(&win, &s.load());
-                refresh_shuangpin_ui(&win);
+                let loaded = s.load();
+                let refresh_sp = {
+                    let mut prev = lw.lock().unwrap_or_else(|e| e.into_inner());
+                    let changed = prev.affects_shuangpin(&loaded);
+                    *prev = loaded.clone();
+                    changed
+                };
+                apply_settings_to_ui(&win, &loaded);
+                if refresh_sp {
+                    refresh_shuangpin_ui(&win);
+                }
                 refresh_app_profiles_ui(&win, s.as_ref());
             }
         });
@@ -268,9 +266,15 @@ fn run_gui() -> Result<(), slint::PlatformError> {
         let mapped = match key.as_str() {
             "layout" => Some((SettingKey::Layout, val as u32)),
             "shuangpin_scheme" => {
-                if val == 2 && !w_int.upgrade().is_some_and(|w| w.get_shuangpin_custom_installed()) {
-                    run_import_shuangpin(&w_int, s_int.as_ref(), &t_int);
-                    return;
+                if val == 2 {
+                    let installed = w_int.upgrade().is_some_and(|w| {
+                        refresh_shuangpin_ui(&w);
+                        w.get_shuangpin_custom_installed()
+                    });
+                    if !installed {
+                        run_import_shuangpin(&w_int, s_int.as_ref(), &t_int);
+                        return;
+                    }
                 }
                 Some((SettingKey::ShuangpinScheme, val as u32))
             }
@@ -451,8 +455,10 @@ fn run_gui() -> Result<(), slint::PlatformError> {
     let w_rst = win.as_weak();
     let t_rst = Rc::clone(&status_timer);
     win.on_reset_shuangpin(move || {
-        let msg = actions::reset_shuangpin();
-        let is_err = msg != "已還原為微軟雙拼。";
+        let (msg, is_err) = match actions::reset_shuangpin() {
+            Ok(m) => (m, false),
+            Err(m) => (m, true),
+        };
         if let Some(w) = w_rst.upgrade() {
             apply_settings_to_ui(&w, &s_rst.load());
             refresh_shuangpin_ui(&w);
@@ -480,8 +486,10 @@ fn run_gui() -> Result<(), slint::PlatformError> {
         let busy_t = Arc::clone(&busy_clr);
         let busy_ui = Arc::clone(&busy_clr);
         std::thread::spawn(move || {
-            let res = actions::clear_learning();
-            let (status, backend) = actions::fetch_host_status();
+            let (res, ((status, status_ok), backend)) = bopomola_winutil::guard::run(
+                (actions::ClearResult::Failed, (("常駐服務未連線", false), "常駐服務未連線".to_owned())),
+                || (actions::clear_learning(), actions::fetch_host_status()),
+            );
             let msg = res.message();
             if slint::invoke_from_event_loop(move || {
                 busy_ui.store(false, Ordering::Release);
@@ -489,6 +497,7 @@ fn run_gui() -> Result<(), slint::PlatformError> {
                     w.set_action_feedback(SharedString::from(msg));
                     w.set_backend_status(SharedString::from(backend));
                     w.set_memory_status(SharedString::from(status));
+                    w.set_memory_status_ok(status_ok);
                     w.set_learning_busy(false);
                 }
             })
@@ -578,7 +587,8 @@ fn apply_settings_to_ui(win: &SettingsWindow, s: &Settings) {
 }
 
 fn refresh_app_profiles_ui(win: &SettingsWindow, store: &dyn SettingsStore) {
-    let entries: Vec<AppProfileEntry> = actions::format_app_profiles(store)
+    let entries: Vec<AppProfileEntry> = store
+        .app_profiles()
         .into_iter()
         .map(|(exe, mode)| AppProfileEntry {
             exe: SharedString::from(exe),

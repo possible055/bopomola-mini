@@ -1,7 +1,5 @@
 use crate::lm::Lm;
 use crate::predict::digits::CompactDigitWords;
-#[cfg(test)]
-use crate::predict::index::storage::ENT_BYTES;
 use crate::predict::index::storage::{buckets, ent_order, Ent, Ents, Prefixes, SylTables, U32s};
 use crate::predict::lpz::LpzCore;
 #[cfg(test)]
@@ -121,60 +119,6 @@ impl IndexCore {
         self.base.word_by_wix(e.wix)
     }
 
-    /// The heap bytes of each field (the step-0 sum of the predidx contract; `core_size` prints it), each with `map` when it is read from a
-    /// mapped file instead. A `HashMap`'s share is hashbrown's layout: buckets = the next power of two of capacity·8/7, one control byte each
-    /// plus the group's 16. `by_prefix` was a `HashMap<Vec<char>, Vec<u32>>` when step 0 was measured (4.83 MiB with the map's own share);
-    /// it is the flat table now, which is what is counted here.
-    #[cfg(test)]
-    pub(crate) fn field_bytes(&self) -> Vec<(&'static str, usize, &'static str)> {
-        fn buckets(cap: usize) -> usize {
-            if cap == 0 {
-                0
-            } else {
-                (cap * 8 / 7).next_power_of_two().max(4)
-            }
-        }
-        let u32s = |t: &U32s| match t {
-            U32s::Built(v) => (v.capacity() * 4, "heap"),
-            U32s::Mapped { n, .. } => (n * 4, "map"),
-        };
-        let ents = match &self.ents {
-            Ents::Built(v) => (v.capacity() * ENT_BYTES, "heap"),
-            Ents::Mapped { n, .. } => (n * ENT_BYTES, "map"),
-        };
-        let (rd, p) = (u32s(&self.rd_to_lex), &self.by_prefix);
-        let by_prefix = (u32s(&p.chars).0 + u32s(&p.tab).0 + u32s(&p.pos).0, u32s(&p.pos).1);
-        let syls = self.syls.capacity() * std::mem::size_of::<Option<Syl>>()
-            + self.syls.iter().flatten().map(|s| s.chars.capacity() * 4).sum::<usize>();
-        let toneless = buckets(self.toneless.capacity()) * (std::mem::size_of::<Vec<char>>() + 1)
-            + 16
-            + self.toneless.iter().map(|k| k.capacity() * 4).sum::<usize>();
-        let cache = self.words.lock().unwrap();
-        let words = cache.iter().map(|(_, m)| m.heap_bytes()).sum::<usize>();
-        let c = &self.lpz;
-        let lpz = c.tabs.len() * std::mem::size_of::<PrefixTabHead>()
-            + c.tab_off.len() * 4
-            + c.ecw.len() * 2
-            + c.ev.len() * 8
-            + c.ids.keys().map(|k| k.capacity() * 4 + 24 + 8).sum::<usize>()
-            + c.parent.len() * 4
-            + c.depth.len() * 2
-            + c.leaf_by_wid.len() * 2
-            + c.pos_by_wid.len() * 4
-            + c.first_by_wix.len() * 4
-            + c.chain.len() * 8
-            + c.chain_leaf.len() * 2;
-        vec![
-            ("ents", ents.0, ents.1),
-            ("rd_to_lex", rd.0, rd.1),
-            ("by_prefix", by_prefix.0, by_prefix.1),
-            ("syls", syls, "heap"),
-            ("toneless", toneless, "heap"),
-            ("lpz", lpz, "heap"),
-            ("words", words, "heap"),
-        ]
-    }
-
     /// Whether `o` is this part field by field (scores and sums bit for bit; the `words` cache, made at run time, aside): the first field
     /// that differs.
     #[cfg(test)]
@@ -214,12 +158,6 @@ impl IndexCore {
         eq("lpz.chain", &a.chain, &b.chain)?;
         eq("lpz.chain_leaf", &a.chain_leaf, &b.chain_leaf)?;
         eq("lpz.fast", a.fast, b.fast)
-    }
-
-    /// Step 0: (entries, readings listed, prefixes, total bucket length).
-    #[cfg(test)]
-    pub(crate) fn field_counts(&self) -> (usize, usize, usize, usize) {
-        (self.ents.len(), self.rd_to_lex.len(), self.by_prefix.len(), self.by_prefix.pos.len())
     }
 
     /// The syllable ids of the entry's reading.

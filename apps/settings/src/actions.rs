@@ -1,7 +1,3 @@
-//! Non-UI actions for `bopomola-mini-settings`: clear learning memory (pipe first,
-//! locked offline fallback only when host is not running), custom Double Pinyin scheme
-//! import/reset, and host status query.
-
 use crate::{clear_offline, helpers, pipe, shuangpin_store};
 use bopomola_config::{ProfileMode, SettingsStore};
 use bopomola_winutil::token;
@@ -57,10 +53,10 @@ fn backend_status_text(status: Option<pipe::BackendStatus>) -> String {
     format!("使用中：{name} · {mode}{reason}")
 }
 
-pub fn fetch_host_status() -> (String, String) {
+pub fn fetch_host_status() -> ((&'static str, bool), String) {
     let status = token::process_facts().and_then(|me| pipe::host_status(&me));
     let backend = status.as_ref().and_then(|(_, backend)| *backend);
-    (helpers::memory_status_text(status.map(|(cfg, _)| cfg)), backend_status_text(backend))
+    (helpers::memory_status(status.map(|(cfg, _)| cfg)), backend_status_text(backend))
 }
 
 pub fn clear_learning() -> ClearResult {
@@ -95,19 +91,13 @@ pub fn import_shuangpin_path(path: &str) -> Result<String, String> {
     }
 }
 
-pub fn reset_shuangpin() -> String {
-    let bits = shuangpin_store::reset();
-    let reg_ok = bits & shuangpin_store::RESET_REGISTRY_WRITTEN != 0;
-    let files_ok = bits & shuangpin_store::RESET_FILES_REMOVED != 0;
-    match (reg_ok, files_ok) {
-        (true, true) => "已還原為微軟雙拼。".to_owned(),
-        (true, false) => "已切回微軟雙拼，但舊檔案無法移除。".to_owned(),
-        _ => "還原雙拼方案失敗。".to_owned(),
+pub fn reset_shuangpin() -> Result<&'static str, &'static str> {
+    let out = shuangpin_store::reset();
+    match (out.registry_written, out.files_removed) {
+        (true, true) => Ok("已還原為微軟雙拼。"),
+        (true, false) => Err("已切回微軟雙拼，但舊檔案無法移除。"),
+        _ => Err("還原雙拼方案失敗。"),
     }
-}
-
-pub fn format_app_profiles(store: &dyn SettingsStore) -> Vec<(String, u8)> {
-    store.app_profiles().into_iter().collect()
 }
 
 pub fn update_app_profile(store: &dyn SettingsStore, exe: &str, mode_code: i32) -> Result<(), String> {

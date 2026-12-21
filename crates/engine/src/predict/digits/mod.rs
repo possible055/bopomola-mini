@@ -3,9 +3,7 @@ mod scorer;
 mod words;
 
 #[cfg(test)]
-pub(crate) use crate::lexicon::binary::digits::{
-    check, Img, ShardedWords, BETA, GAMMA, LONG, SEC_C, SEC_D, SEC_P_INNER, SEC_P_OUTER, SEC_Q, SEC_W,
-};
+pub(crate) use crate::lexicon::binary::digits::{check, Img, ShardedWords, GAMMA, SEC_C, SEC_P_OUTER, SEC_Q};
 pub use crate::lexicon::binary::digits::{
     is_alphabet, DigitTable, MAX_BUF, MAX_COMP_PREFIX_CHARS, RHO, RHO_COMP, RHO_DUP, RHO_SYM,
 };

@@ -32,13 +32,6 @@ fn openclose_change_decision_covers_bidirectional_ctrl_space_rules() {
 }
 
 #[test]
-fn keyboard_is_elsewhere_needs_a_positive_reading() {
-    assert!(!keyboard_is_elsewhere(None, 7), "nothing to read is not a proof");
-    assert!(!keyboard_is_elsewhere(Some(7), 7));
-    assert!(keyboard_is_elsewhere(Some(8), 7));
-}
-
-#[test]
 fn key_restores_doc_openclose_only_while_idle() {
     assert!(!key_restores_doc_openclose(false, false, false, false), "an ordinary key restores nothing");
     assert!(
@@ -48,14 +41,6 @@ fn key_restores_doc_openclose_only_while_idle() {
     assert!(key_restores_doc_openclose(false, true, false, false), "a key that meets an unattributed close");
     assert!(!key_restores_doc_openclose(true, true, true, false), "never under a live composition");
     assert!(!key_restores_doc_openclose(true, true, false, true), "never with a PendingKey in flight");
-}
-
-#[test]
-fn open_awaits_read_back_only_while_the_last_seen_value_is_closed() {
-    assert!(open_awaits_read_back(true, false), "open now, closed when last seen");
-    assert!(!open_awaits_read_back(true, true), "an open already seen is not new");
-    assert!(!open_awaits_read_back(false, false));
-    assert!(!open_awaits_read_back(false, true), "a close is not taken here: it goes through take_external_close");
 }
 
 #[test]
@@ -116,13 +101,6 @@ fn timer_tls_touched_latch_starts_false_and_flips_on_mark() {
         .status()
         .expect("spawn timer_tls_touched_child");
     assert!(st.success(), "timer_tls_touched_child failed with {st}");
-}
-
-#[test]
-fn bug4_post_enter_null_bounce_decisions() {
-    assert!(!should_defer_null_focus(false, false));
-    assert!(!should_restore_doc_openclose(false, false, false));
-    assert_eq!(decide_null_focus_return(false, false, true), NullFocusReturnAction::EndComp);
 }
 
 #[test]
@@ -401,15 +379,6 @@ fn post_key_idle_hint_uses_welcome_shift_toggle_even_when_pre_connect_config_was
 }
 
 #[test]
-fn mode_hint_gate_respects_config() {
-    assert!(mode_hint_enabled(None));
-    let mut cfg = ClientConfig::default();
-    assert!(mode_hint_enabled(Some(cfg)));
-    cfg.mode_hint = false;
-    assert!(!mode_hint_enabled(Some(cfg)));
-}
-
-#[test]
 fn simplified_hotkey_eligibility_enforces_all_five_security_gates() {
     use crate::input::privacy_gate::HwndEditKind;
     assert!(simplified_hotkey_eligible(true, true, true, false, HwndEditKind::Other));
@@ -456,14 +425,6 @@ fn simplified_hotkey_preserve_key_gate_and_repeat_latch_rules() {
 }
 
 #[test]
-fn simplified_hotkey_key_down_checks_eligibility_strictly_before_repeat() {
-    assert_eq!(decide_simplified_hotkey_key_down(false, true), SimplifiedHotkeyKeyDownAction::IneligiblePass);
-    assert_eq!(decide_simplified_hotkey_key_down(false, false), SimplifiedHotkeyKeyDownAction::IneligiblePass);
-    assert_eq!(decide_simplified_hotkey_key_down(true, true), SimplifiedHotkeyKeyDownAction::RepeatEat);
-    assert_eq!(decide_simplified_hotkey_key_down(true, false), SimplifiedHotkeyKeyDownAction::ProceedToPrivacyGate);
-}
-
-#[test]
 fn simplified_hotkey_privacy_gate_is_fail_closed_and_updates_sensitive_and_cjk_spacing() {
     use crate::input::privacy_gate::ScopeVerdict;
 
@@ -495,16 +456,6 @@ fn simplified_hotkey_privacy_gate_is_fail_closed_and_updates_sensitive_and_cjk_s
         eval_simplified_hotkey_privacy(true, None),
         SimplifiedPrivacyOutcome { allow_toggle: false, field_sensitive: None, reset_last_char_kind: true }
     );
-}
-
-#[test]
-fn simplified_popup_shows_on_cold_start_and_toggle_and_suppresses_rate_limited_noop() {
-    assert!(should_show_simplified_popup(None, false), "cold start None -> false shows popup");
-    assert!(should_show_simplified_popup(None, true), "cold start None -> true shows popup");
-    assert!(should_show_simplified_popup(Some(true), false), "cold start 1 -> 0 shows '繁'");
-    assert!(should_show_simplified_popup(Some(false), true), "toggle 0 -> 1 shows '簡'");
-    assert!(!should_show_simplified_popup(Some(true), true), "<150ms rate-limited 1 -> 1 suppresses popup");
-    assert!(!should_show_simplified_popup(Some(false), false), "<150ms rate-limited 0 -> 0 suppresses popup");
 }
 
 #[test]

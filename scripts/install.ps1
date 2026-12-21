@@ -75,8 +75,14 @@ if ($Uninstall) {
     Get-Process -Name 'bopomola-mini-host' -ErrorAction SilentlyContinue | Stop-Process -Force
     $dll64 = Join-Path $InstallDir 'bopomola_mini_tip.dll'
     $dll32 = Join-Path $InstallDir 'bopomola_mini_tip32.dll'
-    if (Test-Path -LiteralPath $dll64) { & "$env:SystemRoot\System32\regsvr32.exe" /s /u $dll64 }
-    if (Test-Path -LiteralPath $dll32) { & "$env:SystemRoot\SysWOW64\regsvr32.exe" /s /u $dll32 }
+    if (Test-Path -LiteralPath $dll64) {
+        $u64 = Start-Process -FilePath "$env:SystemRoot\System32\regsvr32.exe" -ArgumentList @('/s', '/u', "`"$dll64`"") -Wait -PassThru
+        if ($u64.ExitCode -ne 0) { throw "regsvr32 /u x64 failed ($($u64.ExitCode))" }
+    }
+    if (Test-Path -LiteralPath $dll32) {
+        $u32 = Start-Process -FilePath "$env:SystemRoot\SysWOW64\regsvr32.exe" -ArgumentList @('/s', '/u', "`"$dll32`"") -Wait -PassThru
+        if ($u32.ExitCode -ne 0) { throw "regsvr32 /u x86 failed ($($u32.ExitCode))" }
+    }
     Remove-ItemProperty -Path $runKey -Name $runName -ErrorAction SilentlyContinue
     Write-Host "Unregistered BopoMola Mini. Remove $InstallDir manually after reboot if DLLs remain locked."
     exit 0
@@ -84,6 +90,29 @@ if ($Uninstall) {
 
 if (-not (Test-Path -LiteralPath $dist -PathType Container)) {
     throw "Missing dist\ directory. Run scripts\build.ps1 first."
+}
+$requiredFiles = @(
+    'bopomola-mini-host.exe',
+    'bopomola-mini-settings.exe',
+    'bopomola_mini_tip.dll',
+    'bopomola_mini_tip32.dll',
+    'LICENSE'
+)
+foreach ($rel in $requiredFiles) {
+    $p = Join-Path $dist $rel
+    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) {
+        throw "Missing required staged file: $p"
+    }
+}
+$requiredDirs = @('data', 'LICENSES')
+if (-not $FilesOnly) {
+    $requiredDirs += @('data\lexicon', 'data\lm', 'data\packs')
+}
+foreach ($rel in $requiredDirs) {
+    $p = Join-Path $dist $rel
+    if (-not (Test-Path -LiteralPath $p -PathType Container)) {
+        throw "Missing required staged directory: $p"
+    }
 }
 
 function Stop-MiniHost {
@@ -126,14 +155,20 @@ function Copy-ReplaceDirectory([string]$Src, [string]$Dst) {
 
 function Copy-ReplaceLocked([string]$Src, [string]$Dst) {
     if (Test-Path -LiteralPath $Dst -PathType Leaf) {
+        $leaf = Split-Path -Leaf $Dst
         $old = "$Dst.old-$([guid]::NewGuid().ToString('N').Substring(0,8))"
+        $renamed = $false
         try {
             Rename-Item -LiteralPath $Dst -NewName (Split-Path -Leaf $old) -Force
+            $renamed = $true
             Copy-Item -LiteralPath $Src -Destination $Dst -Force
             Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue
             return
         } catch {
-            # If renaming failed, fall back to direct copy attempt.
+            if ($renamed -and (Test-Path -LiteralPath $old -PathType Leaf) -and -not (Test-Path -LiteralPath $Dst)) {
+                Rename-Item -LiteralPath $old -NewName $leaf -Force -ErrorAction SilentlyContinue
+            }
+            if ($renamed) { throw }
         }
     }
     Copy-Item -LiteralPath $Src -Destination $Dst -Force

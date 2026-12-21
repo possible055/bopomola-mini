@@ -167,15 +167,16 @@ fn assets_load_install_dir_and_background_rerank_lifecycle() {
 #[test]
 #[ignore = "requires a packaged installation; run by scripts/check-installer.ps1"]
 fn installed_onednn_rerank() {
-    use bopomola_engine::tinylm::{InferenceBackend, LogitsBackend, RerankThreads};
+    use bopomola_engine::tinylm::{Backend, InferenceBackend, RerankThreads};
 
     let dir = PathBuf::from(std::env::var_os("BOPOMOLA_TEST_INSTALL_DIR").expect("missing installation path"));
     let dll = dir.join("dnnl.dll");
     assert!(dll.is_file());
     let supported = std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma");
-    let expected = if supported { LogitsBackend::OneDnn } else { LogitsBackend::Plain };
+    let expected = if supported { Backend::OneDnn } else { Backend::Plain };
     for mode in [AssetMode::MemoryFirst, AssetMode::SpeedFirst] {
-        let assets = Assets::load_with_onednn(&dir, mode, Some(&dll)).unwrap();
+        let assets =
+            Assets::load_with_options(&dir, mode, InferenceBackend::OneDnn(&dll), RerankThreads::Single).unwrap();
         assert_eq!(assets.tinylm_backend(), expected, "{mode:?}");
         check_background_rerank(&assets);
         let dual = Assets::load_with_options(&dir, mode, InferenceBackend::OneDnn(&dll), RerankThreads::Dual).unwrap();
@@ -187,21 +188,22 @@ fn installed_onednn_rerank() {
 
 #[test]
 fn rust_and_int8_rerank_threads_agree() {
-    use bopomola_engine::tinylm::{InferenceBackend, LogitsBackend, RerankThreads};
+    use bopomola_engine::tinylm::{Backend, InferenceBackend, RerankThreads};
 
     let cache = temp_dir("dual-engine");
     let dll = cache.join("absent.dll");
     for request in [InferenceBackend::Rust, InferenceBackend::Int8 { cache_dir: Some(&cache), fallback_dll: &dll }] {
-        let single = Assets::load_with_backend(&root(), AssetMode::MemoryFirst, request).unwrap();
+        let single =
+            Assets::load_with_options(&root(), AssetMode::MemoryFirst, request, RerankThreads::Single).unwrap();
         let dual = Assets::load_with_options(&root(), AssetMode::MemoryFirst, request, RerankThreads::Dual).unwrap();
         assert_eq!(single.backend_status(), dual.backend_status());
         if matches!(request, InferenceBackend::Int8 { .. }) {
             #[cfg(target_arch = "x86_64")]
             if std::is_x86_feature_detected!("avx2") {
-                assert_eq!(dual.tinylm_backend(), LogitsBackend::Int8);
+                assert_eq!(dual.tinylm_backend(), Backend::Int8);
             }
         } else {
-            assert_eq!(dual.tinylm_backend(), LogitsBackend::Plain);
+            assert_eq!(dual.tinylm_backend(), Backend::Plain);
         }
         compare_rerank_threads(&single, &dual);
     }
@@ -211,13 +213,23 @@ fn rust_and_int8_rerank_threads_agree() {
 fn compare_rerank_threads(single: &Assets, dual: &Assets) {
     use bopomola_engine::api::{is_debug_trace_enabled, set_debug_trace_enabled};
     use bopomola_engine::tinylm::RerankThreads;
+    use std::sync::Mutex;
+
+    static TRACE_LOCK: Mutex<()> = Mutex::new(());
+    struct TraceGuard(bool);
+    impl Drop for TraceGuard {
+        fn drop(&mut self) {
+            set_debug_trace_enabled(self.0);
+        }
+    }
 
     assert_eq!(single.rerank_threads(), Some(RerankThreads::Single));
     assert_eq!(dual.rerank_threads(), Some(RerankThreads::Dual));
     let mut a = rerank_engine(single);
     let mut b = rerank_engine(dual);
     let mut parallel = false;
-    let prev = is_debug_trace_enabled();
+    let _lock = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _trace_guard = TraceGuard(is_debug_trace_enabled());
     set_debug_trace_enabled(true);
     for ch in "rup wu0 wu0 fu45p cl3".chars() {
         let key = if ch == ' ' { Key::new(KeyKind::Space) } else { Key::ch(ch, 0) };
@@ -252,7 +264,6 @@ fn compare_rerank_threads(single: &Assets, dual: &Assets) {
             }
         }
     }
-    set_debug_trace_enabled(prev);
     assert!(parallel, "expected two-thread linear and logits products");
     assert!(a.key(Key::new(KeyKind::Enter)).unwrap().commit == b.key(Key::new(KeyKind::Enter)).unwrap().commit);
 }

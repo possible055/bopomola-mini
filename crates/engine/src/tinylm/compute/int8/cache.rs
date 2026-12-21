@@ -1,5 +1,6 @@
 use super::{Packet, K, N};
 use crate::mmap::{Mapped, StagedMapped};
+use crate::storage::sha256::{sha256, Sha256};
 use crate::tinylm::weights::{Matrix, SjtlBytes, Weights};
 use crate::tinylm::{BackendFallback, TinyLm};
 use std::fs::{self, File};
@@ -100,15 +101,22 @@ impl Layout {
         Some(Self { size: header.len() + SIZE * first, header, sections })
     }
 
-    fn verify(&self, path: &Path, bytes: &[u8]) -> Option<Mapped> {
+    fn open_checked(&self, path: &Path) -> Option<StagedMapped> {
         if fs::symlink_metadata(path).ok()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
             return None;
         }
         // SAFETY: the read-only mapping excludes writers. Cache publication uses rename, never in-place edits.
         let map = unsafe { StagedMapped::open_bounded(path, Some(self.size as u64)) }.ok()?;
-        if map.len() != self.size || !map.starts_with(&self.header) {
-            return None;
-        }
+        (map.len() == self.size && map.starts_with(&self.header)).then_some(map)
+    }
+
+    fn seal_aligned(&self, map: StagedMapped) -> Option<Mapped> {
+        let map = map.seal();
+        map[self.header.len()..].as_ptr().cast::<Packet>().is_aligned().then_some(map)
+    }
+
+    fn verify(&self, path: &Path, bytes: &[u8]) -> Option<Mapped> {
+        let map = self.open_checked(path)?;
         let mut packets = map[self.header.len()..].chunks_exact(SIZE);
         for (index, section) in self.sections.iter().enumerate() {
             section
@@ -120,8 +128,15 @@ impl Layout {
                 })
                 .ok()?;
         }
-        let map = map.seal();
-        map[self.header.len()..].as_ptr().cast::<Packet>().is_aligned().then_some(map)
+        self.seal_aligned(map)
+    }
+
+    fn verify_digest(&self, path: &Path, expected: &[u8; 32]) -> Option<Mapped> {
+        let map = self.open_checked(path)?;
+        if &sha256(&map) != expected {
+            return None;
+        }
+        self.seal_aligned(map)
     }
 
     fn write(&self, out: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
@@ -180,6 +195,22 @@ impl Cache {
     }
 }
 
+struct HashWriter<'a, W> {
+    out: W,
+    hasher: &'a mut Sha256,
+}
+
+impl<W: Write> Write for HashWriter<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.out.write(buf)?;
+        self.hasher.update(&buf[..n]);
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
+
 fn publish(layout: &Layout, path: &Path, bytes: &[u8]) -> io::Result<Mapped> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let stamp =
@@ -194,17 +225,22 @@ fn publish(layout: &Layout, path: &Path, bytes: &[u8]) -> io::Result<Mapped> {
         _ => {}
     }
     let file = File::create_new(&temp)?;
-    let write = || -> io::Result<()> {
+    let write = || -> io::Result<[u8; 32]> {
+        let mut hasher = Sha256::new();
         let mut out = BufWriter::with_capacity(256 * 1024, file);
-        layout.write(&mut out, bytes)?;
+        layout.write(&mut HashWriter { out: &mut out, hasher: &mut hasher }, bytes)?;
         out.flush()?;
         drop(out);
-        fs::rename(&temp, path)
+        fs::rename(&temp, path)?;
+        Ok(hasher.finish())
     };
-    if let Err(e) = write() {
-        fs::remove_file(&temp)?;
-        // A second host may have published and mapped the same model first.
-        return layout.verify(path, bytes).ok_or(e);
-    }
-    layout.verify(path, bytes).ok_or_else(|| io::ErrorKind::InvalidData.into())
+    let digest = match write() {
+        Ok(digest) => digest,
+        Err(e) => {
+            let _ = fs::remove_file(&temp);
+            // A second host may have published and mapped the same model first.
+            return layout.verify(path, bytes).ok_or(e);
+        }
+    };
+    layout.verify_digest(path, &digest).ok_or_else(|| io::ErrorKind::InvalidData.into())
 }

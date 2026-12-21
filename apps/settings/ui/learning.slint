@@ -6,11 +6,11 @@ export component LearningPage inherits ScrollView {
     horizontal-scrollbar-policy: always-off;
 
     in property <string> memory-status: "檢查中…";
+    in property <bool> memory-status-ok: false;
     in property <string> action-feedback: "";
     in property <bool> busy: false;
 
     private property <bool> confirm-clear: false;
-    private property <bool> is-ok: root.memory-status == "運作正常";
 
     callback refresh-status();
     callback clear-learning();
@@ -47,7 +47,7 @@ export component LearningPage inherits ScrollView {
                         height: 10px;
                         border-radius: 5px;
                         y: (parent.height - self.height) / 2;
-                        background: root.busy ? Theme.primary : (root.is-ok ? Theme.status-ok : Theme.status-warn);
+                        background: root.busy ? Theme.primary : (root.memory-status-ok ? Theme.status-ok : Theme.status-warn);
                     }
 
                     Text {

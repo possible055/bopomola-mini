@@ -144,7 +144,7 @@ pub(crate) fn load_lexicon_core_text(data_dir: &Path, names: bool) -> Result<Lex
         VariantOrder::parse(&read_file(data_dir.join(VARIANT_ORDER_FILE), LoadSource::DataDir)?).map_err(|e| {
             LoadError::Parse { source: LoadSource::DataDir, file: VARIANT_ORDER_FILE.into(), detail: e.to_string() }
         })?;
-    b.finish(Some(&variants), crate::apply_variant_order).map_err(|e| LoadError::Parse {
+    b.finish(Some(&variants)).map_err(|e| LoadError::Parse {
         source: LoadSource::DataDirRoot,
         file: load_file_name(data_dir),
         detail: e.to_string(),

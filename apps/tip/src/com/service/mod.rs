@@ -22,8 +22,6 @@ use crate::ui::langbar::LangBarButton;
 use crate::ui::modehint;
 use bopomola_protocol::Out;
 use keyboard::pending::PendingKeyMeta;
-#[cfg(not(test))]
-use keyboard::rules::keyboard_is_elsewhere;
 use layout::LayoutRetry;
 use std::cell::{Cell, RefCell};
 #[cfg(test)]
@@ -460,7 +458,7 @@ pub(in crate::com::service) fn keyboard_elsewhere_now() -> bool {
         }
         let receiver = if gui.hwndFocus.is_invalid() { gui.hwndActive } else { gui.hwndFocus };
         let tid = if receiver.is_invalid() { 0 } else { GetWindowThreadProcessId(receiver, None) };
-        keyboard_is_elsewhere((tid != 0).then_some(tid), GetCurrentThreadId())
+        tid != 0 && tid != GetCurrentThreadId()
     }
 }
 

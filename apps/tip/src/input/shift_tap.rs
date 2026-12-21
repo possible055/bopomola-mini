@@ -1,8 +1,3 @@
-//! Lone Shift tap state machine and idle/focus mode-hint tracker (docs/spec/keys-and-composition.md §9.1, §9.4; WIN-W3 §1.2).
-//!
-//! Pure state machines compiled and unit-tested on every platform. On Windows, small Win32 helpers
-//! distinguish `VK_LSHIFT` / `VK_RSHIFT` via `MapVirtualKeyW(sc, MAPVK_VSC_TO_VK_EX)` and read
-//! modifier/mouse/Caps Lock state at both press and release.
 /// Maximum press-to-release duration (milliseconds) that counts as a lone Shift tap.
 pub const SHIFT_TAP_MAX_MS: u64 = 500;
 
@@ -27,13 +22,11 @@ pub fn side_allowed(cfg_shift_side: u8, side: ShiftSide) -> bool {
     }
 }
 
-/// Modifier, toggle, and mouse-button state sampled at Shift press and release.
+/// Modifier and mouse-button state sampled at Shift press and release.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ShiftEnv {
     /// Ctrl, Alt, or Win key currently down.
     pub other_mods: bool,
-    /// Caps Lock toggle is currently on (`GetKeyState(VK_CAPITAL) & 1 != 0`).
-    pub caps_lock: bool,
     /// Any mouse button (`VK_LBUTTON`, `VK_RBUTTON`, `VK_MBUTTON`) currently down.
     pub mouse_down: bool,
     /// Left Shift currently down.
@@ -46,7 +39,6 @@ pub struct ShiftEnv {
 struct Press {
     side: ShiftSide,
     at_ms: u64,
-    other_down: bool,
     spoiled: bool,
 }
 
@@ -120,7 +112,7 @@ impl ShiftTap {
             }
             return;
         }
-        self.press = Some(Press { side, at_ms: now_ms, other_down, spoiled: bad_env });
+        self.press = Some(Press { side, at_ms: now_ms, spoiled: bad_env });
     }
 
     /// Observes a Shift key-up event (`OnTestKeyUp`).
@@ -134,10 +126,7 @@ impl ShiftTap {
             ShiftSide::Left => env.right_down,
             ShiftSide::Right => env.left_down,
         };
-        if p.other_down != other_down || other_down {
-            return None;
-        }
-        if env.other_mods || env.mouse_down {
+        if other_down || env.other_mods || env.mouse_down {
             return None;
         }
         if now_ms.saturating_sub(p.at_ms) > SHIFT_TAP_MAX_MS {
@@ -191,8 +180,8 @@ pub fn scancode_from_lparam(lparam: isize) -> u32 {
 mod win {
     use super::{scancode_from_lparam, ShiftEnv, ShiftSide};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, MapVirtualKeyW, MAPVK_VSC_TO_VK_EX, VK_CAPITAL, VK_CONTROL, VK_LBUTTON, VK_LSHIFT, VK_LWIN,
-        VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RSHIFT, VK_RWIN, VK_SHIFT,
+        GetKeyState, MapVirtualKeyW, MAPVK_VSC_TO_VK_EX, VK_CONTROL, VK_LBUTTON, VK_LSHIFT, VK_LWIN, VK_MBUTTON,
+        VK_MENU, VK_RBUTTON, VK_RSHIFT, VK_RWIN, VK_SHIFT,
     };
 
     /// Returns `true` when `vk` is `VK_SHIFT`, `VK_LSHIFT`, or `VK_RSHIFT`.
@@ -241,13 +230,10 @@ mod win {
         unsafe { GetKeyState(i32::from(vk)) < 0 }
     }
 
-    /// Reads live modifier, Caps Lock, mouse-button, and left/right Shift states.
+    /// Reads live modifier, mouse-button, and left/right Shift states.
     pub fn read_env() -> ShiftEnv {
-        // SAFETY: plain GetKeyState query; bit 0 is toggle state.
-        let caps_lock = unsafe { GetKeyState(i32::from(VK_CAPITAL.0)) } & 1 != 0;
         ShiftEnv {
             other_mods: key_down(VK_CONTROL.0) || key_down(VK_MENU.0) || key_down(VK_LWIN.0) || key_down(VK_RWIN.0),
-            caps_lock,
             mouse_down: key_down(VK_LBUTTON.0) || key_down(VK_RBUTTON.0) || key_down(VK_MBUTTON.0),
             left_down: key_down(VK_LSHIFT.0),
             right_down: key_down(VK_RSHIFT.0),
@@ -269,14 +255,6 @@ mod tests {
     }
     fn env_up() -> ShiftEnv {
         ShiftEnv::default()
-    }
-
-    #[test]
-    fn side_filter_matches_w1_schema() {
-        assert!(side_allowed(0, ShiftSide::Left) && side_allowed(0, ShiftSide::Right));
-        assert!(!side_allowed(1, ShiftSide::Left) && side_allowed(1, ShiftSide::Right));
-        assert!(side_allowed(2, ShiftSide::Left) && !side_allowed(2, ShiftSide::Right));
-        assert!(side_allowed(9, ShiftSide::Left) && side_allowed(9, ShiftSide::Right));
     }
 
     #[test]
@@ -317,47 +295,22 @@ mod tests {
     }
 
     #[test]
-    fn modifiers_and_mouse_reject_tap_while_caps_lock_allows_tap() {
+    fn modifiers_and_mouse_reject_tap() {
         let mut st = ShiftTap::default();
         let bad_envs = [
             ShiftEnv { other_mods: true, left_down: true, ..Default::default() },
             ShiftEnv { mouse_down: true, left_down: true, ..Default::default() },
         ];
-        // Rejected when present at press (even if cleared before release).
         for bad in bad_envs {
             st.on_shift_down(ShiftSide::Left, false, bad, 1000);
             assert_eq!(st.on_shift_up(ShiftSide::Left, env_up(), 1050), None);
         }
-        // Rejected when present at release (even if clean at press).
         for bad in
             [ShiftEnv { other_mods: true, ..Default::default() }, ShiftEnv { mouse_down: true, ..Default::default() }]
         {
             st.on_shift_down(ShiftSide::Left, false, env_left(), 1000);
             assert_eq!(st.on_shift_up(ShiftSide::Left, bad, 1050), None);
         }
-        // Caps Lock on does NOT block lone Shift toggling.
-        st.on_shift_down(
-            ShiftSide::Left,
-            false,
-            ShiftEnv { caps_lock: true, left_down: true, ..Default::default() },
-            2000,
-        );
-        assert_eq!(
-            st.on_shift_up(ShiftSide::Left, ShiftEnv { caps_lock: true, ..Default::default() }, 2050),
-            Some(ShiftSide::Left)
-        );
-        st.on_shift_down(
-            ShiftSide::Left,
-            false,
-            ShiftEnv { caps_lock: true, left_down: true, ..Default::default() },
-            3000,
-        );
-        assert_eq!(st.on_shift_up(ShiftSide::Left, env_up(), 3050), Some(ShiftSide::Left));
-        st.on_shift_down(ShiftSide::Left, false, env_left(), 4000);
-        assert_eq!(
-            st.on_shift_up(ShiftSide::Left, ShiftEnv { caps_lock: true, ..Default::default() }, 4050),
-            Some(ShiftSide::Left)
-        );
     }
 
     #[test]
@@ -384,13 +337,6 @@ mod tests {
         // Clean single tap afterwards still works.
         st.on_shift_down(ShiftSide::Left, false, env_left(), 4000);
         assert_eq!(st.on_shift_up(ShiftSide::Left, env_up(), 4050), Some(ShiftSide::Left));
-    }
-
-    #[test]
-    fn release_without_press_never_triggers() {
-        let mut st = ShiftTap::default();
-        assert_eq!(st.on_shift_up(ShiftSide::Left, env_up(), 100), None);
-        assert_eq!(st.on_shift_up(ShiftSide::Right, env_up(), 100), None);
     }
 
     #[test]

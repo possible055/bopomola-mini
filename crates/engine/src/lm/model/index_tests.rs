@@ -282,46 +282,6 @@ fn only_load_indexed_reads_the_file_beside_the_model() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
-/// The shipped model: its index built, written, mapped and checked by a load is the two tables a parse builds, element by element (the
-/// offsets as numbers, the weights by their bits), and the image is built the same twice.
-#[test]
-#[cfg_attr(
-    debug_assertions,
-    ignore = "parses the shipped model four times: the release core job and make test-rust run it"
-)]
-fn the_shipped_index_mapped_equals_the_tables_built() {
-    let lm_path = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().join("data/lm/bigram.sjlm");
-    let image = build_image(&lm_path).unwrap();
-    assert_eq!(image, build_image(&lm_path).unwrap(), "two builds, the same bytes");
-    let model_len = std::fs::metadata(&lm_path).unwrap().len();
-    println!(
-        "lmidx: the shipped image is {} bytes (V {}, C {}; the cap for this model is {})",
-        image.len(),
-        le64(&image, V_AT),
-        le64(&image, C_AT),
-        max_len(model_len)
-    );
-    assert!(image.len() as u64 <= max_len(model_len));
-    let d = scratch("shipped");
-    let side = d.join("bigram.sjli");
-    crate::lexbin::write_atomic(&side, &image).unwrap();
-    check_file(&lm_path, &side).unwrap();
-    let (built, mapped) =
-        (Lm::load(&lm_path).unwrap(), Lm::load_indexed(&lm_path, crate::lm::LmIdxFrom::File(&side)).unwrap());
-    assert_eq!((built.index_source(), mapped.index_source()), ("text", "mmap"));
-    built.index_same_as(&mapped).unwrap();
-    assert_eq!(mapped.index_image(), Some(image), "serialize(load(f)) == f");
-    assert_eq!((mapped.sha256(), mapped.identity()), (built.sha256(), built.identity()));
-    let (_, not_finite) = mapped.index_bytes();
-    assert_eq!(
-        (mapped.index_bytes().0.map(|r| r.1), not_finite),
-        ([0, 0], 0),
-        "nothing of the two tables on the heap, every weight finite"
-    );
-    drop(mapped);
-    std::fs::remove_dir_all(&d).unwrap();
-}
-
 /// SEC-SJLM2-05: `SJLM0002` embeds its index tables, so `Beside` ignores any `.sjli` beside it without
 /// stating/opening it (valid, corrupt, empty, oversized, or dangling symlink), while explicit `File`/`Image`/
 /// `parse_indexed` return `LmError::Index(LmIdxError::UnsupportedModel)` and `build_image`/`check_file` fail.

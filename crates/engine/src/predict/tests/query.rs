@@ -44,11 +44,7 @@ fn check_reading_order(idx: &Index) {
     assert_eq!(v.capacity(), v.len());
 }
 
-#[test]
-fn ent_is_24_bytes() {
-    assert_eq!(std::mem::size_of::<Ent>(), 24);
-    assert_eq!(std::mem::align_of::<Ent>(), 8);
-}
+const _: () = assert!(std::mem::size_of::<Ent>() == 24 && std::mem::align_of::<Ent>() == 8);
 
 #[test]
 fn reading_numbers_follow_the_joined_text_and_bare_tones_are_left_out() {

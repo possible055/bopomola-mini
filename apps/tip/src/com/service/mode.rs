@@ -3,8 +3,8 @@ use super::keyboard::pending::{should_ignore_langbar_ascii_toggle, Outcome};
 use super::keyboard::rules::{
     ascii_on_last_config, decide_simplified_hotkey_key_down, decide_simplified_hotkey_post_privacy,
     eval_simplified_hotkey_privacy, is_simplified_hotkey_held, mode_hint_enabled, note_deferred_langbar_sync,
-    run_toggle_doc_english_mode, should_show_simplified_popup, simplified_hotkey_eligible, simplified_state_mismatched,
-    take_deferred_langbar_sync, SimplifiedHotkeyKeyDownAction, SimplifiedHotkeyPostPrivacyAction, ToggleDocModePort,
+    run_toggle_doc_english_mode, simplified_hotkey_eligible, simplified_state_mismatched, take_deferred_langbar_sync,
+    SimplifiedHotkeyKeyDownAction, SimplifiedHotkeyPostPrivacyAction, ToggleDocModePort,
 };
 use super::{ctx_id, end_stale, read_mods, TextService_Impl};
 use crate::document::doc;
@@ -259,7 +259,7 @@ impl TextService_Impl {
             Some((prev_simplified, cfg)) => {
                 if self.active.get() {
                     self.sync_langbar_icon(true);
-                    if cfg.mode_hint && should_show_simplified_popup(prev_simplified, cfg.simplified_output) {
+                    if cfg.mode_hint && prev_simplified != cfg.simplified_output {
                         if let Some(hint_target) = target.take() {
                             modehint::show_simplified(hint_target, cfg.simplified_output);
                         }
@@ -334,7 +334,7 @@ impl TextService_Impl {
             }
             fn set_keyboard_open(&mut self, open: bool) {
                 if let Some(mgr) = self.svc.thread_mgr.borrow().clone() {
-                    let _ = self.svc.set_open_val(&mgr, self.svc.tid.get(), open);
+                    self.svc.set_open_val(&mgr, self.svc.tid.get(), open);
                 }
             }
             fn remove_ascii_dim(&mut self) -> bool {
@@ -487,7 +487,7 @@ impl TextService_Impl {
         } else if self.comp.borrow().is_none() {
             if let Some(mgr) = self.thread_mgr.borrow().clone() {
                 let want_open = !self.keyboard_open();
-                let _ = self.set_open_val(&mgr, self.tid.get(), want_open);
+                self.set_open_val(&mgr, self.tid.get(), want_open);
                 self.idle_hint.borrow_mut().on_toggle_shown(client::now_ms());
                 self.sync_langbar_icon(true);
             }
@@ -513,7 +513,7 @@ impl TextService_Impl {
                 let granted = doc::request(&ctx, self.tid.get(), doc::SYNC_READ, move |ec| {
                     let svc = svc.get();
                     let comp_range = svc.comp.borrow().as_ref().and_then(|c| {
-                        if c.ctx.as_raw() != ctx2.as_raw() {
+                        if !same_com_identity(&c.ctx, &ctx2) {
                             return None;
                         }
                         // SAFETY: live composition verified to belong to `ctx2` in `ec`.

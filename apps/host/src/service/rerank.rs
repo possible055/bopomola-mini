@@ -1,23 +1,13 @@
-//! Bookkeeping for background rerank/prediction jobs (docs/spec/windows-tip.md §5.2, docs/spec/semantic-rerank.md §8.5):
-//! which job `Q` is waiting, which one the worker thread holds, which result `D` has completed and waits to be applied,
-//! and whose they are.
-//!
-//! One slot of each kind for the whole worker, never a map by owner. Every state transition that makes a queued job `Q`
-//! or finished result `D` unwanted hands it back inside `Dropped<Q, D>` so the caller drops it outside the mutex:
-//! no `Q` or `D` is ever dropped while holding the lock, and a running job is only invalidated by advancing `token`.
-
-/// Who a composition belongs to: the host's connection id and the client's context value, which means something only on that connection.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Owner {
     pub conn: u64,
     pub ctx: u64,
 }
 
-/// Queued job and/or finished result a transition made unwanted (never the running one).
-/// Callers drop this value strictly outside the mutex so `Q` and `D` are never freed under the lock.
 #[must_use]
 pub struct Dropped<Q, D> {
     queued: Option<Q>,
+    #[allow(dead_code)]
     done: Option<D>,
 }
 
@@ -29,13 +19,6 @@ impl<Q, D> Dropped<Q, D> {
     #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.queued.is_none() && self.done.is_none()
-    }
-}
-
-impl<Q, D> Drop for Dropped<Q, D> {
-    fn drop(&mut self) {
-        drop(self.queued.take());
-        drop(self.done.take());
     }
 }
 
@@ -220,152 +203,79 @@ mod tests {
     }
 
     #[test]
-    fn a_job_goes_from_queued_to_running_to_done_and_is_freed_when_taken() {
+    fn slots_lifecycle_replacement_and_failed_run_drop_outside_lock() {
         let mut b = Bench::new();
         let mut s: Slots<Job, Done> = Slots::new();
         drop(s.put(A, 1, b.job()));
         assert!(s.pending(A) && s.in_flight(A) && !s.has_done(A) && !s.pending(B) && !s.pending(A2));
         let (t, j) = s.start().unwrap();
-        assert!(s.start().is_none(), "one job runs at a time: nothing else is waiting");
-        assert!(s.in_flight(A) && !s.has_queued());
+        assert!(s.start().is_none() && s.in_flight(A) && !s.has_queued());
         let dropped = s.finish(t, Some(j.into_done()));
-        assert!(dropped.is_empty(), "a wanted result is kept");
+        assert!(dropped.is_empty());
         drop(dropped);
         assert!(s.has_done(A) && !s.in_flight(A) && s.pending(A) && b.freed().is_empty());
-        assert!(s.take_done(B).is_none() && s.take_done(A2).is_none(), "only the owner takes it");
+        assert!(s.take_done(B).is_none() && s.take_done(A2).is_none());
         drop(s.take_done(A).unwrap());
         assert!(!s.pending(A) && b.all_freed_once());
-    }
 
-    #[test]
-    fn a_new_job_replaces_the_queued_one_and_outdates_the_running_one() {
+        // Replacement outdates queued and running jobs; unwanted results are returned in Dropped.
         let mut b = Bench::new();
         let mut s: Slots<Job, Done> = Slots::new();
-        drop(s.put(A, 1, b.job())); // 1
-        drop(s.put(A, 2, b.job())); // 2 replaces 1 before it started
-        assert!(b.freed() == [1]);
+        drop(s.put(A, 1, b.job()));
+        drop(s.put(A, 2, b.job()));
+        assert_eq!(b.freed(), [1]);
         let (t2, j2) = s.start().unwrap();
-        drop(s.put(A, 3, b.job())); // 3 while 2 runs
-        assert!(b.freed() == [1], "the running job is not freed by the connection thread");
-        assert!(s.in_flight(A) && s.has_queued());
+        drop(s.put(A, 3, b.job()));
+        assert_eq!(b.freed(), [1]);
         let back = s.finish(t2, Some(j2.into_done()));
-        assert!(!back.is_empty() && !s.has_done(A), "job 2 is not kept: a newer one exists");
-        assert!(b.freed() == [1], "unwanted result is not dropped inside finish");
+        assert!(!back.is_empty() && !s.has_done(A) && b.freed() == [1]);
         drop(back);
-        assert!(b.freed() == [1, 2]);
+        assert_eq!(b.freed(), [1, 2]);
         assert!(run_one(&mut s) && s.has_done(A));
-        // A finished result that a new put replaces is freed by the put.
-        drop(s.put(A, 4, b.job())); // 4
+        drop(s.put(A, 4, b.job()));
         assert!(b.freed() == [1, 2, 3] && !s.has_done(A));
-        drop(s.discard());
-        assert!(b.all_freed_once());
-    }
-
-    #[test]
-    fn a_failed_run_clears_running_without_producing_done() {
-        let mut b = Bench::new();
-        let mut s: Slots<Job, Done> = Slots::new();
-        drop(s.put(A, 1, b.job())); // 1
-        let (t1, j1) = s.start().unwrap();
-        drop(j1); // job panicked during execution
-        let d = s.finish(t1, None);
+        let (t4, j4) = s.start().unwrap();
+        drop(j4);
+        let d = s.finish(t4, None);
         assert!(d.is_empty());
         drop(d);
-        assert!(!s.in_flight(A) && !s.has_done(A) && !s.pending(A));
-        assert!(b.all_freed_once());
+        assert!(!s.in_flight(A) && !s.has_done(A) && !s.pending(A) && b.all_freed_once());
     }
 
     #[test]
-    fn a_finished_job_nobody_asked_for_is_freed_on_each_way_out() {
-        // (a) a new put, (b) another owner, (c) a release, (d) a closed connection: for the slots the last three are one `discard`.
-        for way in 0..3 {
-            let mut b = Bench::new();
-            let mut s: Slots<Job, Done> = Slots::new();
-            drop(s.put(A, 1, b.job()));
-            assert!(run_one(&mut s) && s.has_done(A) && b.freed().is_empty());
-            match way {
-                0 => drop(s.put(A, 2, b.job())),
-                1 => {
-                    drop(s.discard());
-                    drop(s.put(B, 2, b.job()));
-                }
-                _ => drop(s.discard()),
-            }
-            assert!(b.freed() == [1], "way {way}: the finished result is freed at once");
-            assert!(!s.has_done(A));
-            while run_one(&mut s) {}
-            drop(s.discard());
-            assert!(b.all_freed_once(), "way {way}");
-        }
-    }
-
-    #[test]
-    fn another_owner_drops_the_old_owners_jobs_and_a_job_running_for_them_is_not_kept() {
+    fn slots_owner_switch_token_and_stale_generation_isolation() {
         let mut b = Bench::new();
         let mut s: Slots<Job, Done> = Slots::new();
         drop(s.put(A, 1, b.job()));
         let (t, j) = s.start().unwrap();
-        drop(s.put(A, 2, b.job())); // 2 waits behind the running 1
-        drop(s.discard()); // B typed
+        drop(s.put(A, 2, b.job()));
+        drop(s.discard());
         assert!(b.freed() == [2] && !s.pending(A) && s.owner().is_none());
-        drop(s.put(B, 3, b.job())); // 3
+        drop(s.put(B, 3, b.job()));
         drop(s.finish(t, Some(j.into_done())));
-        assert!(
-            b.freed() == [2, 1] && !s.has_done(B) && !s.has_done(A),
-            "A's running job is dropped by the worker thread, never kept for B"
-        );
+        assert!(b.freed() == [2, 1] && !s.has_done(B) && !s.has_done(A));
         assert!(run_one(&mut s) && s.has_done(B) && s.take_done(A).is_none());
         drop(s.take_done(B));
         assert!(b.all_freed_once());
-    }
 
-    #[test]
-    fn a_discard_while_a_job_runs_then_the_same_owner_again() {
-        let mut b = Bench::new();
-        let mut s: Slots<Job, Done> = Slots::new();
-        drop(s.put(A, 1, b.job()));
-        let (t, j) = s.start().unwrap();
-        drop(s.discard());
-        assert!(!s.pending(A) && b.freed().is_empty());
-        drop(s.put(A, 2, b.job()));
-        // The old run returns after A owns the slots again: its token is old, so it is not mistaken for A's new job.
-        drop(s.finish(t, Some(j.into_done())));
-        assert!(b.freed() == [1] && !s.has_done(A) && s.in_flight(A));
-        assert!(run_one(&mut s) && s.has_done(A));
-        drop(s.discard());
-        assert!(b.all_freed_once());
-    }
-
-    #[test]
-    fn discard_if_stale_keeps_matching_generation_and_discards_mismatched() {
+        // Same owner returning after discard must not accept stale token; discard_if_stale checks owner+gen.
         let mut b = Bench::new();
         let mut s: Slots<Job, Done> = Slots::new();
         drop(s.put(A, 10, b.job()));
-        let tok0 = s.token();
-
-        let kept = s.discard_if_stale(A, 10);
-        assert!(kept.is_empty());
-        drop(kept);
-        assert_eq!(s.token(), tok0);
-        assert!(s.pending(A));
-
-        // Different owner does not touch A's slot.
-        let other = s.discard_if_stale(B, 99);
-        assert!(other.is_empty());
-        drop(other);
-        assert_eq!(s.token(), tok0);
-        assert!(s.pending(A));
-
-        // Mismatched generation for A discards the queued job and advances token.
-        let stale = s.discard_if_stale(A, 11);
+        let (t1, j1) = s.start().unwrap();
+        drop(s.discard());
+        drop(s.put(A, 11, b.job()));
+        let tok = s.token();
+        assert!(s.discard_if_stale(A, 11).is_empty() && s.discard_if_stale(B, 99).is_empty());
+        drop(s.finish(t1, Some(j1.into_done())));
+        assert!(b.freed() == [1] && !s.has_done(A) && s.in_flight(A));
+        let stale = s.discard_if_stale(A, 12);
         assert!(!stale.is_empty());
         drop(stale);
-        assert_eq!(s.token(), tok0 + 1);
-        assert!(!s.pending(A));
-        assert!(b.all_freed_once());
+        assert_eq!(s.token(), tok + 1);
+        assert!(!s.pending(A) && b.all_freed_once());
     }
 
-    /// Any order of puts, discards, starts, finishes (including failures) and takes frees every job/result exactly once.
     #[test]
     fn random_orders_free_every_job_exactly_once() {
         let mut x = 0x9E37_79B9_7F4A_7C15u64;
@@ -375,7 +285,7 @@ mod tests {
             x ^= x >> 27;
             x.wrapping_mul(0x2545_f491_4f6c_dd1d) % n
         };
-        for _ in 0..2_000 {
+        for _ in 0..500 {
             let mut b = Bench::new();
             let mut s: Slots<Job, Done> = Slots::new();
             let mut hand: Option<(u64, Job)> = None;

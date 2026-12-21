@@ -1,14 +1,7 @@
-//! Shared HKCU settings schema for BopoMola Mini (`bopomola-mini-config`).
-//!
-//! Pure Rust, no platform code, so every clamping and sanitization rule is tested on every platform.
-//! R2: `Settings` holds per-app profile names (`app_profiles`), so it intentionally does not derive `Debug`.
-
 use std::collections::BTreeMap;
 
-/// Map from sanitized lowercase exe basename to profile override (`0` chat / `1` formal).
 pub type AppProfiles = BTreeMap<String, u8>;
 
-/// Per-app profile override stored under `AppProfiles`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProfileMode {
     Chat = 0,
@@ -19,17 +12,7 @@ impl ProfileMode {
     pub const fn to_u8(self) -> u8 {
         self as u8
     }
-
-    pub const fn from_u8(v: u8) -> Option<Self> {
-        match v {
-            0 => Some(Self::Chat),
-            1 => Some(Self::Formal),
-            _ => None,
-        }
-    }
 }
-
-// ---- Non-DWORD registry names & bounds ----
 
 pub use bopomola_protocol::{
     sanitize_app_profile_name, APP_PROFILE_NAME_MAX, CANDIDATE_SIZE_MAX, HALF_PUNCT_ALL_MASK, HALF_PUNCT_DEFAULT_MASK,
@@ -41,8 +24,6 @@ pub const SUBKEY_APP_PROFILES: &str = "AppProfiles";
 pub const VAL_SHUANGPIN_CUSTOM_NAME: &str = "ShuangpinCustomName";
 pub const SHUANGPIN_SCHEME_MAX: u8 = 2;
 pub const ASSET_MODE_MAX: u8 = 2;
-
-// ---- Constants & bitmasks ----
 
 pub const FUZZY_ALL_MASK: u32 = 0x3F;
 pub const PACK_ALL_MASK: u32 = 0x1FF;
@@ -78,8 +59,6 @@ pub const HALF_PUNCT_ITEMS: [(u8, &str); 27] = [
     (20, "?（Shift+/ ？）"),
     (16, ":（Shift+; ：）"),
 ];
-
-// ---- Clamping & sanitization helpers ----
 
 pub fn clamp_bool(v: Option<u32>, default: bool) -> bool {
     match v {
@@ -169,8 +148,6 @@ pub fn sanitize_shuangpin_custom_name(raw_basename: &str) -> Option<String> {
     let out = out.trim_end();
     (!out.is_empty() && out != "." && out != "..").then(|| out.to_owned())
 }
-
-// ---- Single-source declarative REG_DWORD settings schema ----
 
 macro_rules! define_settings {
     (
@@ -275,7 +252,6 @@ define_settings! {
     PunctLayout, punct_layout, VAL_PUNCT_LAYOUT = "PunctLayout" : punct_layout = 0;
     CtrlPunct, ctrl_punct, VAL_CTRL_PUNCT = "CtrlPunct" : bool = false;
     SpaceBehavior, space_behavior, VAL_SPACE_BEHAVIOR = "SpaceBehavior" : enum_u8(SPACE_BEHAVIOR_MAX) = 0;
-    ShiftEnterCommitOnly, shift_enter_commit_only, VAL_SHIFT_ENTER_COMMIT_ONLY = "ShiftEnterCommitOnly" : bool = false;
     HalfPunct, half_punct, VAL_HALF_PUNCT = "HalfPunct" : bool = false;
     HalfPunctMask, half_punct_mask, VAL_HALF_PUNCT_MASK = "HalfPunctMask" : half_punct_mask = HALF_PUNCT_DEFAULT_MASK;
     ProfileMode, profile_mode, VAL_PROFILE_MODE = "ProfileMode" : enum_u8(2) = 0;

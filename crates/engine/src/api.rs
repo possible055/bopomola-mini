@@ -1,8 +1,3 @@
-//! Safe Rust API over `Engine`, replacing the C ABI (`ffi.rs`).
-//!
-//! Splits engine settings into `BuildConfig` (requires rebuilding the engine against shared `Assets`)
-//! and `LiveConfig` (applied in place via `Engine::apply`).
-
 use crate::engine::{
     AssetMode, Engine, EngineError, Key, Layout, Output, PredJob, PredResult, RerankJob, RerankResult, Shared,
 };
@@ -13,7 +8,7 @@ pub use crate::tinylm::trace::{
     is_enabled as is_debug_trace_enabled, selected_kernel_name as tinylm_kernel_name,
     set_enabled as set_debug_trace_enabled, TinyLmTraceStats,
 };
-use crate::tinylm::{ActiveBackend, BackendFallback, InferenceBackend, LogitsBackend, RerankLevel, RerankThreads};
+use crate::tinylm::{ActiveBackend, Backend, BackendFallback, InferenceBackend, RerankLevel, RerankThreads};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -49,24 +44,7 @@ pub struct Assets {
 impl Assets {
     /// Loads the core lexicon, bigram LM, TinyLM, and colloquial model from `install_dir`.
     pub fn load(install_dir: &Path, mode: AssetMode) -> Result<Arc<Assets>, EngineError> {
-        Self::load_with_onednn(install_dir, mode, None)
-    }
-
-    /// Loads assets like [`Assets::load`], optionally enabling oneDNN SGEMM from `onednn_dll` with graceful fallback.
-    pub fn load_with_onednn(
-        install_dir: &Path,
-        mode: AssetMode,
-        onednn_dll: Option<&Path>,
-    ) -> Result<Arc<Assets>, EngineError> {
-        Self::load_with_backend(install_dir, mode, onednn_dll.map_or(InferenceBackend::Rust, InferenceBackend::OneDnn))
-    }
-
-    pub fn load_with_backend(
-        install_dir: &Path,
-        mode: AssetMode,
-        request: InferenceBackend<'_>,
-    ) -> Result<Arc<Self>, EngineError> {
-        Self::load_with_options(install_dir, mode, request, RerankThreads::Single)
+        Self::load_with_options(install_dir, mode, InferenceBackend::Rust, RerankThreads::Single)
     }
 
     pub fn load_with_options(
@@ -94,13 +72,8 @@ impl Assets {
         self.shared.tinylm().map_or((ActiveBackend::Rust, None), |model| (model.active_backend(), model.fallback))
     }
 
-    pub fn tinylm_backend(&self) -> LogitsBackend {
+    pub fn tinylm_backend(&self) -> Backend {
         self.shared.tinylm_backend()
-    }
-
-    /// Wraps an already-extracted `Shared` handle (used when warming up an engine at startup).
-    pub fn from_shared(shared: Shared, install_dir: PathBuf, mode: AssetMode) -> Arc<Assets> {
-        Arc::new(Assets { shared, install_dir, mode })
     }
 
     pub fn install_dir(&self) -> &Path {
@@ -122,7 +95,7 @@ pub struct BuildConfig {
 
 impl BuildConfig {
     pub const fn new(layout: Layout, packs: u32) -> Self {
-        Self { layout, packs: packs & 0x1FF }
+        Self { layout, packs }
     }
 }
 
@@ -218,8 +191,6 @@ impl Engine {
         eng.set_pred_async(true);
         let _ = eng.set_vertical_expand(true)?;
         let _ = eng.set_punctuation(WINDOWS_PUNCT_TABLE);
-        eng.set_learning(false);
-        let _ = eng.set_ascii(false)?;
         eng.apply(live)?;
         Ok(eng)
     }
@@ -236,7 +207,7 @@ impl Engine {
 
     fn apply_live(&mut self, old: Option<&LiveConfig>, live: &LiveConfig) -> Result<(), EngineError> {
         if old.is_none_or(|o| o.keys.key_scheme != live.keys.key_scheme) {
-            self.set_key_scheme(live.keys.key_scheme)?;
+            self.set_key_scheme(live.keys.key_scheme)?.ok_or(EngineError::Internal)?;
         }
         if old.is_none_or(|o| o.keys.space_behavior != live.keys.space_behavior) {
             self.set_space_behavior(live.keys.space_behavior)?;
@@ -246,10 +217,10 @@ impl Engine {
         }
 
         if old.is_none_or(|o| o.punct.punct_layout != live.punct.punct_layout) {
-            self.set_punct_layout(live.punct.punct_layout)?;
+            self.set_punct_layout(live.punct.punct_layout)?.ok_or(EngineError::Internal)?;
         }
         if old.is_none_or(|o| o.punct.half_punct_mask != live.punct.half_punct_mask) {
-            self.set_half_punct(live.punct.half_punct_mask)?;
+            self.set_half_punct(live.punct.half_punct_mask)?.ok_or(EngineError::Internal)?;
         }
 
         if old.is_none_or(|o| o.candidates.vertical != live.candidates.vertical) {

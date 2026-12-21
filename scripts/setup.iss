@@ -47,7 +47,7 @@ Source: "..\dist\LICENSES\*"; DestDir: "{app}\LICENSES"; Flags: ignoreversion re
 Source: "..\dist\bopomola-mini-settings.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
 Source: "..\dist\bopomola_mini_tip.dll"; DestDir: "{app}"; Flags: ignoreversion 64bit regserver restartreplace uninsrestartdelete
 Source: "..\dist\bopomola_mini_tip32.dll"; DestDir: "{app}"; Flags: ignoreversion 32bit regserver restartreplace uninsrestartdelete
-Source: "..\dist\bopomola-mini-host.exe"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
+Source: "..\dist\bopomola-mini-host.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete; BeforeInstall: StopHost
 Source: "..\dist\dnnl.dll"; DestDir: "{app}"; Flags: ignoreversion 64bit restartreplace uninsrestartdelete
 
 [Registry]
@@ -84,27 +84,54 @@ begin
 end;
 
 function CanImportLearning: Boolean;
+var
+  Code: Integer;
+  Command: String;
 begin
-  Result := FileExists(ExpandConstant('{localappdata}\Shanjie\learning\learning.tsv')) and
-    not FileExists(ExpandConstant('{localappdata}\BopoMolaMini\learning\learning.tsv'));
+  Result := False;
+  Command := '-NoProfile -NonInteractive -Command "' +
+    '$user = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()); ' +
+    'if ($user.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { exit 1 }; ' +
+    '$base = [Environment]::GetFolderPath(''LocalApplicationData''); ' +
+    '$src = [IO.Path]::Combine($base, ''Shanjie\learning\learning.tsv''); ' +
+    '$dst = [IO.Path]::Combine($base, ''BopoMolaMini\learning\learning.tsv''); ' +
+    'if ([IO.File]::Exists($src) -and -not [IO.File]::Exists($dst)) { exit 0 } else { exit 1 }"';
+  if ExecAsOriginalUser(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+      Command, ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, Code) then
+    Result := Code = 0;
 end;
 
 procedure StopHost;
 var
   Locator, Service, Processes, Process: Variant;
   I, Count: Integer;
+  HostPath: String;
+  HadTerminateError: Boolean;
 begin
-  if not FileExists(ExpandConstant('{app}\bopomola-mini-host.exe')) then Exit;
+  HostPath := ExpandConstant('{app}\bopomola-mini-host.exe');
+  if not FileExists(HostPath) then Exit;
   Locator := CreateOleObject('WbemScripting.SWbemLocator');
   Service := Locator.ConnectServer('.', 'root\CIMV2');
   Processes := Service.ExecQuery('SELECT * FROM Win32_Process WHERE Name = ''bopomola-mini-host.exe''');
   Count := Processes.Count;
+  HadTerminateError := False;
   for I := 0 to Count - 1 do begin
     Process := Processes.ItemIndex(I);
     if VarIsNull(Process.ExecutablePath) then Continue;
-    if CompareText(Process.ExecutablePath, ExpandConstant('{app}\bopomola-mini-host.exe')) <> 0 then Continue;
+    if CompareText(Process.ExecutablePath, HostPath) <> 0 then Continue;
     if Process.Terminate(0) <> 0 then
-      RaiseException('無法停止善解 Mini 常駐程式。請登出再登入後重試。');
+      HadTerminateError := True;
+  end;
+  if HadTerminateError then begin
+    Sleep(100);
+    Processes := Service.ExecQuery('SELECT * FROM Win32_Process WHERE Name = ''bopomola-mini-host.exe''');
+    Count := Processes.Count;
+    for I := 0 to Count - 1 do begin
+      Process := Processes.ItemIndex(I);
+      if VarIsNull(Process.ExecutablePath) then Continue;
+      if CompareText(Process.ExecutablePath, HostPath) = 0 then
+        RaiseException('無法停止善解 Mini 常駐程式。請登出再登入後重試。');
+    end;
   end;
 end;
 

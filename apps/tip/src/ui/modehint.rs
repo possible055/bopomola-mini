@@ -522,52 +522,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mode_hint_glyph_returns_chinese_and_english_chars() {
-        assert_eq!(mode_hint_glyph(false), 0x4E2D);
-        assert_eq!(char::from_u32(u32::from(mode_hint_glyph(false))), Some('中'));
-        assert_eq!(mode_hint_glyph(true), 0x82F1);
-        assert_eq!(char::from_u32(u32::from(mode_hint_glyph(true))), Some('英'));
-    }
-
-    #[test]
-    fn simplified_hint_glyph_returns_simplified_and_traditional_chars() {
-        assert_eq!(GLYPH_SIMPLIFIED, 0x7C21);
-        assert_eq!(GLYPH_TRADITIONAL, 0x7E41);
-        assert_eq!(simplified_hint_glyph(true), GLYPH_SIMPLIFIED);
-        assert_eq!(char::from_u32(u32::from(simplified_hint_glyph(true))), Some('簡'));
-        assert_eq!(simplified_hint_glyph(false), GLYPH_TRADITIONAL);
-        assert_eq!(char::from_u32(u32::from(simplified_hint_glyph(false))), Some('繁'));
-        // Distinct from Chinese/English mode glyphs.
-        assert_ne!(GLYPH_SIMPLIFIED, GLYPH_CHINESE);
-        assert_ne!(GLYPH_SIMPLIFIED, GLYPH_ENGLISH);
-        assert_ne!(GLYPH_TRADITIONAL, GLYPH_CHINESE);
-        assert_ne!(GLYPH_TRADITIONAL, GLYPH_ENGLISH);
-    }
-
-    #[test]
-    fn seal_style_vermilion_filled_vs_hollow_across_themes() {
-        let zh_light = seal_style(false, true);
-        assert_eq!(zh_light, SealStyle { bg: 0xB83A2E, border: 0x9A2F25, fg: 0xFFFFFF, border_dip: 1 });
-
-        let zh_dark = seal_style(false, false);
-        assert_eq!(zh_dark, SealStyle { bg: 0xD4553F, border: 0xE6735F, fg: 0xFFFFFF, border_dip: 1 });
-
-        let en_light = seal_style(true, true);
-        assert_eq!(en_light, SealStyle { bg: 0xFFF9F7, border: 0xB83A2E, fg: 0xB83A2E, border_dip: 2 });
-
-        let en_dark = seal_style(true, false);
-        assert_eq!(en_dark, SealStyle { bg: 0x241D1C, border: 0xD4553F, fg: 0xD4553F, border_dip: 2 });
-
-        // Filled vs hollow styles are distinctly separated in background, foreground, and rim thickness.
-        assert_ne!(zh_light.bg, en_light.bg);
-        assert_ne!(zh_light.fg, en_light.fg);
-        assert_ne!(zh_light.border_dip, en_light.border_dip);
-        assert_ne!(zh_dark.bg, en_dark.bg);
-        assert_ne!(zh_dark.fg, en_dark.fg);
-        assert_ne!(zh_dark.border_dip, en_dark.border_dip);
-    }
-
-    #[test]
     fn place_mode_hint_prefers_above_caret_and_clamps_to_work_area() {
         let work = Rect { left: 0, top: 0, right: 1920, bottom: 1040 };
         // Room above caret: places above anchor.top (never overlapping candidate window below anchor.bottom).

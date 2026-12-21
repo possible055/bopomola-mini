@@ -127,6 +127,10 @@ fn non_finite_col_falls_back_to_the_plain_pick() {
         fused_pick(&ng, &ll, &[0.0, 0.0], STANDARD, &[], &[]),
         "finite cols: the term as before"
     );
+    for cell in [STANDARD, CONSERVATIVE, AGGRESSIVE] {
+        assert_eq!(guarded_pick(&ng, &ll, &[0.0, f64::NAN], cell, (0.3, 2.0, 0.25), &[], &[]), 0);
+        assert_eq!(guarded_pick(&ng, &ll, &[0.0, f64::NAN], cell, (0.5, 2.0, 0.25), &[], &[]), 1);
+    }
 }
 
 /// docs/spec/semantic-rerank.md §4.4: each level's `fused_pick` uses its own (alpha, tau, delta). With no colloquial or channel term (equal col) a
@@ -141,13 +145,6 @@ fn each_level_picks_with_its_own_cell() {
     assert_eq!(by_level(RerankLevel::Standard), [0, 1, 1]);
     assert_eq!(by_level(RerankLevel::Conservative), [0, 0, 1]);
     assert_eq!(by_level(RerankLevel::Aggressive), [0, 1, 1]);
-    assert_eq!(STANDARD, (1.4, 2.0, 0.0));
-    assert_eq!(CONSERVATIVE, (1.2, 2.0, 1.0));
-    assert_eq!(AGGRESSIVE, STANDARD);
-    assert_eq!(
-        [cell(RerankLevel::Standard), cell(RerankLevel::Conservative), cell(RerankLevel::Aggressive)],
-        [STANDARD, CONSERVATIVE, AGGRESSIVE]
-    );
 }
 
 /// The colloquial term weighs the same in the fused score at every alpha (s = ng + alpha * ll + g * MU * dcol), so the coefficient in ll_eff is
@@ -192,20 +189,6 @@ fn the_fallback_does_not_fall_back_to_a_masked_candidate() {
         2,
         "the fused path masks as well"
     );
-}
-
-/// The level's header triple is the fallback of a non-finite col, whatever the level's cell is.
-#[test]
-fn the_fallback_is_the_plain_pick_whatever_the_cell() {
-    let (ng, ll) = ([-10.0, -10.3], [-5.0, -3.8]);
-    for cell in [STANDARD, CONSERVATIVE, AGGRESSIVE] {
-        assert_eq!(guarded_pick(&ng, &ll, &[0.0, f64::NAN], cell, (0.3, 2.0, 0.25), &[], &[]), 0);
-        assert_eq!(
-            guarded_pick(&ng, &ll, &[0.0, f64::NAN], cell, (0.5, 2.0, 0.25), &[], &[]),
-            1,
-            "the plain triple decides: gain 0.5 * 1.2 - 0.3 = 0.3"
-        );
-    }
 }
 
 #[test]

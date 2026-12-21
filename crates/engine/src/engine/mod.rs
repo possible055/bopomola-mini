@@ -203,8 +203,8 @@ impl Shared {
         self.tinylm.as_deref()
     }
 
-    pub fn tinylm_backend(&self) -> crate::tinylm::LogitsBackend {
-        self.tinylm.as_ref().map_or(crate::tinylm::LogitsBackend::Plain, |t| t.logits_backend())
+    pub fn tinylm_backend(&self) -> crate::tinylm::Backend {
+        self.tinylm.as_ref().map_or(crate::tinylm::Backend::Plain, |t| t.logits_backend())
     }
 }
 

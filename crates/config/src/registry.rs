@@ -1,9 +1,3 @@
-//! Anti-symlink Windows Registry `SettingsStore` (`HKCU\<subkey>`).
-//!
-//! Merges the duplicate registry implementations from upstream `host/settings_reg.rs` and `settings/reg.rs`.
-//! Every subkey layer is opened with `REG_OPTION_OPEN_LINK` and rejected if it carries `SymbolicLinkValue`
-//! of type `REG_LINK`.
-
 use crate::schema::{self, AppProfiles, ProfileMode, SettingKey, Settings, APP_PROFILES_MAX};
 use crate::store::{SettingsStore, StoreError, WatchHandle};
 use std::sync::Arc;
@@ -413,26 +407,11 @@ impl RegistryStore {
         Self { subkey: subkey.into() }
     }
 
-    pub fn subkey(&self) -> &str {
-        &self.subkey
-    }
-
     pub fn read_custom_shuangpin_name(&self) -> Option<String> {
         let hkcu = open_hkcu(KEY_READ).ok()?;
         let key = open_path_nolink(hkcu.0, &self.subkey, KEY_READ).ok()?;
         let raw = query_sz_bounded(key.0, schema::VAL_SHUANGPIN_CUSTOM_NAME, 512)?;
         schema::sanitize_shuangpin_custom_name(&raw)
-    }
-
-    pub fn write_custom_shuangpin_name(&self, raw_name: &str) -> Result<(), StoreError> {
-        let clean = schema::sanitize_shuangpin_custom_name(raw_name).ok_or(StoreError::InvalidValue)?;
-        let hkcu = open_hkcu(KEY_READ | KEY_WRITE).map_err(map_win32_err)?;
-        write_sz_under(hkcu.0, &self.subkey, schema::VAL_SHUANGPIN_CUSTOM_NAME, &clean).map_err(map_win32_err)
-    }
-
-    pub fn delete_custom_shuangpin_name(&self) -> Result<(), StoreError> {
-        let hkcu = open_hkcu(KEY_READ | KEY_WRITE).map_err(map_win32_err)?;
-        delete_value_under(hkcu.0, &self.subkey, schema::VAL_SHUANGPIN_CUSTOM_NAME).map_err(map_win32_err)
     }
 }
 

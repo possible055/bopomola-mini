@@ -230,17 +230,7 @@ impl TinyLm {
     /// `load_paired` reading the file as `mode` says (docs/spec/c-abi.md §5.6): memory first streams it (`load_paired`), speed first keeps it
     /// mapped. The checks and the pairing are the same; so are the scores.
     pub fn load_paired_mode(path: &Path, lm: &Lm, mode: AssetMode) -> Result<TinyLm, TinyLmError> {
-        Self::load_paired_mode_with_onednn(path, lm, mode, None)
-    }
-
-    pub fn load_paired_mode_with_onednn(
-        path: &Path,
-        lm: &Lm,
-        mode: AssetMode,
-        onednn_dll: Option<&Path>,
-    ) -> Result<TinyLm, TinyLmError> {
-        let request = onednn_dll.map_or(InferenceBackend::Rust, InferenceBackend::OneDnn);
-        Self::load_with_backend(path, lm, mode, request)
+        Self::load_with_backend(path, lm, mode, InferenceBackend::Rust)
     }
 
     pub(crate) fn load_with_backend(

@@ -5,8 +5,8 @@ use windows::Win32::System::ProcessStatus::{
 };
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, GetCurrentThreadId, GetProcessIoCounters,
-    GetProcessTimes, GetThreadTimes, IO_COUNTERS,
+    GetCurrentProcess, GetCurrentThread, GetCurrentThreadId, GetProcessIoCounters, GetProcessTimes, GetThreadTimes,
+    IO_COUNTERS,
 };
 
 #[derive(Clone, Copy, Default)]
@@ -91,11 +91,6 @@ pub fn sample_thread_cpu() -> ThreadCpu {
 pub fn current_tid() -> u32 {
     // SAFETY: plain Win32 query with no side effects.
     unsafe { GetCurrentThreadId() }
-}
-
-pub fn current_pid() -> u32 {
-    // SAFETY: plain Win32 query with no side effects.
-    unsafe { GetCurrentProcessId() }
 }
 
 pub fn wall_time_ms() -> u64 {

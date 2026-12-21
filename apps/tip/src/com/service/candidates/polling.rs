@@ -7,10 +7,11 @@ use crate::input::cjk_spacing::LastCharKind;
 use crate::input::keys;
 use crate::link::client::{self, PeekPending};
 use crate::link::poll::{self, Asked, RowAction, WriteOutcome};
+use crate::tsf::com_identity_key;
 use crate::ui::candidate as cand;
 use bopomola_protocol::Out;
 use windows::Win32::UI::TextServices::ITfCompositionSink;
-use windows_core::{IUnknownImpl, Interface};
+use windows_core::IUnknownImpl;
 
 /// What one asynchronous edit session of the poll timer sees of TSF and the pipe (`poll::Port`).
 pub(in crate::com::service) struct PollSession<'a> {
@@ -21,7 +22,7 @@ pub(in crate::com::service) struct PollSession<'a> {
 
 impl poll::Port for PollSession<'_> {
     fn comp(&self) -> Option<usize> {
-        self.svc.comp.borrow().as_ref().map(|c| c.composition.as_raw() as usize)
+        self.svc.comp.borrow().as_ref().map(|c| com_identity_key(&c.composition))
     }
     fn ask(&mut self, acked: u64) -> Asked {
         let ctx = self.svc.comp.borrow().as_ref().map(|c| ctx_id(&c.ctx));
@@ -131,7 +132,7 @@ impl TextService_Impl {
                         self.poll_ended();
                         return;
                     };
-                    let comp_id = comp.as_ref().map(|c| c.composition.as_raw() as usize);
+                    let comp_id = comp.as_ref().map(|c| com_identity_key(&c.composition));
                     let req = match self.poller.try_borrow_mut() {
                         Ok(mut p) => p.tick_pending_key(client::now_ms(), comp_id),
                         Err(_) => None,
@@ -158,7 +159,7 @@ impl TextService_Impl {
         let req = match self.poller.try_borrow_mut() {
             Ok(mut p) => p.tick(
                 client::now_ms(),
-                comp.as_ref().map(|c| c.composition.as_raw() as usize),
+                comp.as_ref().map(|c| com_identity_key(&c.composition)),
                 self.sel_open.get() && client::config().is_none_or(|c| !matches!(c.layout, 2 | 3)),
             ),
             Err(_) => None,
@@ -181,7 +182,7 @@ impl TextService_Impl {
 
     pub(in crate::com::service) fn pending_key_session(&self, ec: u32, req: poll::Req, expected_ui_gen: u64) {
         let comp = self.comp.borrow().clone();
-        let comp_id = comp.as_ref().map(|c| c.composition.as_raw() as usize);
+        let comp_id = comp.as_ref().map(|c| com_identity_key(&c.composition));
         let ok = self.poller.try_borrow_mut().is_ok_and(|mut p| p.begin_pending_key_session(&req, comp_id));
         if !ok {
             return;

@@ -26,8 +26,8 @@ pub(crate) use language::english::{auto as english_auto, mixed, next as english_
 pub(crate) use language::zhuyin::reading;
 pub(crate) use language::{pattern, pinyin};
 pub(crate) use lexicon::{
-    apply_variant_order, gallop, le32, le64, overlay_row, search, Builder, Ent, KeyIds, Keys, LexStartupView,
-    MANUAL_TAG, ROW_EXEMPT, ROW_FORCED,
+    gallop, le32, le64, overlay_row, search, Builder, Ent, KeyIds, Keys, LexStartupView, MANUAL_TAG, ROW_EXEMPT,
+    ROW_FORCED,
 };
 #[cfg(test)]
 pub(crate) use lexicon::{Core, CoreParts, Reading, ROW_PACK};

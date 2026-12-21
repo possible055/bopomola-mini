@@ -148,8 +148,7 @@ fn parse_table(table: &str, is_phrase: bool) -> Result<HashMap<Vec<char>, String
 }
 
 fn read_opencc_tables(install_dir: &Path) -> Result<(String, String), LoadError> {
-    use crate::learn_lock::{disk_dir_is_plain, disk_file_info};
-    use bopomola_winutil::fs;
+    use bopomola_winutil::fs::{self, disk_dir_is_plain, disk_file_info};
     use windows::Win32::Foundation::GENERIC_READ;
     use windows::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,

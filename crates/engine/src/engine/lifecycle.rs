@@ -423,16 +423,7 @@ impl Engine {
     /// docs/spec/models.md §3.5, §8.1). A pairing check, not an integrity check of the `.sjtl`. Leaves the rerank switch and the display as
     /// they are.
     pub fn load_tinylm(&mut self, path: &Path) -> Result<(), EngineError> {
-        self.load_tinylm_with_onednn(path, None)
-    }
-
-    pub fn load_tinylm_with_onednn(&mut self, path: &Path, onednn_dll: Option<&Path>) -> Result<(), EngineError> {
-        use crate::tinylm::InferenceBackend;
-        self.load_tinylm_with_backend(
-            path,
-            onednn_dll.map_or(InferenceBackend::Rust, InferenceBackend::OneDnn),
-            crate::tinylm::RerankThreads::Single,
-        )
+        self.load_tinylm_with_backend(path, crate::tinylm::InferenceBackend::Rust, crate::tinylm::RerankThreads::Single)
     }
 
     pub(crate) fn load_tinylm_with_backend(

@@ -40,7 +40,7 @@ impl WorkerState {
 struct ActiveWorker {
     shared: Arc<(Mutex<WorkerState>, Condvar)>,
     live_token: Arc<AtomicU64>,
-    handle: Mutex<Option<std::thread::JoinHandle<()>>>,
+    handle: Option<std::thread::JoinHandle<()>>,
 }
 
 pub struct BackgroundWorker {
@@ -191,8 +191,25 @@ impl BackgroundWorker {
                 crate::startup::report_failure(6, "BackgroundWorker", "SpawnFailed");
             })
             .ok()
-            .map(|handle| ActiveWorker { shared, live_token, handle: Mutex::new(Some(handle)) });
+            .map(|handle| ActiveWorker { shared, live_token, handle: Some(handle) });
         Self { active, tracer }
+    }
+
+    fn drop_old(&self, mut old: super::rerank::Dropped<TracedJob, JobResult>, reason: &str) {
+        if let Some(dropped_q) = old.take_queued() {
+            if self.tracer.is_enabled() {
+                let ev = if dropped_q.is_rerank { "rerank_dropped" } else { "pred_dropped" };
+                self.tracer.record_job_dropped(
+                    ev,
+                    dropped_q.job_id,
+                    dropped_q.generation,
+                    dropped_q.queued_at_us,
+                    reason,
+                );
+            }
+            drop(dropped_q);
+        }
+        drop(old);
     }
 
     pub(crate) fn put(&self, owner: Owner, job: BackgroundJob) -> bool {
@@ -211,26 +228,13 @@ impl BackgroundWorker {
             is_rerank,
         };
         let (mu, cv) = &*active.shared;
-        let mut old = {
+        let old = {
             let mut g = mu.lock().unwrap_or_else(PoisonError::into_inner);
             let old = g.slots.put(owner, generation, tj);
             g.publish_token(&active.live_token, trace_on);
             old
         };
-        if let Some(dropped_q) = old.take_queued() {
-            if self.tracer.is_enabled() {
-                let ev = if dropped_q.is_rerank { "rerank_dropped" } else { "pred_dropped" };
-                self.tracer.record_job_dropped(
-                    ev,
-                    dropped_q.job_id,
-                    dropped_q.generation,
-                    dropped_q.queued_at_us,
-                    "replaced_by_new_job",
-                );
-            }
-            drop(dropped_q);
-        }
-        drop(old);
+        self.drop_old(old, "replaced_by_new_job");
         cv.notify_all();
         true
     }
@@ -238,33 +242,20 @@ impl BackgroundWorker {
     pub(super) fn discard(&self) {
         let Some(active) = &self.active else { return };
         let (mu, cv) = &*active.shared;
-        let mut old = {
+        let old = {
             let mut g = mu.lock().unwrap_or_else(PoisonError::into_inner);
             let old = g.slots.discard();
             g.publish_token(&active.live_token, self.tracer.is_enabled());
             old
         };
-        if let Some(dropped_q) = old.take_queued() {
-            if self.tracer.is_enabled() {
-                let ev = if dropped_q.is_rerank { "rerank_dropped" } else { "pred_dropped" };
-                self.tracer.record_job_dropped(
-                    ev,
-                    dropped_q.job_id,
-                    dropped_q.generation,
-                    dropped_q.queued_at_us,
-                    "discarded",
-                );
-            }
-            drop(dropped_q);
-        }
-        drop(old);
+        self.drop_old(old, "discarded");
         cv.notify_all();
     }
 
     pub(super) fn discard_if_stale(&self, owner: Owner, live_gen: u64) {
         let Some(active) = &self.active else { return };
         let (mu, cv) = &*active.shared;
-        let (mut old, changed) = {
+        let (old, changed) = {
             let mut g = mu.lock().unwrap_or_else(PoisonError::into_inner);
             let prev = g.slots.token();
             let old = g.slots.discard_if_stale(owner, live_gen);
@@ -275,20 +266,7 @@ impl BackgroundWorker {
             }
             (old, changed)
         };
-        if let Some(dropped_q) = old.take_queued() {
-            if self.tracer.is_enabled() {
-                let ev = if dropped_q.is_rerank { "rerank_dropped" } else { "pred_dropped" };
-                self.tracer.record_job_dropped(
-                    ev,
-                    dropped_q.job_id,
-                    dropped_q.generation,
-                    dropped_q.queued_at_us,
-                    "stale_generation",
-                );
-            }
-            drop(dropped_q);
-        }
-        drop(old);
+        self.drop_old(old, "stale_generation");
         if changed {
             cv.notify_all();
         }
@@ -305,13 +283,6 @@ impl BackgroundWorker {
         self.active.as_ref().is_some_and(|active| {
             let (mu, _) = &*active.shared;
             mu.lock().unwrap_or_else(PoisonError::into_inner).slots.pending(owner)
-        })
-    }
-
-    pub(super) fn in_flight(&self, owner: Owner) -> bool {
-        self.active.as_ref().is_some_and(|active| {
-            let (mu, _) = &*active.shared;
-            mu.lock().unwrap_or_else(PoisonError::into_inner).slots.in_flight(owner)
         })
     }
 
@@ -340,7 +311,7 @@ impl BackgroundWorker {
 
 impl Drop for BackgroundWorker {
     fn drop(&mut self) {
-        if let Some(active) = &self.active {
+        if let Some(active) = &mut self.active {
             let dropped = {
                 let (mu, cv) = &*active.shared;
                 let mut g = mu.lock().unwrap_or_else(PoisonError::into_inner);
@@ -351,10 +322,8 @@ impl Drop for BackgroundWorker {
                 d
             };
             drop(dropped);
-            if let Ok(mut h) = active.handle.lock() {
-                if let Some(jh) = h.take() {
-                    let _ = jh.join();
-                }
+            if let Some(jh) = active.handle.take() {
+                let _ = jh.join();
             }
         }
     }

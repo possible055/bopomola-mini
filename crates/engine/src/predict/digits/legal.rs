@@ -108,41 +108,6 @@ impl Legal {
         self.prefixes.contains(s) || self.under.as_ref().is_some_and(|u| u.has_prefix(s))
     }
 
-    /// An estimate of the heap bytes of this part's two sets (`core_size` prints them): hashbrown's buckets (the next power of two of
-    /// len·8/7, one control byte and one `String` each, plus 16) and the strings' bytes.
-    #[cfg(test)]
-    pub(crate) fn set_bytes(&self) -> [(&'static str, usize); 2] {
-        let bytes = |s: &HashSet<String>| {
-            let buckets = if s.is_empty() { 0 } else { (s.capacity() * 8 / 7).next_power_of_two().max(4) };
-            buckets * (std::mem::size_of::<String>() + 1) + 16 + s.iter().map(|k| k.capacity()).sum::<usize>()
-        };
-        [("legal.prefixes (estimate)", bytes(&self.prefixes)), ("legal.han (estimate)", bytes(&self.han))]
-    }
-
-    /// `new` as it was written before the syllable cache (each syllable's prefixes and string redone at every reading), kept for the test that builds both ways.
-    #[cfg(test)]
-    pub(crate) fn new_each<'a, W: Borrow<str>>(readings: impl Iterator<Item = (Vec<&'a str>, Vec<(W, f64)>)>) -> Legal {
-        let (mut prefixes, mut han) = (HashSet::new(), HashSet::new());
-        for (syls, entries) in readings {
-            for s in &syls {
-                let bare: Vec<char> = s.chars().filter(|c| !TONE_CHARS.contains(c)).collect();
-                for i in 1..=bare.len() {
-                    prefixes.insert(bare[..i].iter().collect::<String>());
-                }
-            }
-            if entries.iter().any(|(w, _)| w.borrow().chars().any(is_han)) {
-                han.extend(syls.iter().map(|s| s.to_string()));
-            }
-        }
-        Legal { prefixes, han, under: None }
-    }
-
-    /// The two sets (tests).
-    #[cfg(test)]
-    pub(crate) fn sets(&self) -> (&HashSet<String>, &HashSet<String>) {
-        (&self.prefixes, &self.han)
-    }
-
     /// Whether `syl` (with its tone mark, none for tone 1) is a complete syllable of an entry with a Han character.
     pub fn has_han_syllable(&self, syl: &str) -> bool {
         self.han.contains(syl) || self.under.as_ref().is_some_and(|u| u.has_han_syllable(syl))

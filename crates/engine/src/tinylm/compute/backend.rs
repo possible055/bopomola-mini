@@ -1,7 +1,6 @@
-use super::onednn::{self, OneDnn};
+use super::onednn::OneDnn;
 use crate::tinylm::TinyLm;
 use std::path::Path;
-use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Backend {
@@ -39,7 +38,7 @@ pub enum BackendFallback {
 
 pub(in crate::tinylm) enum Runtime {
     Rust,
-    OneDnn(Arc<OneDnn>),
+    OneDnn(OneDnn),
     #[cfg(target_arch = "x86_64")]
     Int8(super::int8::Packed),
 }
@@ -75,10 +74,13 @@ impl TinyLm {
                 fallback_dll
             }
         };
-        if let Some(dll) = onednn::try_load(dll) {
-            self.runtime = Runtime::OneDnn(dll);
-        } else if self.fallback.is_none() {
-            self.fallback = Some(BackendFallback::OneDnnUnavailable);
+        match OneDnn::load(dll) {
+            Ok(dll) => self.runtime = Runtime::OneDnn(dll),
+            Err(reason) => {
+                if self.fallback.is_none() {
+                    self.fallback = Some(reason);
+                }
+            }
         }
     }
 

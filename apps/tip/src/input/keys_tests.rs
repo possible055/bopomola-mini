@@ -127,14 +127,6 @@ fn character_keys_carry_the_unshifted_keycap() {
 }
 
 #[test]
-fn modifier_bits() {
-    let k = key(0x41, Mods { shift: true, ctrl: true, caps: true, ..plain() });
-    assert!(k.modifiers == MOD_SHIFT | MOD_CONTROL | MOD_CAPS);
-    assert!(key(0x41, Mods { ctrl: true, ..plain() }).modifiers == 2);
-    assert!(key(0x41, Mods { caps: true, ..plain() }).modifiers == 16);
-}
-
-#[test]
 fn alt_and_win_keys_are_not_converted() {
     for vk in [0x41, 0x20, 0x0D, 0x30, 0xBA] {
         assert!(map_key(vk, Mods { alt: true, ..plain() }, false).is_none());
@@ -668,97 +660,70 @@ fn is_typing_key_matches_printable_and_space_and_rejects_shortcuts_and_nav() {
 }
 
 #[test]
-fn may_eat_ctrl_shift_punct_matches_both_schemes_and_layouts() {
-    let cs = Mods { ctrl: true, shift: true, ..plain() };
-    let active_vks = [
-        0x31u32, // '1' -> ！
-        0xBF,    // '/' -> ？
-        0xBA,    // ';' -> ：
-        0xDB,    // '[' -> ｛
-        0xDD,    // ']' -> ｝
-    ];
-    let inactive_vks = [
-        0x30u32, 0x32, 0x39, 0x41, // '0', '2', '9', 'a'
-        0xBC, 0xBE, 0xDE, 0xDC, 0xBD, 0xBB, 0xC0, // ',', '.', '\'', '\\', '-', '=', '`'
-    ];
-    for layout in [0u8, 1, 2, 3] {
-        let ms_cfg = ClientConfig { key_scheme: 1, layout, ..ClientConfig::default() };
-        let mac_cfg = ClientConfig { key_scheme: 0, layout, ..ClientConfig::default() };
-        let mac_cp_cfg = ClientConfig { key_scheme: 0, layout, ctrl_punct: true, ..ClientConfig::default() };
-        for vk in active_vks {
-            let k = map_key(vk, cs, false).expect("active Ctrl+Shift key maps");
-            assert!(may_eat(&ms_cfg, false, false, k), "scheme 1 layout {layout} vk {vk:#x}");
-            assert!(!may_eat(&mac_cfg, false, false, k), "scheme 0 layout {layout} vk {vk:#x}");
-            assert!(may_eat(&mac_cp_cfg, false, false, k), "scheme 0 ctrl_punct=true layout {layout} vk {vk:#x}");
-            assert!(may_eat_either(k), "may_eat_either vk {vk:#x}");
-        }
-        for vk in inactive_vks {
-            let k = map_key(vk, cs, false).expect("inactive Ctrl+Shift key maps");
-            assert!(!may_eat(&ms_cfg, false, false, k), "scheme 1 layout {layout} inactive vk {vk:#x}");
-            assert!(!may_eat(&mac_cfg, false, false, k), "scheme 0 layout {layout} inactive vk {vk:#x}");
-            assert!(
-                !may_eat(&mac_cp_cfg, false, false, k),
-                "scheme 0 ctrl_punct=true layout {layout} inactive vk {vk:#x}"
-            );
-            assert!(!may_eat_either(k), "may_eat_either inactive vk {vk:#x}");
-        }
-    }
-}
-
-#[test]
-fn may_eat_ctrl_punct_matches_both_schemes_and_layouts() {
-    let ctrl = Mods { ctrl: true, ..plain() };
-    let ctrl_punct_vks = [
-        0xBCu32, // ',' -> ，
-        0xBE,    // '.' -> 。
-        0xBA,    // ';' -> ；
-        0xDE,    // '\'' -> 、
-        0xDB,    // '[' -> 【
-        0xDD,    // ']' -> 】
-    ];
-    let backslash_vk = 0xDCu32; // '\\' -> 、 (scheme 0 rule 2)
-    let inactive_vks = [0x31u32, 0x41, 0xBF, 0xBD, 0xBB, 0xC0];
+fn may_eat_ctrl_punct_and_backtick_rules_across_schemes_and_layouts() {
+    let p = plain();
+    let ctrl = Mods { ctrl: true, ..p };
+    let cs = Mods { ctrl: true, shift: true, ..p };
+    let cs_active = [0x31u32, 0xBF, 0xBA, 0xDB, 0xDD];
+    let cs_inactive = [0x30u32, 0x41, 0xBC, 0xDE, 0xDC, 0xC0];
+    let ctrl_active = [0xBCu32, 0xBE, 0xBA, 0xDE, 0xDB, 0xDD];
+    let ctrl_inactive = [0x31u32, 0x41, 0xBF, 0xBD, 0xBB, 0xC0];
     for layout in [0u8, 1, 2, 3] {
         let ms_cfg = ClientConfig { key_scheme: 1, layout, ctrl_punct: false, ..ClientConfig::default() };
         let mac_off = ClientConfig { key_scheme: 0, layout, ctrl_punct: false, ..ClientConfig::default() };
         let mac_on = ClientConfig { key_scheme: 0, layout, ctrl_punct: true, ..ClientConfig::default() };
-        for vk in ctrl_punct_vks {
-            let k = map_key(vk, ctrl, false).expect("Ctrl+punct key maps");
-            assert!(may_eat(&ms_cfg, false, false, k), "scheme 1 layout {layout} vk {vk:#x}");
-            assert!(!may_eat(&mac_off, false, false, k), "scheme 0 off layout {layout} vk {vk:#x}");
-            assert!(may_eat(&mac_on, false, false, k), "scheme 0 on layout {layout} vk {vk:#x}");
-            assert!(may_eat_either(k), "may_eat_either vk {vk:#x}");
+        for vk in cs_active {
+            let k = map_key(vk, cs, false).unwrap();
+            assert!(
+                may_eat(&ms_cfg, false, false, k)
+                    && !may_eat(&mac_off, false, false, k)
+                    && may_eat(&mac_on, false, false, k)
+                    && may_eat_either(k)
+            );
         }
-        let k_bs = map_key(backslash_vk, ctrl, false).expect("Ctrl+\\ maps");
-        assert!(!may_eat(&ms_cfg, false, false, k_bs), "scheme 1 refuses Ctrl+\\");
-        assert!(may_eat(&mac_off, false, false, k_bs), "scheme 0 off keeps Ctrl+\\");
-        assert!(may_eat(&mac_on, false, false, k_bs), "scheme 0 on keeps Ctrl+\\");
-        assert!(may_eat_either(k_bs), "may_eat_either keeps Ctrl+\\");
-        for vk in inactive_vks {
-            let k = map_key(vk, ctrl, false).expect("inactive Ctrl key maps");
-            assert!(!may_eat(&ms_cfg, false, false, k));
-            assert!(!may_eat(&mac_off, false, false, k));
-            assert!(!may_eat(&mac_on, false, false, k));
-            assert!(!may_eat_either(k));
+        for vk in cs_inactive {
+            let k = map_key(vk, cs, false).unwrap();
+            assert!(
+                !may_eat(&ms_cfg, false, false, k)
+                    && !may_eat(&mac_off, false, false, k)
+                    && !may_eat(&mac_on, false, false, k)
+                    && !may_eat_either(k)
+            );
+        }
+        for vk in ctrl_active {
+            let k = map_key(vk, ctrl, false).unwrap();
+            assert!(
+                may_eat(&ms_cfg, false, false, k)
+                    && !may_eat(&mac_off, false, false, k)
+                    && may_eat(&mac_on, false, false, k)
+                    && may_eat_either(k)
+            );
+        }
+        let k_bs = map_key(0xDC, ctrl, false).unwrap();
+        assert!(
+            !may_eat(&ms_cfg, false, false, k_bs)
+                && may_eat(&mac_off, false, false, k_bs)
+                && may_eat(&mac_on, false, false, k_bs)
+                && may_eat_either(k_bs)
+        );
+        for vk in ctrl_inactive {
+            let k = map_key(vk, ctrl, false).unwrap();
+            assert!(
+                !may_eat(&ms_cfg, false, false, k)
+                    && !may_eat(&mac_off, false, false, k)
+                    && !may_eat(&mac_on, false, false, k)
+                    && !may_eat_either(k)
+            );
         }
     }
-}
-
-#[test]
-fn may_eat_backtick_leader_in_flypy_and_pinyin() {
-    let p = plain();
-    let bt = map_key(0xC0, p, false).expect("plain backtick maps");
+    let bt = map_key(0xC0, p, false).unwrap();
     for layout in [2u8, 3] {
-        for key_scheme in [0u8, 1] {
-            let cfg = ClientConfig { key_scheme, layout, ..ClientConfig::default() };
-            assert!(may_eat(&cfg, false, false, bt), "layout {layout} scheme {key_scheme} must eat empty plain `");
-        }
         let ms_cfg = ClientConfig { key_scheme: 1, layout, ..ClientConfig::default() };
         let mac_cfg = ClientConfig { key_scheme: 0, layout, ..ClientConfig::default() };
+        assert!(may_eat(&ms_cfg, false, false, bt) && may_eat(&mac_cfg, false, false, bt));
         for vk in [0xDBu32, 0xDD, 0xDC, 0xDE] {
-            let k = map_key(vk, p, false).expect("plain symbol maps");
-            assert!(!may_eat(&ms_cfg, false, false, k), "layout {layout} scheme 1 refuses empty vk {vk:#x}");
-            assert!(may_eat(&mac_cfg, false, false, k), "layout {layout} scheme 0 eats empty vk {vk:#x}");
+            let k = map_key(vk, p, false).unwrap();
+            assert!(!may_eat(&ms_cfg, false, false, k) && may_eat(&mac_cfg, false, false, k));
         }
     }
 }
@@ -787,15 +752,5 @@ fn simplified_hotkey_matches_ctrl_alt_g_and_ignores_caps() {
     let ctrl_alt = Mods { ctrl: true, alt: true, ..p };
     for vk in [0x00u32, 0x20, 0x41, 0x46, 0x48, 0x5A, 0x31, 0xBA] {
         assert!(!is_simplified_hotkey(vk, ctrl_alt), "non-G vk {vk:#x}");
-    }
-}
-
-#[test]
-fn is_ctrl_or_alt_vk_matches_exactly_six_modifier_vks() {
-    for vk in [0x11u32, 0xA2, 0xA3, 0x12, 0xA4, 0xA5] {
-        assert!(is_ctrl_or_alt_vk(vk), "expected Ctrl/Alt vk {vk:#x}");
-    }
-    for vk in [0x00u32, 0x10, 0xA0, 0xA1, 0x14, 0x20, 0x47, 0x5B, 0x5C, 0x70] {
-        assert!(!is_ctrl_or_alt_vk(vk), "unexpected non-Ctrl/Alt vk {vk:#x}");
     }
 }

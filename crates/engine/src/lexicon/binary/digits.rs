@@ -431,13 +431,6 @@ impl DigitTable {
         }
     }
 
-    /// The bytes of each section (`core_size` prints them) and its element count.
-    #[cfg(test)]
-    pub(crate) fn field_bytes(&self) -> Vec<(&'static str, usize, usize)> {
-        let names = ["meta", "arena", "d", "w", "q", "p_outer", "p_inner", "c"];
-        names.into_iter().enumerate().map(|(i, n)| (n, self.secs[i].1, self.secs[i].1 / ELEM[i])).collect()
-    }
-
     /// Whether `o` is this table element by element: the values that are not rows (the sum of the `C` counts among them), then every
     /// section's rows, each key as the string its span gives and what follows it by value. The first difference.
     #[cfg(test)]

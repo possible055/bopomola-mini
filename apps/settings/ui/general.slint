@@ -40,10 +40,11 @@ export component GeneralPage inherits ScrollView {
     in-out property <int> shift-side-idx: 0;
     in-out property <bool> cjk-spacing: false;
     in-out property <bool> simplified-output: false;
-    in-out property <int> asset-mode-idx: 0;
+    in-out property <int> asset-mode-idx: 1;
     in-out property <int> inference-backend-idx: 0;
     in-out property <int> rerank-thread-mode-idx: 0;
     in property <string> backend-status: "查詢中…";
+    in property <bool> learning-busy: false;
     in-out property <bool> debug-trace: false;
     in property <string> shuangpin-status: "目前未匯入自訂方案";
 
@@ -162,9 +163,12 @@ export component GeneralPage inherits ScrollView {
 
             SettingRow {
                 title: "標點表";
+                subtitle: "限 macOS 按鍵習慣（「拼音／雙拼」僅適用於雙拼／漢語拼音）";
+                enabled: root.key-scheme-idx == 0;
 
                 ComboBox {
                     width: Theme.combo-width;
+                    enabled: root.key-scheme-idx == 0;
                     model: ["Apple", "小麥注音", "拼音／雙拼"];
                     current-index <=> root.punct-layout-idx;
                     selected(_) => { root.set-int("punct_layout", root.punct-layout-idx); }
@@ -175,9 +179,14 @@ export component GeneralPage inherits ScrollView {
 
             SettingRow {
                 title: "空白鍵行為";
+                subtitle: root.key-scheme-idx == 1
+                    ? "限注音排列（微軟新注音選「開啟候選窗」仍插入空白，按 ↓ 開窗）"
+                    : "限注音排列";
+                enabled: root.layout-idx == 0 || root.layout-idx == 1;
 
                 ComboBox {
                     width: Theme.combo-width;
+                    enabled: root.layout-idx == 0 || root.layout-idx == 1;
                     model: ["開啟候選窗", "句末送出並加空白", "插入空白字元"];
                     current-index <=> root.space-behavior-idx;
                     selected(_) => { root.set-int("space_behavior", root.space-behavior-idx); }
@@ -202,14 +211,17 @@ export component GeneralPage inherits ScrollView {
 
             SettingRow {
                 title: "全形標點改半形";
+                subtitle: "限 macOS 按鍵習慣";
+                enabled: root.key-scheme-idx == 0;
 
                 M3Switch {
+                    enabled: root.key-scheme-idx == 0;
                     checked <=> root.half-punct;
                     toggled => { root.set-bool("half_punct", root.half-punct); }
                 }
             }
 
-            if root.half-punct: VerticalLayout {
+            if root.half-punct && root.key-scheme-idx == 0: VerticalLayout {
                 padding-left: 16px;
                 padding-right: 16px;
                 padding-bottom: 8px;
@@ -275,10 +287,10 @@ export component GeneralPage inherits ScrollView {
             SettingRow {
                 title: "依按鍵順序判斷英文";
                 indented: true;
-                enabled: root.layout-idx == 0 && root.english;
+                enabled: root.layout-idx == 0 && root.english && !root.abbreviation;
 
                 M3Switch {
-                    enabled: root.layout-idx == 0 && root.english;
+                    enabled: root.layout-idx == 0 && root.english && !root.abbreviation;
                     checked <=> root.english-key-order;
                     toggled => { root.set-bool("english_key_order", root.english-key-order); }
                 }
@@ -289,10 +301,10 @@ export component GeneralPage inherits ScrollView {
             SettingRow {
                 title: "快打時鍵序顛倒不當英文";
                 indented: true;
-                enabled: root.layout-idx == 0 && root.english && root.english-key-order;
+                enabled: root.layout-idx == 0 && root.english && !root.abbreviation;
 
                 M3Switch {
-                    enabled: root.layout-idx == 0 && root.english && root.english-key-order;
+                    enabled: root.layout-idx == 0 && root.english && !root.abbreviation;
                     checked <=> root.english-reversal-guard;
                     toggled => { root.set-bool("english_reversal_guard", root.english-reversal-guard); }
                 }
@@ -303,10 +315,10 @@ export component GeneralPage inherits ScrollView {
             SettingRow {
                 title: "重複打同一個位置算英文";
                 indented: true;
-                enabled: root.layout-idx == 0 && root.english;
+                enabled: root.layout-idx == 0 && root.english && !root.abbreviation;
 
                 M3Switch {
-                    enabled: root.layout-idx == 0 && root.english;
+                    enabled: root.layout-idx == 0 && root.english && !root.abbreviation;
                     checked <=> root.english-overwrite;
                     toggled => { root.set-bool("english_overwrite", root.english-overwrite); }
                 }
@@ -420,6 +432,7 @@ export component GeneralPage inherits ScrollView {
                 title: root.backend-status;
                 ActionButton {
                     text: "重新查詢";
+                    enabled: !root.learning-busy;
                     clicked => { root.refresh-backend(); }
                 }
             }

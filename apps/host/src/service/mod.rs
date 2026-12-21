@@ -364,22 +364,18 @@ impl InputService {
                 if !auth.may_menu_action {
                     return None;
                 }
-                let act = MenuAction::from_u8(action)?;
                 let live_cfg = self.client_config();
-                if crate::startup::menu_action_precondition_ok(act, &live_cfg, auth.may_toggle_app_chat) {
-                    let is_launch = matches!(act, MenuAction::OpenSettings | MenuAction::OpenClearLearning);
+                if crate::startup::menu_action_precondition_ok(action, &live_cfg, auth.may_toggle_app_chat) {
+                    let is_launch = matches!(action, MenuAction::OpenSettings | MenuAction::OpenClearLearning);
                     if is_launch {
-                        self.handle_menu_action(act, auth);
+                        self.handle_menu_action(action, auth);
                     } else {
                         let allowed = {
                             let mut last = self.menu_write_last.lock().unwrap_or_else(PoisonError::into_inner);
                             crate::startup::rate_limit_allow(&mut last, Instant::now(), MENU_WRITE_MIN_GAP)
                         };
                         if allowed {
-                            let cfg2 = self.client_config();
-                            if crate::startup::menu_action_precondition_ok(act, &cfg2, auth.may_toggle_app_chat) {
-                                self.handle_menu_action(act, auth);
-                            }
+                            self.handle_menu_action(action, auth);
                         }
                     }
                 }
@@ -547,20 +543,24 @@ impl InputService {
             let trim_spaces = !matches!(live_layout, Layout::Flypy | Layout::Pinyin) && space_behavior == 1;
             let decoded = match String::from_utf16(raw_left_context) {
                 Ok(mut utf8) => {
-                    let trimmed_len = if trim_spaces {
-                        utf8.trim_end_matches(|c: char| {
-                            c.is_whitespace()
-                                && !matches!(c, '\n' | '\r' | '\x0B' | '\x0C' | '\u{0085}' | '\u{2028}' | '\u{2029}')
-                        })
-                        .len()
-                    } else {
-                        utf8.len()
-                    };
-                    let kept = if trimmed_len > 0 { utf8[..trimmed_len].to_owned() } else { String::new() };
-                    // SAFETY: zeroing UTF-8 bytes in place before drop (R2 hygiene).
-                    unsafe { utf8.as_bytes_mut().fill(0) };
-                    std::hint::black_box(&utf8);
-                    kept
+                    if trim_spaces {
+                        let trimmed_len = utf8
+                            .trim_end_matches(|c: char| {
+                                c.is_whitespace()
+                                    && !matches!(
+                                        c,
+                                        '\n' | '\r' | '\x0B' | '\x0C' | '\u{0085}' | '\u{2028}' | '\u{2029}'
+                                    )
+                            })
+                            .len();
+                        if trimmed_len < utf8.len() {
+                            // SAFETY: zeroing trailing UTF-8 bytes before truncating (R2 hygiene).
+                            unsafe { utf8.as_bytes_mut()[trimmed_len..].fill(0) };
+                            std::hint::black_box(&utf8);
+                            utf8.truncate(trimmed_len);
+                        }
+                    }
+                    utf8
                 }
                 Err(_) => String::new(),
             };
@@ -807,57 +807,61 @@ impl InputService {
             }
             slot.snap = None;
         }
-        let done = self.rerank_worker.take_done(me).or_else(|| self.pred_worker.take_done(me));
         let mut apply_us = 0u64;
         let mut applied_kind = "none";
-        if let Some(result) = done {
+        for worker in [&self.rerank_worker, &self.pred_worker] {
+            let Some(result) = worker.take_done(me) else { continue };
             applied_kind = match &result {
                 JobResult::Rerank(_) => "rerank",
                 JobResult::Predict(_) => "predict",
             };
             let t_ap = trace_on.then(Instant::now);
             let applied = run_engine_guarded(&mut slot.engine, |e| e.apply_job(result));
-            apply_us = t_ap.map_or(0, |t| t.elapsed().as_micros() as u64);
-            if applied.is_err() {
-                self.reset_slot_and_owner(&mut slot);
-            }
-            if let Ok(Some(o)) = applied {
-                self.sync_prediction(&mut slot, me);
-                let pending = self.rerank_worker.pending(me);
-                let pred_pending = self.pred_worker.pending(me);
-                let wire = self.convert_output(&mut slot, cfg_gen, false, &o, pending, pred_pending);
-                if proto::snapshot_ok(&wire) {
-                    slot.snaps = slot.snaps.wrapping_add(1).max(1);
-                    let id = slot.snaps;
-                    slot.snap = Some(Snapshot { id, out: wire.clone() });
-                    if trace_on {
-                        self.emit_poll_trace(
-                            me,
-                            acked,
-                            start_ts_us,
-                            t0,
-                            apply_us,
-                            "snapshot",
-                            applied_kind,
+            apply_us += t_ap.map_or(0, |t| t.elapsed().as_micros() as u64);
+            match applied {
+                Ok(Some(o)) => {
+                    self.sync_prediction(&mut slot, me);
+                    let pending = self.rerank_worker.pending(me);
+                    let pred_pending = self.pred_worker.pending(me);
+                    let wire = self.convert_output(&mut slot, cfg_gen, false, &o, pending, pred_pending);
+                    if proto::snapshot_ok(&wire) {
+                        slot.snaps = slot.snaps.wrapping_add(1).max(1);
+                        let id = slot.snaps;
+                        slot.snap = Some(Snapshot { id, out: wire.clone() });
+                        if trace_on {
+                            self.emit_poll_trace(
+                                me,
+                                acked,
+                                start_ts_us,
+                                t0,
+                                apply_us,
+                                "snapshot",
+                                applied_kind,
+                                pending,
+                                pred_pending,
+                                wire.preedit.len(),
+                                wire.candidates.len(),
+                            );
+                        }
+                        return Polled {
+                            config_gen: cfg_gen,
                             pending,
                             pred_pending,
-                            wire.preedit.len(),
-                            wire.candidates.len(),
-                        );
+                            what: PollResult::Snapshot { snap: id, out: wire },
+                        };
                     }
-                    return Polled {
-                        config_gen: cfg_gen,
-                        pending,
-                        pred_pending,
-                        what: PollResult::Snapshot { snap: id, out: wire },
-                    };
+                }
+                Ok(None) => {}
+                Err(()) => {
+                    self.reset_slot_and_owner(&mut slot);
+                    break;
                 }
             }
         }
-        let running = self.rerank_worker.in_flight(me) || self.pred_worker.in_flight(me);
-        let what = if running { PollResult::Running } else { PollResult::Idle };
         let pending = self.rerank_worker.pending(me);
         let pred_pending = self.pred_worker.pending(me);
+        let running = pending || pred_pending;
+        let what = if running { PollResult::Running } else { PollResult::Idle };
         if trace_on {
             let res_str = if running { "running" } else { "idle" };
             self.emit_poll_trace(

@@ -88,17 +88,16 @@ pub(crate) enum ReplPart {
     Group(usize),
 }
 
-struct Parser<'a> {
+struct Parser {
     chars: Vec<char>,
     pos: usize,
     captures: usize,
     depth: usize,
-    _marker: std::marker::PhantomData<&'a str>,
 }
 
-impl<'a> Parser<'a> {
-    fn new(pat: &'a str) -> Self {
-        Self { chars: pat.chars().collect(), pos: 0, captures: 0, depth: 0, _marker: std::marker::PhantomData }
+impl Parser {
+    fn new(pat: &str) -> Self {
+        Self { chars: pat.chars().collect(), pos: 0, captures: 0, depth: 0 }
     }
 
     fn peek(&self) -> Option<char> {

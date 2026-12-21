@@ -211,23 +211,10 @@ pub fn process_allows_learning(image_path: Option<&[u16]>) -> bool {
     !is_app_blocked(Some(&lower))
 }
 
-/// Queries the current host process's Win32 image path once (cached in `Me`) and returns whether learning is allowed.
-/// Unavailable image path fails closed (`false`). The path is never logged or transmitted.
+/// Queries the current host process's cached executable basename and returns whether learning is allowed.
+/// Unavailable image path fails closed (`false`).
 pub fn query_current_process_allows_learning() -> bool {
-    use windows::core::PWSTR;
-    use windows::Win32::System::Threading::{GetCurrentProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32};
-
-    let mut buf = vec![0u16; 32_768];
-    let mut len = buf.len() as u32;
-    // SAFETY: pseudo handle of current process; `buf` holds `len` UTF-16 code units.
-    let ok = unsafe {
-        QueryFullProcessImageNameW(GetCurrentProcess(), PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
-    }
-    .is_ok();
-    if !ok || len == 0 || len as usize > buf.len() {
-        return false;
-    }
-    process_allows_learning(Some(&buf[..len as usize]))
+    !is_app_blocked(super::appinfo::raw_exe_basename())
 }
 
 fn matches_ascii_ci(class_name: &[u16], expected: &str) -> bool {
@@ -235,21 +222,11 @@ fn matches_ascii_ci(class_name: &[u16], expected: &str) -> bool {
         && class_name.iter().zip(expected.bytes()).all(|(&u, b)| u <= 0x7F && (u as u8).to_ascii_lowercase() == b)
 }
 
-/// Returns `true` if a UTF-16 Win32 window class name matches one of the 8 RichEdit
-/// control classes (ASCII case-insensitive, exact match).
 pub fn is_richedit_class_utf16(class_name: &[u16]) -> bool {
-    if class_name.is_empty() || class_name.len() >= CLASS_NAME_BUF_LEN - 1 {
-        return false;
-    }
     RICHEDIT_CLASSES.iter().any(|&expected| matches_ascii_ci(class_name, expected))
 }
 
-/// Returns `true` if a UTF-16 Win32 window class name matches one of the 9 Edit/RichEdit
-/// control classes (ASCII case-insensitive, exact match, rejecting truncated `len >= 63`).
 pub fn is_edit_class_utf16(class_name: &[u16]) -> bool {
-    if class_name.is_empty() || class_name.len() >= CLASS_NAME_BUF_LEN - 1 {
-        return false;
-    }
     EDIT_PASSWORD_CLASSES.iter().any(|&expected| matches_ascii_ci(class_name, expected))
 }
 
@@ -281,7 +258,7 @@ pub fn classify_edit_kind(class_name: &[u16], style: u32) -> HwndEditKind {
         } else {
             HwndEditKind::Other
         }
-    } else if class_name.len() < CLASS_NAME_BUF_LEN - 1 && matches_ascii_ci(class_name, "edit") {
+    } else if matches_ascii_ci(class_name, "edit") {
         if (style & ES_PASSWORD_STYLE) != 0 {
             HwndEditKind::Password
         } else {

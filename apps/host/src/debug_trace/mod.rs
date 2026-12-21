@@ -3,17 +3,18 @@ pub mod sysinfo;
 mod writer;
 
 use self::json::JsonObj;
-use self::sysinfo::{
-    current_pid, current_tid, sample_process_resources, sample_thread_cpu, wall_time_ms, ProcessResources, ThreadCpu,
-};
-use self::writer::{spawn_writer, TraceCmd, WriterHandle};
+use self::sysinfo::{current_tid, sample_process_resources, wall_time_ms, ProcessResources};
+use self::writer::{spawn_writer, WriterHandle};
 use bopomola_config::Settings;
 use bopomola_engine::api::{
     set_debug_trace_enabled, tinylm_kernel_name, PredTrace, RerankTrace, StretchTrace, TinyLmTraceStats,
 };
 use bopomola_engine::engine::AssetMode;
 use bopomola_protocol::ids::IDS;
+use bopomola_winutil::fs;
 use std::path::PathBuf;
+
+pub use self::sysinfo::sample_thread_cpu as sample_cpu;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
@@ -131,8 +132,7 @@ impl DebugTracer {
     }
 
     pub fn default_dir() -> Option<PathBuf> {
-        let base = std::env::var_os("LOCALAPPDATA")?;
-        Some(PathBuf::from(base).join(IDS.data_dir).join("debug"))
+        Some(fs::local_app_data_dir()?.join(IDS.data_dir).join("debug"))
     }
 
     #[inline]
@@ -163,7 +163,7 @@ impl DebugTracer {
             let res = sample_process_resources();
             let mut o = self.base_event("session_start", self.now_us(), "host");
             o.u64("wall_ms", wall_time_ms());
-            o.u64("pid", u64::from(current_pid()));
+            o.u64("pid", u64::from(std::process::id()));
             o.str("reason", meta.reason);
             let asset_mode_str = match meta.asset_mode {
                 AssetMode::MemoryFirst => "memory_first",
@@ -181,23 +181,24 @@ impl DebugTracer {
             o.bool("english", meta.settings.english);
             o.bool("force_cli", self.force_cli);
             o.obj("res", |r| write_resources(r, &res));
-            let _ = handle.tx.try_send(TraceCmd::Line(o.finish()));
+            let _ = handle.tx.try_send(o.finish());
             *g = Some(handle);
             self.enabled.store(true, Ordering::Release);
             set_debug_trace_enabled(true);
         } else {
             self.enabled.store(false, Ordering::Release);
             set_debug_trace_enabled(false);
-            if let Some(handle) = g.take() {
+            let handle = g.take();
+            drop(g);
+            if let Some(handle) = handle {
                 let res = sample_process_resources();
                 let mut o = self.base_event("session_end", self.now_us(), "host");
                 o.u64("wall_ms", wall_time_ms());
                 o.str("reason", meta.reason);
                 o.u64("dropped_events", self.dropped.load(Ordering::Relaxed));
                 o.obj("res", |r| write_resources(r, &res));
-                let _ = handle.tx.try_send(TraceCmd::Line(o.finish()));
-                let _ = handle.tx.send(TraceCmd::Stop);
-                drop(g);
+                let _ = handle.tx.try_send(o.finish());
+                drop(handle.tx);
                 let _ = handle.join.join();
             }
         }
@@ -206,7 +207,7 @@ impl DebugTracer {
     fn emit(&self, line: String) {
         let g = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(h) = g.as_ref() else { return };
-        if h.tx.try_send(TraceCmd::Line(line)).is_err() {
+        if h.tx.try_send(line).is_err() {
             self.dropped.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -433,19 +434,17 @@ impl DebugTracer {
 
 impl Drop for DebugTracer {
     fn drop(&mut self) {
-        let mut g = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(h) = g.take() {
+        let handle = {
+            let mut g = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+            g.take()
+        };
+        if let Some(h) = handle {
             self.enabled.store(false, Ordering::Release);
             set_debug_trace_enabled(false);
-            let _ = h.tx.send(TraceCmd::Stop);
-            drop(g);
+            drop(h.tx);
             let _ = h.join.join();
         }
     }
-}
-
-pub fn sample_cpu() -> ThreadCpu {
-    sample_thread_cpu()
 }
 
 fn write_job_meta(o: &mut JsonObj, meta: &JobTraceMeta) {

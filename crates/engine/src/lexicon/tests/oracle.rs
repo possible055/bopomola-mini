@@ -359,7 +359,7 @@ fn oracle_and_new(
     for (t, l) in layers {
         b.feed_overlay(t, *l);
     }
-    (o.finish(variants), b.finish(variants, apply_variant_order))
+    (o.finish(variants), b.finish(variants))
 }
 
 /// The built tables hold no spare room: the core keeps them in one image (docs/spec/lexicon-binary.md) that ends where its last section ends

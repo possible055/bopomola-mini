@@ -181,9 +181,7 @@ fn show_inner(v: &Show, on_action: Option<ActionCb>) -> bool {
     STATE.with(|s| {
         if let Ok(mut g) = s.try_borrow_mut() {
             if let Some(st) = g.as_mut() {
-                if let Some(mut old) = st.hover_snap.replace(hover_snap) {
-                    old.clear_and_zero();
-                }
+                st.hover_snap = Some(hover_snap);
                 st.passive = passive;
                 st.waiting = false;
                 st.mode = Some(v.mode);

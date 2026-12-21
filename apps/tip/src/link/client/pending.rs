@@ -1,4 +1,5 @@
-use super::connection::{ClientPort, ConnState, Step, ERR_BAD_DATA_CODE, ERR_TIMEOUT_CODE, PENDING_KEY_TIMEOUT_MS};
+use super::connection::{ClientPort, ConnState, Step, PENDING_KEY_TIMEOUT_MS};
+use crate::pipeio::{ERR_BAD_DATA, ERR_TIMEOUT};
 use bopomola_protocol::{self as proto, ClientMsg, Key, Out, ServerMsg};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,91 +108,25 @@ pub(crate) fn peek_pending_key_conn(core: &ConnState, port: &mut impl ClientPort
     }
 }
 
-pub(crate) fn reap_pending_key_conn(
+fn finish_reap_read(
     core: &mut ConnState,
     port: &mut impl ClientPort,
-    wait_up_to_ms: Option<u64>,
+    pk: PendingKey,
+    res: Result<ServerMsg, (u32, usize)>,
 ) -> (ReapResult, bool) {
-    let Some(pk) = core.pending_key else {
-        return (ReapResult::NoPending, false);
-    };
-    let now_ms = port.now_ms();
-
-    let Some(max_wait_ms) = wait_up_to_ms else {
-        // Non-blocking timer / click reap: inspect with 4-byte PeekNamedPipe first.
-        match port.peek_pipe() {
-            Err(code) => {
-                core.pending_key = None;
-                port.on_failed(code);
-                return (ReapResult::Failed { timed_out_5s: false }, true);
-            }
-            Ok(PeekFrameStatus::Broken) => {
-                core.pending_key = None;
-                port.on_failed(ERR_BAD_DATA_CODE);
-                return (ReapResult::Failed { timed_out_5s: false }, true);
-            }
-            Ok(PeekFrameStatus::Waiting) => {
-                if now_ms >= pk.deadline_ms {
-                    core.pending_key = None;
-                    port.on_failed(ERR_TIMEOUT_CODE);
-                    return (ReapResult::Failed { timed_out_5s: true }, true);
-                }
-                return (ReapResult::StillPending, false);
-            }
-            Ok(PeekFrameStatus::Ready(_)) => {
-                // Full frame ready (could be a prior `Seq::Late` ahead of `Out(N)`).
-                let read_deadline = now_ms.saturating_add(50);
-                return match core.answer_counted(port, pk.seq, read_deadline) {
-                    Ok(ServerMsg::Out(o)) => {
-                        core.pending_key = None;
-                        let (out, keep) = core.finish_out(port, o);
-                        (ReapResult::Out(out), !keep)
-                    }
-                    Err((ERR_TIMEOUT_CODE, 0)) => {
-                        if port.now_ms() < pk.deadline_ms {
-                            (ReapResult::StillPending, false)
-                        } else {
-                            core.pending_key = None;
-                            port.on_failed(ERR_TIMEOUT_CODE);
-                            (ReapResult::Failed { timed_out_5s: true }, true)
-                        }
-                    }
-                    Ok(other) => {
-                        core.pending_key = None;
-                        port.on_refused(&other);
-                        (ReapResult::Failed { timed_out_5s: false }, true)
-                    }
-                    Err((code, _read)) => {
-                        core.pending_key = None;
-                        port.on_failed(code);
-                        (ReapResult::Failed { timed_out_5s: false }, true)
-                    }
-                };
-            }
-        }
-    };
-
-    // Blocking next-key K+1 reap (bounded by `min(max_wait_ms, remaining_until_5s)`).
-    if now_ms >= pk.deadline_ms {
-        core.pending_key = None;
-        port.on_failed(ERR_TIMEOUT_CODE);
-        return (ReapResult::Failed { timed_out_5s: true }, true);
-    }
-    let remaining_ms = pk.deadline_ms.saturating_sub(now_ms);
-    let budget_ms = max_wait_ms.min(remaining_ms);
-    match core.answer_counted(port, pk.seq, now_ms.saturating_add(budget_ms)) {
+    match res {
         Ok(ServerMsg::Out(o)) => {
             core.pending_key = None;
             let (out, keep) = core.finish_out(port, o);
             (ReapResult::Out(out), !keep)
         }
-        Err((ERR_TIMEOUT_CODE, 0)) => {
-            if port.now_ms() >= pk.deadline_ms {
-                core.pending_key = None;
-                port.on_failed(ERR_TIMEOUT_CODE);
-                (ReapResult::Failed { timed_out_5s: true }, true)
-            } else {
+        Err((ERR_TIMEOUT, 0)) => {
+            if port.now_ms() < pk.deadline_ms {
                 (ReapResult::StillPending, false)
+            } else {
+                core.pending_key = None;
+                port.on_failed(ERR_TIMEOUT);
+                (ReapResult::Failed { timed_out_5s: true }, true)
             }
         }
         Ok(other) => {
@@ -205,6 +140,53 @@ pub(crate) fn reap_pending_key_conn(
             (ReapResult::Failed { timed_out_5s: false }, true)
         }
     }
+}
+
+pub(crate) fn reap_pending_key_conn(
+    core: &mut ConnState,
+    port: &mut impl ClientPort,
+    wait_up_to_ms: Option<u64>,
+) -> (ReapResult, bool) {
+    let Some(pk) = core.pending_key else {
+        return (ReapResult::NoPending, false);
+    };
+    let now_ms = port.now_ms();
+
+    let Some(max_wait_ms) = wait_up_to_ms else {
+        match port.peek_pipe() {
+            Err(code) => {
+                core.pending_key = None;
+                port.on_failed(code);
+                return (ReapResult::Failed { timed_out_5s: false }, true);
+            }
+            Ok(PeekFrameStatus::Broken) => {
+                core.pending_key = None;
+                port.on_failed(ERR_BAD_DATA);
+                return (ReapResult::Failed { timed_out_5s: false }, true);
+            }
+            Ok(PeekFrameStatus::Waiting) => {
+                if now_ms >= pk.deadline_ms {
+                    core.pending_key = None;
+                    port.on_failed(ERR_TIMEOUT);
+                    return (ReapResult::Failed { timed_out_5s: true }, true);
+                }
+                return (ReapResult::StillPending, false);
+            }
+            Ok(PeekFrameStatus::Ready(_)) => {
+                let res = core.answer_counted(port, pk.seq, now_ms.saturating_add(50));
+                return finish_reap_read(core, port, pk, res);
+            }
+        }
+    };
+
+    if now_ms >= pk.deadline_ms {
+        core.pending_key = None;
+        port.on_failed(ERR_TIMEOUT);
+        return (ReapResult::Failed { timed_out_5s: true }, true);
+    }
+    let budget_ms = max_wait_ms.min(pk.deadline_ms.saturating_sub(now_ms));
+    let res = core.answer_counted(port, pk.seq, now_ms.saturating_add(budget_ms));
+    finish_reap_read(core, port, pk, res)
 }
 
 pub(crate) fn escape_pending_key_conn(core: &mut ConnState) -> bool {
@@ -240,7 +222,7 @@ pub(crate) fn key_attempt_conn(
             (if done { KeyAttempt::Done(Reply::Pass) } else { KeyAttempt::RetryReconnect }, true)
         }
         Err(Step::Read { code, read, seq }) => {
-            if code == ERR_TIMEOUT_CODE && read == 0 {
+            if code == ERR_TIMEOUT && read == 0 {
                 core.composing = composing;
                 core.pending_key =
                     Some(PendingKey { seq, deadline_ms: port.now_ms().saturating_add(PENDING_KEY_TIMEOUT_MS) });

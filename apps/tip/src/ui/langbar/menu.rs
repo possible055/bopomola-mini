@@ -16,8 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows_core::ComObject;
 
-/// `SECURITY_MANDATORY_SYSTEM_RID` (mirrored portably for cross-platform tests).
-pub const SYSTEM_RID: u32 = 0x4000;
+pub use crate::token::SYSTEM_RID;
 /// `TF_INVALID_COOKIE` (`0xFFFF_FFFF`).
 pub const INVALID_COOKIE: u32 = u32::MAX;
 /// Maximum simultaneous `ITfLangBarItemSink` advisees per `LangBarButton` (WIN-W12 S8).

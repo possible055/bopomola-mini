@@ -183,7 +183,6 @@ repos:
         entry: >-
           cargo test --locked -p bopomola-engine --lib --test models --
           --skip loads_in_any_order_repeated_or_retried_give_the_same_engine
-          --skip digit_table_flat_equals_hashmap_oracle
           --skip lp_z_split_equals_the_whole_bucket_sum
           --skip what_the_tables_keep_resident_is_under_8_mib
         files: ^(crates/(engine|shuangpin)/.*|data/.*|Cargo\.(toml|lock)|\.cargo/config\.toml)$
