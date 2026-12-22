@@ -1,10 +1,10 @@
 use crate::digits::{
-    Decision, DigitSums, DigitTable, DigitWords, Legal, PlainReuse, Scorer, MAX_BUF, MAX_COMP_PREFIX_CHARS,
+    Decision, DigitSums, DigitTable, DigitWords, Legal, MAX_BUF, MAX_COMP_PREFIX_CHARS, PlainReuse, Scorer,
 };
 use crate::engine::composition::{LmState, Pred};
 use crate::engine::{Engine, EngineError, Layout, Output};
-use crate::learn::{context_key, digit_of, is_han, PUNCT_PREFIX};
-use crate::lm::{history, Profile};
+use crate::learn::{PUNCT_PREFIX, context_key, digit_of, is_han};
+use crate::lm::{Profile, history};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -404,8 +404,8 @@ impl Engine {
         if run.m > 0 {
             commit = self.emit_tokens(&run.buf[..run.m])?;
             p.start = self.cursor; // only the cursor start is queried while digits are buffered
-                                   // The item was keyed under the word before the buffered digits; behind digit tokens that is SENTINEL (the digits are not
-                                   // Han), which is how `recompute_pred` keys an item once they are tokens.
+            // The item was keyed under the word before the buffered digits; behind digit tokens that is SENTINEL (the digits are not
+            // Han), which is how `recompute_pred` keys an item once they are tokens.
             p.key = context_key(&self.text_before(self.cursor));
         }
         self.d_shown = run.emitted.len() + run.m;

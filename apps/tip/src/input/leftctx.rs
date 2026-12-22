@@ -170,7 +170,7 @@ pub fn sanitize_left_context(raw_utf16: &[u16], is_terminal: bool, trim_trailing
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bopomola_protocol::{line_text_ok, LEFT_MAX_UTF16};
+    use bopomola_protocol::{LEFT_MAX_UTF16, line_text_ok};
 
     fn w(s: &str) -> Vec<u16> {
         s.encode_utf16().collect()
@@ -283,8 +283,8 @@ mod tests {
         let mut raw_pairs = Vec::with_capacity(257);
         raw_pairs.push(0xD83D); // high surrogate at index 0 (cut off)
         raw_pairs.push(0xDE00); // low surrogate at index 1 (becomes tail[0] -> skipped!)
-                                // Fill next 255 units with 127 emoji pairs? Wait: test shorter tail after newline or 32 emoji pairs after spaces:
-                                // Easier: 257 units = [0xD83D, 0xDE00, 127 pairs of 𠀀 (254 units), '終'] -> len 257!
+        // Fill next 255 units with 127 emoji pairs? Wait: test shorter tail after newline or 32 emoji pairs after spaces:
+        // Easier: 257 units = [0xD83D, 0xDE00, 127 pairs of 𠀀 (254 units), '終'] -> len 257!
         for _ in 0..127 {
             raw_pairs.extend_from_slice(&w("𠀀"));
         }

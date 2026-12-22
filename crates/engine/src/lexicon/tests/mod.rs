@@ -3,7 +3,7 @@ mod oracle;
 mod overlay;
 mod parsing;
 
-use crate::lexicon::{decode, Lexicon, NoLearning};
+use crate::lexicon::{Lexicon, NoLearning, decode};
 
 fn lex(s: &str) -> Lexicon {
     Lexicon::parse(s).unwrap()

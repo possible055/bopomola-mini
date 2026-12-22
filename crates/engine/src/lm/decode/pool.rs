@@ -1,4 +1,4 @@
-use super::{fuzzy_path, Scored};
+use super::{Scored, fuzzy_path};
 
 /// The fuzzy-sound rule of the semantic correction (docs/spec/decoder.md §6.5), the one function the engine's rerank job
 /// and the evaluation CLI both use. From the decoder's n-best (one path per surface): `None` when the n-gram first path is a fuzzy path

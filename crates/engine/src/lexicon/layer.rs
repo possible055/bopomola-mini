@@ -1,6 +1,6 @@
 use super::{
-    gallop, overlay_row, Core, Ent, Error, Lexicon, ManualSet, OverlayLayer, Reading, WordBuf, MANUAL_TAG,
-    NEXT_LEXICON_ID,
+    Core, Ent, Error, Lexicon, MANUAL_TAG, ManualSet, NEXT_LEXICON_ID, OverlayLayer, Reading, WordBuf, gallop,
+    overlay_row,
 };
 use crate::{lm, tone3};
 use std::collections::{HashMap, HashSet};
@@ -255,11 +255,7 @@ impl<'a> LayerBuilder<'a> {
         };
         let lwords = std::mem::take(&mut l.words);
         let lword_at = |e: &Ent| -> &str {
-            if e.len == 0 {
-                ""
-            } else {
-                &lwords[(e.off - cw) as usize..(e.off - cw + e.len) as usize]
-            }
+            if e.len == 0 { "" } else { &lwords[(e.off - cw) as usize..(e.off - cw + e.len) as usize] }
         };
         let str_at = |e: &Ent| -> WordBuf<'_> {
             if e.off < cw || e.len == 0 {
@@ -396,7 +392,7 @@ impl<'a> LayerBuilder<'a> {
         // (set for every copied entry's word: `winner` falls back to the core's table when the layer has no row for it).
         let mut others: Vec<u32> = Vec::new();
         let mut over_words = std::mem::take(&mut l.over_words);
-        for (i, &src) in l.src.iter().enumerate().filter(|(_, &s)| s != u32::MAX) {
+        for (i, &src) in l.src.iter().enumerate().filter(|&(_, &s)| s != u32::MAX) {
             let w = cv.word(src as usize);
             let at = cv.word_index(&w).expect("a core entry's word");
             over_words[at / 64] |= 1 << (at % 64);

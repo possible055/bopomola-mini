@@ -1,6 +1,6 @@
 use super::rules::ascii_on_last_config;
 use crate::com::service::candidates::capture_action;
-use crate::com::service::{ctx_id, TextService};
+use crate::com::service::{TextService, ctx_id};
 use crate::document::doc;
 use crate::input::appinfo;
 use crate::input::cjk_spacing::{self, LastCharKind};

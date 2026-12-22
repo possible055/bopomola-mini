@@ -1,8 +1,8 @@
 use super::selection::pinyin_next_page;
-use super::state::{utf16_len, Cand, Cover, PinyinState, PINYIN_MAX_LETTERS};
-use crate::engine::zhuyin::{ms_ctrl_punct_of, option_char, PunctPopup};
+use super::state::{Cand, Cover, PINYIN_MAX_LETTERS, PinyinState, utf16_len};
+use crate::engine::zhuyin::{PunctPopup, ms_ctrl_punct_of, option_char};
 use crate::engine::{
-    Engine, EngineError, Key, KeyKind, Output, MOD_CAPSLOCK, MOD_COMMAND, MOD_CONTROL, MOD_OPTION, MOD_SHIFT, PAGE_SIZE,
+    Engine, EngineError, Key, KeyKind, MOD_CAPSLOCK, MOD_COMMAND, MOD_CONTROL, MOD_OPTION, MOD_SHIFT, Output, PAGE_SIZE,
 };
 use std::borrow::Cow;
 
@@ -108,11 +108,7 @@ impl Engine {
         }
         Ok(self.with_pinyin(
             |e, st| {
-                if st.is_empty() {
-                    e.pinyin_empty_key(st, k)
-                } else {
-                    e.pinyin_composing_key(st, k)
-                }
+                if st.is_empty() { e.pinyin_empty_key(st, k) } else { e.pinyin_composing_key(st, k) }
             },
         ))
     }
@@ -133,19 +129,21 @@ impl Engine {
         }
 
         // Key scheme 1 rule 1m: Ctrl+<symbol> and Ctrl+Shift+<symbol> full-width punctuation; under key scheme 0 with `ctrl_punct` too.
-        if (ms || self.ctrl_punct) && is_char {
-            if let Some(p) = ms_ctrl_punct_of(k.ch, m) {
-                self.clear_left();
-                return (true, p.to_string());
-            }
+        if (ms || self.ctrl_punct)
+            && is_char
+            && let Some(p) = ms_ctrl_punct_of(k.ch, m)
+        {
+            self.clear_left();
+            return (true, p.to_string());
         }
 
         // Rule 1o: Option / Option+Shift full-width characters.
-        if is_char && m & !MOD_SHIFT == MOD_OPTION {
-            if let Some(p) = option_char(k.ch, m & MOD_SHIFT != 0) {
-                self.clear_left();
-                return (true, p.to_string());
-            }
+        if is_char
+            && m & !MOD_SHIFT == MOD_OPTION
+            && let Some(p) = option_char(k.ch, m & MOD_SHIFT != 0)
+        {
+            self.clear_left();
+            return (true, p.to_string());
         }
 
         let ctrl_bs = !ms && is_char && k.ch == '\\' && m == MOD_CONTROL;
@@ -167,11 +165,9 @@ impl Engine {
             return (true, String::new());
         }
 
-        if is_char {
-            if let Some(p) = self.flypy_punct(k.ch, m, ms, ctrl_bs) {
-                self.clear_left();
-                return (true, p.into_owned());
-            }
+        if is_char && let Some(p) = self.flypy_punct(k.ch, m, ms, ctrl_bs) {
+            self.clear_left();
+            return (true, p.into_owned());
         }
 
         (false, String::new())
@@ -200,14 +196,16 @@ impl Engine {
         }
 
         // Key scheme 1 rule 1m: Ctrl+<symbol> and Ctrl+Shift+<symbol> commit best sentence + full-width mark; under key scheme 0 with `ctrl_punct` too.
-        if (ms || self.ctrl_punct) && is_char && !self.ascii {
-            if let Some(p) = ms_ctrl_punct_of(k.ch, m) {
-                let mut text = Self::pinyin_best_text(st);
-                text.push(p);
-                self.pinyin_learn_commit(st);
-                self.pinyin_done(st);
-                return (true, text);
-            }
+        if (ms || self.ctrl_punct)
+            && is_char
+            && !self.ascii
+            && let Some(p) = ms_ctrl_punct_of(k.ch, m)
+        {
+            let mut text = Self::pinyin_best_text(st);
+            text.push(p);
+            self.pinyin_learn_commit(st);
+            self.pinyin_done(st);
+            return (true, text);
         }
 
         // Option (with or without Shift) on a key of rule 1o's table is eaten while composing.
@@ -298,13 +296,9 @@ impl Engine {
             return eaten;
         }
         if is_char && !self.ascii {
-            let mark = self.flypy_punct(k.ch, m, ms, ctrl_bs).or_else(|| {
-                if ms {
-                    self.ms_punct_of(k.ch, m, true).map(|c| Cow::Owned(c.to_string()))
-                } else {
-                    None
-                }
-            });
+            let mark = self
+                .flypy_punct(k.ch, m, ms, ctrl_bs)
+                .or_else(|| if ms { self.ms_punct_of(k.ch, m, true).map(|c| Cow::Owned(c.to_string())) } else { None });
             if let Some(p) = mark {
                 let mut text = Self::pinyin_best_text(st);
                 text.push_str(&p);

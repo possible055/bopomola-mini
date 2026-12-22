@@ -1,17 +1,16 @@
 use super::icon::{icon_metrics, icon_pixel_size, render_icon_bgra};
-use super::menu::{build_hmenu_from_entries, ID_HEADER_LOADED_PACKS, ID_PACK_BASE};
+use super::menu::{ID_HEADER_LOADED_PACKS, ID_PACK_BASE, build_hmenu_from_entries};
 use super::*;
 use bopomola_protocol::{
-    ClientConfig, MenuAction, APP_CHAT_CHAT, APP_CHAT_FORMAL, APP_CHAT_HIDDEN, LEARNING_STATUS_CANNOT_SAVE,
-    LEARNING_STATUS_UNAVAILABLE,
+    APP_CHAT_CHAT, APP_CHAT_FORMAL, APP_CHAT_HIDDEN, ClientConfig, LEARNING_STATUS_CANNOT_SAVE,
+    LEARNING_STATUS_UNAVAILABLE, MenuAction,
 };
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::Ordering;
-use windows::core::PWSTR;
 use windows::Win32::Foundation::POINT;
-use windows::Win32::System::Threading::{GetCurrentProcess, GetGuiResources, GR_GDIOBJECTS, GR_USEROBJECTS};
+use windows::Win32::System::Threading::{GR_GDIOBJECTS, GR_USEROBJECTS, GetCurrentProcess, GetGuiResources};
 use windows::Win32::UI::TextServices::{
-    ITfLangBarItem, ITfLangBarItemButton, ITfLangBarItemSink, ITfLangBarItemSink_Impl, ITfSource, GUID_LBI_INPUTMODE,
+    GUID_LBI_INPUTMODE, ITfLangBarItem, ITfLangBarItemButton, ITfLangBarItemSink, ITfLangBarItemSink_Impl, ITfSource,
     TF_INVALID_COOKIE, TF_LANGBARITEMINFO, TF_LBI_CLK_RIGHT, TF_LBI_ICON, TF_LBI_STATUS, TF_LBI_STATUS_HIDDEN,
     TF_LBI_TOOLTIP,
 };
@@ -19,7 +18,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, GetMenuItemCount, GetMenuItemInfoW, MENUITEMINFOW, MFS_CHECKED, MFS_GRAYED, MFT_SEPARATOR, MIIM_FTYPE,
     MIIM_ID, MIIM_STATE, MIIM_STRING,
 };
-use windows_core::{implement, ComObject, IUnknown, Interface, Result};
+use windows::core::PWSTR;
+use windows_core::{ComObject, IUnknown, Interface, Result, implement};
 
 #[implement(ITfLangBarItemSink)]
 struct ReentrantSink {
@@ -564,15 +564,19 @@ fn menu_spec_graying_and_hiding_rules_match_contract() {
     cfg.demote_sensitive = false;
     cfg.rerank_levels_mask = 0b111;
     let entries2 = build_menu_spec(&cfg, inp);
-    assert!(entries2
-        .iter()
-        .any(|e| matches!(e, MenuEntry::Item { label, checked: true, enabled: false, .. } if label == "語意校正")));
+    assert!(
+        entries2
+            .iter()
+            .any(|e| matches!(e, MenuEntry::Item { label, checked: true, enabled: false, .. } if label == "語意校正"))
+    );
 
     let mut c0 = base_cfg();
     c0.app_chat_state = APP_CHAT_HIDDEN;
-    assert!(!build_menu_spec(&c0, inp)
-        .iter()
-        .any(|e| matches!(e, MenuEntry::Item { label, .. } if label == "這個 App 用聊天設定")));
+    assert!(
+        !build_menu_spec(&c0, inp)
+            .iter()
+            .any(|e| matches!(e, MenuEntry::Item { label, .. } if label == "這個 App 用聊天設定"))
+    );
 
     let mut c_forced_chat = base_cfg();
     c_forced_chat.app_chat_state = APP_CHAT_FORMAL;

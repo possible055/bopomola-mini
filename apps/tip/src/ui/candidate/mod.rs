@@ -9,9 +9,9 @@ mod uielem_tests;
 pub mod visibility;
 mod window;
 
-pub use capture::{capture, host_is_browser};
 #[cfg(test)]
-pub(crate) use capture::{gui_thread_caret_from_info, GuiCaret};
+pub(crate) use capture::{GuiCaret, gui_thread_caret_from_info};
+pub use capture::{capture, host_is_browser};
 pub use render::prewarm;
 pub use window::{attempted, clear_interactive_and_zero_now, is_passive_shown, is_waiting, set_waiting};
 #[cfg(test)]
@@ -20,19 +20,19 @@ pub use window::{interactive_cache_empty_for_test, window_for_test};
 use crate::guard;
 use crate::ui::gfx::{self, DpiScope};
 use layout::{FooterSpec, Metrics, Mode, Rect};
-use render::{draw_mode, DrawRequest};
+use render::{DrawRequest, draw_mode};
 use std::rc::Rc;
 use window::{
-    announce, clear_d2d_state_and_zero_now, destroy_window, ensure_window, hide_d2d_only, is_d2d_shown, park_for_dpi,
-    set_shown, state, HoverSnap, STATE,
+    HoverSnap, STATE, announce, clear_d2d_state_and_zero_now, destroy_window, ensure_window, hide_d2d_only,
+    is_d2d_shown, park_for_dpi, set_shown, state,
 };
 use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::TextServices::{ITfDocumentMgr, ITfUIElementMgr};
 use windows::Win32::UI::WindowsAndMessaging::{
-    SetWindowPos, EVENT_OBJECT_IME_CHANGE, EVENT_OBJECT_IME_SHOW, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW,
+    EVENT_OBJECT_IME_CHANGE, EVENT_OBJECT_IME_SHOW, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_SHOWWINDOW, SetWindowPos,
 };
 
 /// One update of the popup window / UILess element, built inside an edit session (`capture`) and presented outside it.
@@ -179,20 +179,20 @@ fn show_inner(v: &Show, on_action: Option<ActionCb>) -> bool {
         y,
     };
     STATE.with(|s| {
-        if let Ok(mut g) = s.try_borrow_mut() {
-            if let Some(st) = g.as_mut() {
-                st.hover_snap = Some(hover_snap);
-                st.passive = passive;
-                st.waiting = false;
-                st.mode = Some(v.mode);
-                st.multi_page = multi_page;
-                st.regions = regions;
-                st.pressed = None;
-                st.hover = None;
-                st.tracking_leave = false;
-                st.wheel_accum = 0;
-                st.on_action = on_action;
-            }
+        if let Ok(mut g) = s.try_borrow_mut()
+            && let Some(st) = g.as_mut()
+        {
+            st.hover_snap = Some(hover_snap);
+            st.passive = passive;
+            st.waiting = false;
+            st.mode = Some(v.mode);
+            st.multi_page = multi_page;
+            st.regions = regions;
+            st.pressed = None;
+            st.hover = None;
+            st.tracking_leave = false;
+            st.wheel_accum = 0;
+            st.on_action = on_action;
         }
     });
     let was_shown = state().is_some_and(|(_, _, s)| s);

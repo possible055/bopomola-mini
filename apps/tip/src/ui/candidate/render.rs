@@ -1,20 +1,20 @@
-use super::layout::{self, CandLayout, FooterSpec, HitRegion, HitTarget, Metrics, Mode, Rect, MAX_FRAME_DIM};
-use crate::guard;
-use crate::ui::gfx::{self, color, origin, rect_f, rounded, Frame};
+use super::layout::{self, CandLayout, FooterSpec, HitRegion, HitTarget, MAX_FRAME_DIM, Metrics, Mode, Rect};
 use crate::MAX_VISIBLE_ROWS;
+use crate::guard;
+use crate::ui::gfx::{self, Frame, color, origin, rect_f, rounded};
 use std::cell::RefCell;
 use std::sync::Once;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1DCRenderTarget, ID2D1Factory, ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_DRAW_TEXT_OPTIONS,
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ELLIPSE, D2D1_RENDER_TARGET_PROPERTIES,
-    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    D2D1_DRAW_TEXT_OPTIONS, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ELLIPSE,
+    D2D1_RENDER_TARGET_PROPERTIES, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, ID2D1DCRenderTarget, ID2D1Factory,
+    ID2D1SolidColorBrush, ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS,
-    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+    DWRITE_WORD_WRAPPING_NO_WRAP, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
 };
 
 /// Single UTF-16 digit shortcut label (`'1'`..`'9'`) for candidate index `0..9`,
@@ -424,11 +424,11 @@ fn draw_frame(
                 brush.SetColor(&color(theme.hover));
                 rt.FillRoundedRectangle(&rounded(cell.block, m.block_radius), &brush);
             }
-            if let (Some(lx), Some(ch)) = (cell.label_x, cell.label) {
-                if let Some(n) = layout_text(dw, &ch, number_format, cell.label_w, cell.row_h) {
-                    brush.SetColor(&color(if on { theme.number_selected } else { theme.number }));
-                    rt.DrawTextLayout(origin(lx as f32, cell.top), &n, &brush, opts);
-                }
+            if let (Some(lx), Some(ch)) = (cell.label_x, cell.label)
+                && let Some(n) = layout_text(dw, &ch, number_format, cell.label_w, cell.row_h)
+            {
+                brush.SetColor(&color(if on { theme.number_selected } else { theme.number }));
+                rt.DrawTextLayout(origin(lx as f32, cell.top), &n, &brush, opts);
             }
             if let Some(l) = layouts.get(i) {
                 brush.SetColor(&color(theme.text));

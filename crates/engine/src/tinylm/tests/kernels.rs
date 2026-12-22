@@ -1,7 +1,7 @@
-use super::fixtures::{as_pairs, bits, random_file_as, random_file_dims, rnd, test_items, Store};
-use crate::tinylm::compute::kernel::{gemm, gemm_kernel, gemm_q8, restore_rows, selected_kernel, tanh_into, Kernel};
+use super::fixtures::{Store, as_pairs, bits, random_file_as, random_file_dims, rnd, test_items};
+use crate::tinylm::compute::kernel::{Kernel, gemm, gemm_kernel, gemm_q8, restore_rows, selected_kernel, tanh_into};
 use crate::tinylm::weights::Weights;
-use crate::tinylm::{Backend, TinyLm, MAX_D};
+use crate::tinylm::{Backend, MAX_D, TinyLm};
 
 /// Every kernel of `Backend::Plain`, with the name the tests print.
 fn kernels() -> Vec<(Kernel, &'static str)> {

@@ -1,7 +1,7 @@
 use super::state::Fixed;
 use crate::engine::english::english_tail;
-use crate::engine::{Engine, EngineError, Output, MOD_SHIFT, MS_MAX_SYLLABLES};
-use crate::learn::{context_key, last_chars, SENTINEL};
+use crate::engine::{Engine, EngineError, MOD_SHIFT, MS_MAX_SYLLABLES, Output};
+use crate::learn::{SENTINEL, context_key, last_chars};
 
 impl Engine {
     /// Also renews the generation (docs/spec/semantic-rerank.md §6.2): a commit or a reset inside one call (the `MAX_SYLLABLES` auto-commit, a commit from

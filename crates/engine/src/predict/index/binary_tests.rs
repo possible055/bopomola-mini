@@ -1,8 +1,8 @@
 use super::binary::*;
-use crate::lm::{CappedCore, CappedEnts, CappedLexicon, Lm, CAPPED_ENT_BYTES};
-use crate::predict::{compat_words, predict, units_of, Ent, Ents, IndexCore, Mode, Prefixes, U32s, ENT_BYTES};
+use crate::lm::{CAPPED_ENT_BYTES, CappedCore, CappedEnts, CappedLexicon, Lm};
+use crate::predict::{ENT_BYTES, Ent, Ents, IndexCore, Mode, Prefixes, U32s, compat_words, predict, units_of};
 use crate::storage::sha256::sha256;
-use crate::{le32, le64, Lexicon};
+use crate::{Lexicon, le32, le64};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 

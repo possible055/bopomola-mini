@@ -77,14 +77,9 @@ pwsh scripts\build.ps1
 pwsh scripts\install.ps1
 ```
 
-預設安裝到 `C:\Program Files\BopoMola Mini`。可以加上的參數：
+會安裝到 `C:\Program Files\BopoMola Mini`。
 
-| 參數 | 用途 |
-| :--- | :--- |
-| `-InstallDir <路徑>` | 安裝到其他資料夾 |
-| `-CopyUpstreamLearning` | 只在 Mini 還沒有記憶檔時複製原版記憶。請改用一般權限執行下方指令。 |
-
-要匯入記憶時，請在**一般權限**的 PowerShell 7 執行以下指令，取代上面的安裝指令。只有安裝程式檔案與註冊輸入法時會要求提升權限，記憶檔會由原本的使用者複製。
+要匯入記憶時，請在**一般權限**的 PowerShell 7 執行以下指令，取代上面的安裝指令（只在 Mini 還沒有記憶檔時複製原版記憶）。只有安裝程式檔案與註冊輸入法時會要求提升權限，記憶檔會由原本的使用者複製。
 
 ```powershell
 pwsh scripts\install.ps1 -CopyUpstreamLearning
@@ -129,7 +124,7 @@ pwsh scripts\install.ps1 -CopyUpstreamLearning
    pwsh scripts\install.ps1 -Uninstall
    ```
 
-   這會移除輸入法的註冊並取消開機啟動。安裝時用過 `-InstallDir` 的話，這裡要加上相同的路徑。
+   這會移除輸入法的註冊並取消開機啟動。
 
 2. 重新啟動電腦，再以系統管理員身分刪除安裝資料夾：
 

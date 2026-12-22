@@ -7,7 +7,7 @@ mod transport;
 use crate::guard;
 use crate::link::poll::Asked;
 #[cfg(test)]
-use crate::link::poll::{Seq, POLL_MS};
+use crate::link::poll::{POLL_MS, Seq};
 use crate::pipeio::{self, Pipe};
 #[cfg(test)]
 use bopomola_protocol::PollResult;
@@ -21,25 +21,25 @@ use windows::Win32::UI::WindowsAndMessaging::KillTimer;
 
 #[cfg(test)]
 use connection::{
-    config_for_shift_tap_with, menu_action_conn, menu_action_with_prev_conn, poll_conn, poll_snapshot_allowed,
-    refresh_live_config_conn, ClientPort, ConnState, Step, ZeroU16,
+    ClientPort, ConnState, Step, ZeroU16, config_for_shift_tap_with, menu_action_conn, menu_action_with_prev_conn,
+    poll_conn, poll_snapshot_allowed, refresh_live_config_conn,
 };
 #[cfg(not(test))]
 use connection::{
-    config_for_shift_tap_with, menu_action_with_prev_conn, poll_conn, refresh_live_config_conn, ClientPort, ConnState,
-    Step, ZeroU16,
+    ClientPort, ConnState, Step, ZeroU16, config_for_shift_tap_with, menu_action_with_prev_conn, poll_conn,
+    refresh_live_config_conn,
 };
 use pending::{
-    escape_pending_key_conn, key_attempt_conn, peek_pending_key_conn, reap_pending_key_conn,
-    transfer_pending_to_late_conn, KeyAttempt,
+    KeyAttempt, escape_pending_key_conn, key_attempt_conn, peek_pending_key_conn, reap_pending_key_conn,
+    transfer_pending_to_late_conn,
 };
 #[cfg(test)]
-use transport::{connect, connect_existing, failed, handshake, me, open, refused, BREAKER_UNTIL, TIMEOUTS};
+use transport::{BREAKER_UNTIL, TIMEOUTS, connect, connect_existing, failed, handshake, me, open, refused};
 #[cfg(not(test))]
-use transport::{connect, connect_existing, failed, me, refused, TIMEOUTS};
+use transport::{TIMEOUTS, connect, connect_existing, failed, me, refused};
 
 pub(crate) use connection::{REPLY, REPLY_MS};
-pub use pending::{classify_peek_bytes, PeekFrameStatus, PeekPending, ReapResult, Reply};
+pub use pending::{PeekFrameStatus, PeekPending, ReapResult, Reply, classify_peek_bytes};
 pub use transport::{
     allow_learning_process, allows_left_context, attempted, blocked, may_connect, may_menu_action, now_ms,
 };

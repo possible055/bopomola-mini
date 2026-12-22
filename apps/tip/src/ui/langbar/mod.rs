@@ -6,8 +6,8 @@ mod theme;
 
 pub use icon::{icon_cache_key, icon_glyph};
 pub use menu::{
-    alloc_cookie, build_menu_spec, clamp_menu_point, may_register_langbar, tooltip_text, LearningPause, MenuCmd,
-    MenuEntry, MenuInputs, INVALID_COOKIE, MAX_SINKS, PACK_MENU_ORDER, SYSTEM_RID,
+    INVALID_COOKIE, LearningPause, MAX_SINKS, MenuCmd, MenuEntry, MenuInputs, PACK_MENU_ORDER, SYSTEM_RID,
+    alloc_cookie, build_menu_spec, clamp_menu_point, may_register_langbar, tooltip_text,
 };
 pub use theme::{process_may_register_langbar, system_uses_light_theme};
 
@@ -18,23 +18,23 @@ use crate::guids::{CLSID_SHANJIE, PROFILE_NAME};
 use crate::link::client;
 use crate::token;
 use icon::{create_hicon_from_bgra, icon_pixel_size, render_icon_bgra};
-use menu::{build_hmenu_from_entries, clamp_to_monitor_work_area, resolve_popup_owner, MenuOpenGuard};
+use menu::{MenuOpenGuard, build_hmenu_from_entries, clamp_to_monitor_work_area, resolve_popup_owner};
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
-use windows::core::{BOOL, BSTR, GUID, HRESULT};
 use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_POINTER, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::HBITMAP;
 use windows::Win32::UI::TextServices::{
-    ITfLangBarItemButton, ITfLangBarItemButton_Impl, ITfLangBarItemSink, ITfLangBarItem_Impl, ITfMenu, ITfSource,
-    ITfSource_Impl, TfLBIClick, GUID_LBI_INPUTMODE, TF_INVALID_COOKIE, TF_LANGBARITEMINFO, TF_LBI_CLK_LEFT,
-    TF_LBI_CLK_RIGHT, TF_LBI_ICON, TF_LBI_STATUS, TF_LBI_STATUS_HIDDEN, TF_LBI_STYLE_BTN_BUTTON,
-    TF_LBI_STYLE_SHOWNINTRAY, TF_LBI_TOOLTIP, TF_LBMENUF_CHECKED, TF_LBMENUF_GRAYED, TF_LBMENUF_SEPARATOR,
+    GUID_LBI_INPUTMODE, ITfLangBarItem_Impl, ITfLangBarItemButton, ITfLangBarItemButton_Impl, ITfLangBarItemSink,
+    ITfMenu, ITfSource, ITfSource_Impl, TF_INVALID_COOKIE, TF_LANGBARITEMINFO, TF_LBI_CLK_LEFT, TF_LBI_CLK_RIGHT,
+    TF_LBI_ICON, TF_LBI_STATUS, TF_LBI_STATUS_HIDDEN, TF_LBI_STYLE_BTN_BUTTON, TF_LBI_STYLE_SHOWNINTRAY,
+    TF_LBI_TOOLTIP, TF_LBMENUF_CHECKED, TF_LBMENUF_GRAYED, TF_LBMENUF_SEPARATOR, TfLBIClick,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    PostMessageW, SetForegroundWindow, TrackPopupMenuEx, HICON, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_LEFTBUTTON,
-    TPM_NONOTIFY, TPM_RETURNCMD, WM_NULL,
+    HICON, PostMessageW, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_LEFTBUTTON, TPM_NONOTIFY,
+    TPM_RETURNCMD, TrackPopupMenuEx, WM_NULL,
 };
-use windows_core::{implement, ComObject, Error, IUnknown, IUnknownImpl, Interface, Ref, Result};
+use windows::core::{BOOL, BSTR, GUID, HRESULT};
+use windows_core::{ComObject, Error, IUnknown, IUnknownImpl, Interface, Ref, Result, implement};
 
 const _: () = {
     assert!(SYSTEM_RID == token::SYSTEM_RID);
@@ -149,10 +149,10 @@ impl LangBarButton_Impl {
         ATTEMPTED.store(true, Ordering::Release);
         let my_ptr = self as *const Self as usize;
         let _ = ACTIVE_LANGBAR.try_with(|c| {
-            if let Ok(mut slot) = c.try_borrow_mut() {
-                if slot.as_ref().is_some_and(|b| (&**b as *const Self as usize) == my_ptr) {
-                    *slot = None;
-                }
+            if let Ok(mut slot) = c.try_borrow_mut()
+                && slot.as_ref().is_some_and(|b| (&**b as *const Self as usize) == my_ptr)
+            {
+                *slot = None;
             }
         });
         // Drop any COM references (svc, sinks) AFTER releasing `self.state` borrow to prevent re-entrant borrow panics.
@@ -492,10 +492,10 @@ impl ITfLangBarItemButton_Impl for LangBarButton_Impl {
                 Some(p) => p,
                 None => {
                     let rendered = render_icon_bgra(size, ascii, simplified, light).ok_or_else(guard::fail)?;
-                    if let Ok(mut st) = self.state.try_borrow_mut() {
-                        if !st.detached {
-                            st.pixel_cache = Some((icon_cache_key(size, ascii, simplified, light), rendered.clone()));
-                        }
+                    if let Ok(mut st) = self.state.try_borrow_mut()
+                        && !st.detached
+                    {
+                        st.pixel_cache = Some((icon_cache_key(size, ascii, simplified, light), rendered.clone()));
                     }
                     rendered
                 }

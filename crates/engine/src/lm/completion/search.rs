@@ -1,8 +1,8 @@
 use super::scoring::FlypyCompEnv;
-use crate::learn::{context_key, is_single, record_key};
-use crate::lm::decode::{cmp_bg_hit, newword_toneless_item, toneless_span_items, top_k_sorted, TonelessScoreEnv};
-use crate::lm::{pow10, word_term};
 use crate::PER_KEY;
+use crate::learn::{context_key, is_single, record_key};
+use crate::lm::decode::{TonelessScoreEnv, cmp_bg_hit, newword_toneless_item, toneless_span_items, top_k_sorted};
+use crate::lm::{pow10, word_term};
 use std::collections::HashMap;
 
 impl<'a> FlypyCompEnv<'a> {
@@ -371,11 +371,7 @@ impl<'a> FlypyCompEnv<'a> {
                         Vec::new()
                     } else {
                         let (lv, ws) = ln.lookup(self.scfg0.learn_ctx, &r.reading, today);
-                        if lv == crate::learn::Level::Global {
-                            Vec::new()
-                        } else {
-                            ws
-                        }
+                        if lv == crate::learn::Level::Global { Vec::new() } else { ws }
                     }
                 })
                 .iter()

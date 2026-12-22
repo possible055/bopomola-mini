@@ -3,19 +3,19 @@ use bopomola_engine::api::{
 };
 use bopomola_engine::colloquial::{self, Colloquial};
 use bopomola_engine::engine::{
-    capping_overlay_detailed, load_curated_mask, load_lexicon_extra_mode, load_reading_decode, load_word_boosts,
-    AssetMode, Engine, Key, KeyKind, Layout, LoadError, LoadSource, Output, ResetMode, HALF_PUNCT_DEFAULT_MASK,
-    MOD_CONTROL, MOD_SHIFT,
+    AssetMode, Engine, HALF_PUNCT_DEFAULT_MASK, Key, KeyKind, Layout, LoadError, LoadSource, MOD_CONTROL, MOD_SHIFT,
+    Output, ResetMode, capping_overlay_detailed, load_curated_mask, load_lexicon_extra_mode, load_reading_decode,
+    load_word_boosts,
 };
-use bopomola_engine::eval::{sha256_hex, Lenient};
+use bopomola_engine::eval::{Lenient, sha256_hex};
 use bopomola_engine::flypy::ShuangpinScheme;
-use bopomola_engine::learn::{context_key, SENTINEL};
+use bopomola_engine::learn::{SENTINEL, context_key};
 use bopomola_engine::lm::{
-    decode_from_fuzzy_scored, history, pool_order, rerank_pool, CappedLexicon, Demote, Lm, Profile, RecurGrams,
-    WORD_BOOST,
+    CappedLexicon, Demote, Lm, Profile, RecurGrams, WORD_BOOST, decode_from_fuzzy_scored, history, pool_order,
+    rerank_pool,
 };
-use bopomola_engine::tinylm::{broken_curated_counts, manual_mask, RerankLevel, TinyLm, TinyLmError, TOPK};
-use bopomola_engine::{Syls, BEAM_S1};
+use bopomola_engine::tinylm::{RerankLevel, TOPK, TinyLm, TinyLmError, broken_curated_counts, manual_mask};
+use bopomola_engine::{BEAM_S1, Syls};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufWriter, Write};

@@ -548,7 +548,7 @@ fn toneless_decode_cache_matches_uncached_across_incremental_learn_and_nopath() 
         None,
     )
     .unwrap();
-    assert_eq!(tie_uncached[0].1[0].0 .0, "甲", "first-seen tie order must keep 甲 ahead of 丙");
+    assert_eq!(tie_uncached[0].1[0].0.0, "甲", "first-seen tie order must keep 甲 ahead of 丙");
     let mut tie_cache = TonelessDecodeCache::default();
     let tie_cached = decode_segment_toneless_cached(
         &tie_capped,

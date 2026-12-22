@@ -1,10 +1,10 @@
 use super::state::FlypyConfirmed;
 use crate::engine::{Engine, EngineError, Output};
 use crate::learn::{
-    context_key, is_han, record_key, NEWWORD_BREAK, NEWWORD_DIGITS, NEWWORD_MAX, NEWWORD_MIN, PUNCT_PREFIX, SENTINEL,
+    NEWWORD_BREAK, NEWWORD_DIGITS, NEWWORD_MAX, NEWWORD_MIN, PUNCT_PREFIX, SENTINEL, context_key, is_han, record_key,
 };
 use std::collections::HashSet;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 impl Engine {
     pub(in crate::engine) fn flypy_choose(&mut self, index: usize) -> Result<Output, EngineError> {
@@ -244,30 +244,29 @@ impl Engine {
             let mut touched = Vec::new();
             let mut before_text = self.left.clone();
             for (i, c) in self.flypy.confirmed.iter().enumerate() {
-                if let Some(displaced) = c.displaced.as_ref().filter(|d| *d != &c.word) {
-                    if !c.reading.is_empty() && !c.is_single_key {
-                        let base_ctx = context_key(&before_text);
-                        let next_syl = if base_ctx == SENTINEL {
-                            self.flypy
-                                .confirmed
-                                .get(i + 1)
-                                .and_then(|nx| {
-                                    nx.reading
-                                        .first()
-                                        .or_else(|| nx.decoded_parts.first().and_then(|d| d.reading.first()))
-                                })
-                                .or_else(|| {
-                                    (i + 1 == self.flypy.confirmed.len())
-                                        .then(|| self.flypy.decoded.first().and_then(|d| d.reading.first()))
-                                        .flatten()
-                                })
-                                .map(String::as_str)
-                        } else {
-                            None
-                        };
-                        let ctx = record_key(base_ctx, next_syl);
-                        touched.extend(self.learner.teach(&ctx, &c.reading, &c.word, displaced, today));
-                    }
+                if let Some(displaced) = c.displaced.as_ref().filter(|d| *d != &c.word)
+                    && !c.reading.is_empty()
+                    && !c.is_single_key
+                {
+                    let base_ctx = context_key(&before_text);
+                    let next_syl = if base_ctx == SENTINEL {
+                        self.flypy
+                            .confirmed
+                            .get(i + 1)
+                            .and_then(|nx| {
+                                nx.reading.first().or_else(|| nx.decoded_parts.first().and_then(|d| d.reading.first()))
+                            })
+                            .or_else(|| {
+                                (i + 1 == self.flypy.confirmed.len())
+                                    .then(|| self.flypy.decoded.first().and_then(|d| d.reading.first()))
+                                    .flatten()
+                            })
+                            .map(String::as_str)
+                    } else {
+                        None
+                    };
+                    let ctx = record_key(base_ctx, next_syl);
+                    touched.extend(self.learner.teach(&ctx, &c.reading, &c.word, displaced, today));
                 }
                 before_text.push_str(&c.word);
             }

@@ -3,8 +3,8 @@
 //! row of an open run, docs/spec/prediction.md §3.5; everything else about it is as without the mark); `#` lines and blank lines are skipped. The
 //! table is optional: absent, or with any row that breaks a rule, nothing is loaded and the engine is as it was without it.
 
-use crate::learn::is_han;
 use crate::Lexicon;
+use crate::learn::is_han;
 use std::collections::HashMap;
 
 /// The most rows and bytes a table may have.

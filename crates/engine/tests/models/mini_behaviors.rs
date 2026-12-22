@@ -1,4 +1,4 @@
-use super::{lex_dir, lm_dir, Engine, Key, KeyKind, Layout, ResetMode};
+use super::{Engine, Key, KeyKind, Layout, ResetMode, lex_dir, lm_dir};
 use bopomola_engine::engine::{MOD_CONTROL, MOD_SHIFT};
 use std::sync::OnceLock;
 

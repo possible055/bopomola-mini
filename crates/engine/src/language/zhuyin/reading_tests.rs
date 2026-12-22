@@ -53,7 +53,9 @@ fn the_term_is_clipped_at_cap() {
 /// The three sandhi readings cost 0 where the rule would charge them; the same character's other readings and other characters do not.
 #[test]
 fn sandhi_readings_are_free() {
-    let (lex, rd) = mk("ㄧ 一 -1.0\nㄧˊ 一 -5.0\nㄧˋ 一 -4.0\nㄧㄠ 一 -9.0\nㄅㄨˋ 不 -1.0\nㄅㄨˊ 不 -1.0\nㄅㄨ 不 -5.0\nㄧˊ 乙 -5.0\nㄧ 乙 -1.0\n");
+    let (lex, rd) = mk(
+        "ㄧ 一 -1.0\nㄧˊ 一 -5.0\nㄧˋ 一 -4.0\nㄧㄠ 一 -9.0\nㄅㄨˋ 不 -1.0\nㄅㄨˊ 不 -1.0\nㄅㄨ 不 -5.0\nㄧˊ 乙 -5.0\nㄧ 乙 -1.0\n",
+    );
     close(rd.logp(&lex, "ㄧˊ", "一").unwrap(), 0.0);
     close(rd.logp(&lex, "ㄧˋ", "一").unwrap(), 0.0);
     close(rd.logp(&lex, "ㄅㄨˊ", "不").unwrap(), 0.0);
@@ -354,8 +356,7 @@ fn syllable_norm_keeps_an_exempt_pair_at_zero_and_its_syllable_unchanged() {
 /// Singles tie at -1 for every character below; the multi-character words give the masses. 甲 (a, b): m(a) = 10^-1, m(b) = 10^-3, so t(b) = -2 and
 /// t(a) = 0. 乙 (a, b): m(a) = 10^-1, m(b) = 10^-1.5, a deduction of 0.5, under 1: both stay 0. 丙 (a, b, c): the third reading has no word at all and
 /// takes log10(1e-9 / (0.1 + 1e-9)), about -8, the table clips it later. 丁 (a, b) has no multi-character word: all m 0, stays 0.
-const TIES: &str =
-    "a 甲 -1.0\nb 甲 -1.0\na 乙 -1.0\nb 乙 -1.0\na 丙 -1.0\nb 丙 -1.0\nc 丙 -1.0\na 丁 -1.0\nb 丁 -1.0\n\
+const TIES: &str = "a 甲 -1.0\nb 甲 -1.0\na 乙 -1.0\nb 乙 -1.0\na 丙 -1.0\nb 丙 -1.0\nc 丙 -1.0\na 丁 -1.0\nb 丁 -1.0\n\
         a-x 甲戊 -1.0\nb-x 甲戊 -3.0\na-x 乙戊 -1.0\nb-x 乙戊 -1.5\na-x 丙戊 -1.0\nb-x 丙戊 -1.0\nx-x 戊戊 -2.0\n";
 
 fn mass_ratio(m: f64, mx: f64) -> f64 {
@@ -420,8 +421,7 @@ fn a_tone_only_character_is_left_alone() {
 /// not tied (not all t 0) keeps the character out: 一's ㄧㄠ costs -8 in the lexicon, so 一's other readings are not estimated.
 #[test]
 fn exempt_and_sandhi_readings_stay_free() {
-    let base =
-        "ㄅㄨˋ 不 -1.0\nㄅㄨˊ 不 -1.0\nㄈㄡˇ 不 -1.0\nㄅㄨˋ-ㄇ 不戊 -1.0\nㄅㄨˊ-ㄇ 不戊 -4.0\nㄈㄡˇ-ㄇ 不戊 -4.0\n\
+    let base = "ㄅㄨˋ 不 -1.0\nㄅㄨˊ 不 -1.0\nㄈㄡˇ 不 -1.0\nㄅㄨˋ-ㄇ 不戊 -1.0\nㄅㄨˊ-ㄇ 不戊 -4.0\nㄈㄡˇ-ㄇ 不戊 -4.0\n\
                     a 甲 -1.0\nb 甲 -1.0\nc 甲 -1.0\na-x 甲戊 -1.0\nb-x 甲戊 -4.0\nc-x 甲戊 -4.0\n";
     let (lex, rd) = built(base, None, "b\t甲\n");
     // sandhi: ㄅㄨˊ is 0 whatever its mass; the other low-mass reading is estimated

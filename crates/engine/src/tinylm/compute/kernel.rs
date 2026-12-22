@@ -1,5 +1,5 @@
-use crate::tinylm::inference::{mul_checked, Q8_TILE_ROWS};
 use crate::tinylm::Backend;
+use crate::tinylm::inference::{Q8_TILE_ROWS, mul_checked};
 
 /// The kernels of `Backend::Plain` (docs/spec/semantic-rerank.md §2.4). Every one computes the same numbers, bit for bit:
 /// - not transposed: c[i][j] takes a[i][p] * b[p][j] for p = 0, 1, ... in that order, one multiplication and one addition each (no FMA);

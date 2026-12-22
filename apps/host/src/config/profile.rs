@@ -1,4 +1,4 @@
-use bopomola_config::{sanitize_app_profile_name, APP_PROFILES_MAX};
+use bopomola_config::{APP_PROFILES_MAX, sanitize_app_profile_name};
 use bopomola_protocol::ids::BUILTIN_CHAT_APPS;
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, HashMap};
@@ -106,16 +106,12 @@ pub fn resolve_profile(profile_mode: u8, hashed_overrides: &HashMap<u64, u8>, po
             let Some(hash) = policy.identity.app_id_hash else {
                 return PROFILE_FORMAL;
             };
-            if !policy.is_app_container {
-                if let Some(&ov) = hashed_overrides.get(&hash) {
-                    return u32::from(ov);
-                }
+            if !policy.is_app_container
+                && let Some(&ov) = hashed_overrides.get(&hash)
+            {
+                return u32::from(ov);
             }
-            if policy.identity.is_builtin_chat {
-                PROFILE_CHAT
-            } else {
-                PROFILE_FORMAL
-            }
+            if policy.identity.is_builtin_chat { PROFILE_CHAT } else { PROFILE_FORMAL }
         }
     }
 }

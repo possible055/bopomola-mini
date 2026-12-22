@@ -5,8 +5,8 @@ pub use crate::engine::{PredTrace, RerankOutcome, RerankTrace, StretchTrace};
 use crate::flypy::ShuangpinScheme;
 use crate::lm::Profile;
 pub use crate::tinylm::trace::{
-    is_enabled as is_debug_trace_enabled, selected_kernel_name as tinylm_kernel_name,
-    set_enabled as set_debug_trace_enabled, TinyLmTraceStats,
+    TinyLmTraceStats, is_enabled as is_debug_trace_enabled, selected_kernel_name as tinylm_kernel_name,
+    set_enabled as set_debug_trace_enabled,
 };
 use crate::tinylm::{ActiveBackend, Backend, BackendFallback, InferenceBackend, RerankLevel, RerankThreads};
 #[cfg(feature = "bench-isa")]
@@ -182,7 +182,7 @@ impl PartialEq for LiveConfig {
             && self.candidates == other.candidates
             && self.english == other.english
             && self.tolerance == other.tolerance
-            && self.shuangpin.gen() == other.shuangpin.gen()
+            && self.shuangpin.generation() == other.shuangpin.generation()
             && self.rerank == other.rerank
             && self.demote_sensitive == other.demote_sensitive
             && self.profile == other.profile
@@ -304,8 +304,8 @@ impl Engine {
         if old.is_none_or(|o| o.profile != live.profile) {
             self.set_profile(live.profile)?;
         }
-        if old.is_none_or(|o| o.shuangpin.gen() != live.shuangpin.gen())
-            && self.shuangpin_scheme().gen() != live.shuangpin.gen()
+        if old.is_none_or(|o| o.shuangpin.generation() != live.shuangpin.generation())
+            && self.shuangpin_scheme().generation() != live.shuangpin.generation()
         {
             self.apply_shuangpin_scheme(Arc::clone(&live.shuangpin));
         }

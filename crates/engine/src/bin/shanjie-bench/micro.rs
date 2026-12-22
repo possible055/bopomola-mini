@@ -1,8 +1,8 @@
-use crate::cpu::{configure_process, sample_mem, AffinitySpec, HostInfo};
+use crate::cpu::{AffinitySpec, HostInfo, configure_process, sample_mem};
 use crate::json::{JsonArr, JsonObj};
 use crate::{
-    asset_mode_str, cv_pct, default_data_root, default_dll_path, file_sha256_opt, median_f64, parse_asset_mode,
-    parse_isa, parse_threads, threads_count, write_json_output, BackendKind, SCHEMA_VERSION,
+    BackendKind, SCHEMA_VERSION, asset_mode_str, cv_pct, default_data_root, default_dll_path, file_sha256_opt,
+    median_f64, parse_asset_mode, parse_isa, parse_threads, threads_count, write_json_output,
 };
 use bopomola_engine::engine::AssetMode;
 use bopomola_engine::tinylm::{BenchScratch, IsaOverride, LinearOp, RerankThreads, TinyLm};

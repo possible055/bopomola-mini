@@ -1,9 +1,9 @@
-use crate::learn::SENTINEL;
-use crate::tinylm::inference::{forget_pred_in, PredCache, Scratch, ScratchLoan, WeightScratch, WeightScratchLoan};
-use crate::tinylm::load::TinyLm;
-use crate::tinylm::rerank::learning::{Learning, GAMMA_SPLIT};
-use crate::tinylm::{valid_params, Backend, TinyLmError, TOPK};
 use crate::ManualSet;
+use crate::learn::SENTINEL;
+use crate::tinylm::inference::{PredCache, Scratch, ScratchLoan, WeightScratch, WeightScratchLoan, forget_pred_in};
+use crate::tinylm::load::TinyLm;
+use crate::tinylm::rerank::learning::{GAMMA_SPLIT, Learning};
+use crate::tinylm::{Backend, TOPK, TinyLmError, valid_params};
 
 impl TinyLm {
     /// The S7a rerank of one n-best list, the one rule the CLI measures and the engine will use: the first `TOPK` candidates,
@@ -394,11 +394,7 @@ pub fn pick_masked_penalized(
             (best, best_s) = (i, s);
         }
     }
-    if best_s - s0 >= delta {
-        best
-    } else {
-        0
-    }
+    if best_s - s0 >= delta { best } else { 0 }
 }
 
 #[allow(clippy::too_many_arguments)]

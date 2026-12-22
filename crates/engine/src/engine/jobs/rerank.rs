@@ -6,9 +6,9 @@ use crate::engine::flypy::{FlypyCandView, FlypyDecodedWord};
 use crate::engine::{Engine, EngineError, Layout, Output};
 use crate::lm::Profile;
 use crate::tinylm::trace::{self as tl_trace, TinyLmTraceStats};
-use crate::tinylm::{fused_scores_and_eligible, Learning, RerankLevel, TinyLm, TinyLmError, TOPK};
-use std::sync::atomic::{AtomicU64, Ordering};
+use crate::tinylm::{Learning, RerankLevel, TOPK, TinyLm, TinyLmError, fused_scores_and_eligible};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 /// docs/spec/semantic-rerank.md §6.2: one counter for the whole process, so a job of one engine never matches another engine, nor an engine

@@ -1,8 +1,8 @@
 use crate::lm::{CappedLexicon, Lm};
 use crate::predict::index::core::{FirstBodyLeafMask, Hit, IndexCore};
-use crate::predict::index::storage::{buckets, Ent, EntsView, U32View, ENT_BYTES};
-use crate::predict::lpz::{LayerLpz, LEAF_MULTI, LEAF_NONE, NO_ENT};
-use crate::predict::{parse_syl, syl_in, Syl};
+use crate::predict::index::storage::{ENT_BYTES, Ent, EntsView, U32View, buckets};
+use crate::predict::lpz::{LEAF_MULTI, LEAF_NONE, LayerLpz, NO_ENT};
+use crate::predict::{Syl, parse_syl, syl_in};
 use crate::{KeyIds, Lexicon, WordBuf};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -442,11 +442,7 @@ impl<'i> Merge<'i> {
                         let (mut left, mut right) = (lo + 1, hi);
                         while left < right {
                             let mid = (left + right) / 2;
-                            if before(mid) {
-                                left = mid + 1
-                            } else {
-                                right = mid
-                            }
+                            if before(mid) { left = mid + 1 } else { right = mid }
                         }
                         end = left;
                     }
@@ -659,12 +655,12 @@ impl Index {
                 }
             }
         }
-        if let Some(l) = self.layer.as_ref().filter(|l| l.lpz.has_wid(wid)) {
-            if let Some(i) = l.lpz.of_wid(wid).next() {
-                let h = Hit(l.ents[i as usize], true);
-                if best.is_none_or(|b| h.0.lp > b.0.lp) {
-                    best = Some(h);
-                }
+        if let Some(l) = self.layer.as_ref().filter(|l| l.lpz.has_wid(wid))
+            && let Some(i) = l.lpz.of_wid(wid).next()
+        {
+            let h = Hit(l.ents[i as usize], true);
+            if best.is_none_or(|b| h.0.lp > b.0.lp) {
+                best = Some(h);
             }
         }
         best.map(|h| (self.hword(h).to_string(), h.0.lp, self.reading_names(h)))

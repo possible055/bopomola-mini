@@ -1,8 +1,8 @@
-use crate::engine::composition::{Pred, EN_WORD_KEY};
+use crate::engine::composition::{EN_WORD_KEY, Pred};
 use crate::engine::english::english_writing;
-use crate::engine::zhuyin::{full_width, DigitAlt};
+use crate::engine::zhuyin::{DigitAlt, full_width};
 use crate::engine::{Engine, GRID_ROWS, PAGE_SIZE, WIN_EXPAND_PAGE};
-use crate::learn::{digit_of, english_of, is_space_unit, Learner, EN_PREFIX, NEWWORD_MAX, NEWWORD_MIN, PUNCT_PREFIX};
+use crate::learn::{EN_PREFIX, Learner, NEWWORD_MAX, NEWWORD_MIN, PUNCT_PREFIX, digit_of, english_of, is_space_unit};
 use std::collections::{HashMap, HashSet};
 
 pub(in crate::engine) struct Cands {
@@ -179,11 +179,11 @@ impl Engine {
                 list.push((d.to_string(), 1));
                 list.push((full_width(d).to_string(), 1));
                 let mut c = Cands::new(Vec::new(), self.cand_vertical, self.key_scheme == 1, self.vertical_expand);
-                if anchor_start.is_none() || self.cursor == self.syls.len() {
-                    if let Some((n, syl, word)) = self.digit_syllable_alt(touching + 1) {
-                        list.push((word, 1));
-                        c.dalt = Some(DigitAlt::Syllable { n, syl });
-                    }
+                if (anchor_start.is_none() || self.cursor == self.syls.len())
+                    && let Some((n, syl, word)) = self.digit_syllable_alt(touching + 1)
+                {
+                    list.push((word, 1));
+                    c.dalt = Some(DigitAlt::Syllable { n, syl });
                 }
                 c.list = list;
                 c.rows = rows;

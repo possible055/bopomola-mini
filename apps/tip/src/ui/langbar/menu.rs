@@ -1,19 +1,19 @@
 use crate::com::service::TextService;
 use bopomola_protocol::{
-    ClientConfig, MenuAction, APP_CHAT_CHAT, APP_CHAT_HIDDEN, LEARNING_STATUS_CANNOT_SAVE, LEARNING_STATUS_UNAVAILABLE,
+    APP_CHAT_CHAT, APP_CHAT_HIDDEN, ClientConfig, LEARNING_STATUS_CANNOT_SAVE, LEARNING_STATUS_UNAVAILABLE, MenuAction,
     PACK_ACG, PACK_ACGMEME, PACK_ASTRO, PACK_BEAUTY, PACK_IT, PACK_LEGAL, PACK_MEDICAL, PACK_MEME, PACK_QUOTES,
 };
 use std::cell::Cell;
-use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HWND, POINT};
-use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreatePopupMenu, CreateWindowExW, DestroyMenu, DestroyWindow, GetWindowThreadProcessId, InsertMenuItemW, IsWindow,
-    HMENU, MENUITEMINFOW, MFS_CHECKED, MFS_ENABLED, MFS_GRAYED, MFS_UNCHECKED, MFT_SEPARATOR, MFT_STRING, MIIM_FTYPE,
-    MIIM_ID, MIIM_STATE, MIIM_STRING, WS_EX_TOOLWINDOW, WS_POPUP,
+    CreatePopupMenu, CreateWindowExW, DestroyMenu, DestroyWindow, GetWindowThreadProcessId, HMENU, InsertMenuItemW,
+    IsWindow, MENUITEMINFOW, MFS_CHECKED, MFS_ENABLED, MFS_GRAYED, MFS_UNCHECKED, MFT_SEPARATOR, MFT_STRING,
+    MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_STRING, WS_EX_TOOLWINDOW, WS_POPUP,
 };
+use windows::core::{PCWSTR, PWSTR, w};
 use windows_core::ComObject;
 
 pub use crate::token::SYSTEM_RID;
@@ -430,10 +430,10 @@ fn is_current_thread_window(hwnd: HWND) -> bool {
 /// Chooses a current-thread owner `HWND` for `TrackPopupMenuEx`, falling back to a transient
 /// 0x0 hidden `WS_POPUP | WS_EX_TOOLWINDOW` `STATIC` window (never `HWND_MESSAGE`).
 pub(super) fn resolve_popup_owner(svc: Option<&ComObject<TextService>>) -> Option<(HWND, Option<HwndGuard>)> {
-    if let Some(h) = svc.and_then(|s| s.popup_owner_hwnd()) {
-        if is_current_thread_window(h) {
-            return Some((h, None));
-        }
+    if let Some(h) = svc.and_then(|s| s.popup_owner_hwnd())
+        && is_current_thread_window(h)
+    {
+        return Some((h, None));
     }
     // SAFETY: thread-local focus window query.
     let focus = unsafe { GetFocus() };

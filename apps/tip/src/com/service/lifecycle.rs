@@ -1,9 +1,9 @@
-use super::keyboard::rules::{decide_openclose_change, should_preserve_simplified_hotkey, OpenCloseAction};
+use super::keyboard::rules::{OpenCloseAction, decide_openclose_change, should_preserve_simplified_hotkey};
 use super::mode::{
     GUID_PRESERVEDKEY_SIMPLIFIED, GUID_PRESERVEDKEY_SIMPLIFIED_UP, SIMPLIFIED_PRESERVED_KEY,
     SIMPLIFIED_PRESERVED_KEY_UP,
 };
-use super::{ctx_id, keyboard_elsewhere_now, TextService_Impl};
+use super::{TextService_Impl, ctx_id, keyboard_elsewhere_now};
 use crate::document::display::{DisplayEnum, DisplayInfo};
 use crate::document::doc;
 use crate::guard;
@@ -15,16 +15,16 @@ use crate::ui::candidate as cand;
 use crate::ui::modehint;
 use std::cell::Cell;
 use windows::Win32::Foundation::E_INVALIDARG;
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::TextServices::{
-    CLSID_TF_CategoryMgr, IEnumTfDisplayAttributeInfo, ITfCategoryMgr, ITfCompartmentEventSink,
-    ITfCompartmentEventSink_Impl, ITfCompartmentMgr, ITfDisplayAttributeInfo, ITfDisplayAttributeProvider_Impl,
-    ITfDocumentMgr, ITfKeyEventSink, ITfKeystrokeMgr, ITfLangBarItem, ITfLangBarItemButton, ITfLangBarItemMgr,
-    ITfSource, ITfTextInputProcessorEx_Impl, ITfTextInputProcessor_Impl, ITfThreadFocusSink, ITfThreadMgr,
-    ITfThreadMgrEventSink, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, TF_TMAE_SECUREMODE,
+    CLSID_TF_CategoryMgr, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, IEnumTfDisplayAttributeInfo, ITfCategoryMgr,
+    ITfCompartmentEventSink, ITfCompartmentEventSink_Impl, ITfCompartmentMgr, ITfDisplayAttributeInfo,
+    ITfDisplayAttributeProvider_Impl, ITfDocumentMgr, ITfKeyEventSink, ITfKeystrokeMgr, ITfLangBarItem,
+    ITfLangBarItemButton, ITfLangBarItemMgr, ITfSource, ITfTextInputProcessor_Impl, ITfTextInputProcessorEx_Impl,
+    ITfThreadFocusSink, ITfThreadMgr, ITfThreadMgrEventSink, TF_TMAE_SECUREMODE,
 };
-use windows_core::{Error, IUnknown, IUnknownImpl, Interface, Ref, Result, GUID};
+use windows_core::{Error, GUID, IUnknown, IUnknownImpl, Interface, Ref, Result};
 
 impl TextService_Impl {
     fn activate(&self, ptim: Ref<'_, ITfThreadMgr>, tid: u32, flags: u32) -> Result<()> {
@@ -84,17 +84,14 @@ impl TextService_Impl {
             self.atom_active.set(cats.RegisterGUID(&DISPLAY_ATTR_ACTIVE)?);
             self.set_open_val(mgr, tid, true);
             self.last_openclose.set(true);
-            if let Ok(cm) = mgr.cast::<ITfCompartmentMgr>() {
-                if let Ok(comp) = cm.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE) {
-                    if let Ok(oc_src) = comp.cast::<ITfSource>() {
-                        if let Ok(sink) = self.to_interface::<ITfCompartmentEventSink>().cast::<IUnknown>() {
-                            if let Ok(cookie) = oc_src.AdviseSink(&ITfCompartmentEventSink::IID, &sink) {
-                                *self.openclose_source.borrow_mut() = Some(oc_src);
-                                self.openclose_cookie.set(Some(cookie));
-                            }
-                        }
-                    }
-                }
+            if let Ok(cm) = mgr.cast::<ITfCompartmentMgr>()
+                && let Ok(comp) = cm.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)
+                && let Ok(oc_src) = comp.cast::<ITfSource>()
+                && let Ok(sink) = self.to_interface::<ITfCompartmentEventSink>().cast::<IUnknown>()
+                && let Ok(cookie) = oc_src.AdviseSink(&ITfCompartmentEventSink::IID, &sink)
+            {
+                *self.openclose_source.borrow_mut() = Some(oc_src);
+                self.openclose_cookie.set(Some(cookie));
             }
         }
         Ok(())
@@ -147,10 +144,11 @@ impl TextService_Impl {
         if !self.active.get() || self.comp.borrow().is_some() || client::has_pending_key() {
             return;
         }
-        if self.keyboard_open() && self.focused_dim().is_some_and(|d| self.is_ascii_dim(&d)) {
-            if let Some(mgr) = self.thread_mgr.borrow().clone() {
-                self.set_open_val(&mgr, self.tid.get(), false);
-            }
+        if self.keyboard_open()
+            && self.focused_dim().is_some_and(|d| self.is_ascii_dim(&d))
+            && let Some(mgr) = self.thread_mgr.borrow().clone()
+        {
+            self.set_open_val(&mgr, self.tid.get(), false);
         }
     }
 
@@ -195,13 +193,13 @@ impl TextService_Impl {
         let mgr = self.thread_mgr.borrow().clone();
         let old_langbar = self.langbar.borrow_mut().take();
         if let Some(btn) = old_langbar {
-            if let Some(mgr_ref) = mgr.as_ref() {
-                if let Ok(lbm) = mgr_ref.cast::<ITfLangBarItemMgr>() {
-                    let item: ITfLangBarItem = btn.to_interface::<ITfLangBarItemButton>().into();
-                    // SAFETY: live `ITfLangBarItemMgr` and live COM `ITfLangBarItem`; zero `RefCell` borrows held.
-                    unsafe {
-                        let _ = lbm.RemoveItem(&item);
-                    }
+            if let Some(mgr_ref) = mgr.as_ref()
+                && let Ok(lbm) = mgr_ref.cast::<ITfLangBarItemMgr>()
+            {
+                let item: ITfLangBarItem = btn.to_interface::<ITfLangBarItemButton>().into();
+                // SAFETY: live `ITfLangBarItemMgr` and live COM `ITfLangBarItem`; zero `RefCell` borrows held.
+                unsafe {
+                    let _ = lbm.RemoveItem(&item);
                 }
             }
             btn.detach();
@@ -219,20 +217,20 @@ impl TextService_Impl {
             }
             let unpreserve_down = self.simplified_key_preserved.replace(false);
             let unpreserve_up = self.simplified_key_up_preserved.replace(false);
-            if unpreserve_down || unpreserve_up {
-                if let Ok(ks) = mgr.cast::<ITfKeystrokeMgr>() {
-                    if unpreserve_up {
-                        let _ = ks.UnpreserveKey(&GUID_PRESERVEDKEY_SIMPLIFIED_UP, &SIMPLIFIED_PRESERVED_KEY_UP);
-                    }
-                    if unpreserve_down {
-                        let _ = ks.UnpreserveKey(&GUID_PRESERVEDKEY_SIMPLIFIED, &SIMPLIFIED_PRESERVED_KEY);
-                    }
+            if (unpreserve_down || unpreserve_up)
+                && let Ok(ks) = mgr.cast::<ITfKeystrokeMgr>()
+            {
+                if unpreserve_up {
+                    let _ = ks.UnpreserveKey(&GUID_PRESERVEDKEY_SIMPLIFIED_UP, &SIMPLIFIED_PRESERVED_KEY_UP);
+                }
+                if unpreserve_down {
+                    let _ = ks.UnpreserveKey(&GUID_PRESERVEDKEY_SIMPLIFIED, &SIMPLIFIED_PRESERVED_KEY);
                 }
             }
-            if self.key_sink_on.replace(false) {
-                if let Ok(ks) = mgr.cast::<ITfKeystrokeMgr>() {
-                    let _ = ks.UnadviseKeyEventSink(self.tid.get());
-                }
+            if self.key_sink_on.replace(false)
+                && let Ok(ks) = mgr.cast::<ITfKeystrokeMgr>()
+            {
+                let _ = ks.UnadviseKeyEventSink(self.tid.get());
             }
         }
     }
@@ -329,10 +327,10 @@ impl ITfCompartmentEventSink_Impl for TextService_Impl {
                     if let Some(d) = self.focused_dim() {
                         let _ = self.remove_ascii_dim(&d);
                         // SAFETY: live `ITfDocumentMgr`; zero `RefCell` borrows held.
-                        if let Ok(ctx) = unsafe { d.GetTop() } {
-                            if Self::context_usable(&ctx) {
-                                self.show_idle_mode_hint(&ctx, false);
-                            }
+                        if let Ok(ctx) = unsafe { d.GetTop() }
+                            && Self::context_usable(&ctx)
+                        {
+                            self.show_idle_mode_hint(&ctx, false);
                         }
                     }
                     self.idle_hint.borrow_mut().on_toggle_shown(client::now_ms());
@@ -341,10 +339,10 @@ impl ITfCompartmentEventSink_Impl for TextService_Impl {
                 OpenCloseAction::EnglishIdle => {
                     if let Some(d) = self.take_external_close(thread_unfocused) {
                         // SAFETY: live `ITfDocumentMgr`; zero `RefCell` borrows held.
-                        if let Ok(ctx) = unsafe { d.GetTop() } {
-                            if Self::context_usable(&ctx) {
-                                self.show_idle_mode_hint(&ctx, true);
-                            }
+                        if let Ok(ctx) = unsafe { d.GetTop() }
+                            && Self::context_usable(&ctx)
+                        {
+                            self.show_idle_mode_hint(&ctx, true);
                         }
                         self.idle_hint.borrow_mut().on_toggle_shown(client::now_ms());
                     }

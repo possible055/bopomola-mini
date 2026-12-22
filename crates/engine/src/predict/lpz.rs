@@ -1,6 +1,6 @@
 use crate::lm::Lm;
 use crate::predict::index::{Ent, EntsView, Hit, Index, IndexCore, IndexLayer, PrefixesView, U32View};
-use crate::predict::{syl_in, PagedF64, PagedU32, Syl};
+use crate::predict::{PagedF64, PagedU32, Syl, syl_in};
 use std::collections::HashMap;
 
 /// `LpzCore::first_by_wix`, `pos_by_wid`: the word has no entry.
@@ -584,10 +584,8 @@ impl Index {
         let mut pos = first;
         loop {
             let dead = self.layer.as_ref().is_some_and(|l| l.dead_ents[pos as usize / 64] >> (pos % 64) & 1 == 1);
-            if !dead {
-                if let Some(lp) = self.first_syllable_lp(Hit(self.core.ents.get(pos as usize), false), p) {
-                    return Some(lp);
-                }
+            if !dead && let Some(lp) = self.first_syllable_lp(Hit(self.core.ents.get(pos as usize), false), p) {
+                return Some(lp);
             }
             pos = self.core.lpz.next(pos)?;
         }
@@ -612,10 +610,10 @@ impl Index {
                 best = self.core_lp_from(c.pos_by_wid[wid as usize], leaf_ok, v & LEAF_MULTI != 0, pid);
             }
         }
-        if let Some(l) = self.layer.as_ref().filter(|l| l.lpz.has_wid(wid)) {
-            if let Some(x) = self.layer_lp(l, l.lpz.of_wid(wid), p) {
-                best = Some(best.map_or(x, |b: f64| b.max(x)));
-            }
+        if let Some(l) = self.layer.as_ref().filter(|l| l.lpz.has_wid(wid))
+            && let Some(x) = self.layer_lp(l, l.lpz.of_wid(wid), p)
+        {
+            best = Some(best.map_or(x, |b: f64| b.max(x)));
         }
         best
     }
@@ -632,10 +630,10 @@ impl Index {
         let mut push = |this: &Index, h: Hit| {
             if let Some(y) = this.hsyl_ids(h).first().and_then(|s| this.syl(s)) {
                 for j in 1..=y.chars.len() {
-                    if let Some(pid) = this.pid(&y.chars[..j]) {
-                        if !out.contains(&pid) {
-                            out.push(pid);
-                        }
+                    if let Some(pid) = this.pid(&y.chars[..j])
+                        && !out.contains(&pid)
+                    {
+                        out.push(pid);
                     }
                 }
             }

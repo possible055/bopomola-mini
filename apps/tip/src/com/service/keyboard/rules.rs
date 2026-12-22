@@ -1,5 +1,5 @@
 use crate::input::cjk_spacing;
-use crate::input::keys::{self, map_key, may_eat, may_eat_either, Key, Mods};
+use crate::input::keys::{self, Key, Mods, map_key, may_eat, may_eat_either};
 use crate::link::client;
 use bopomola_protocol::ClientConfig;
 use std::cell::Cell;

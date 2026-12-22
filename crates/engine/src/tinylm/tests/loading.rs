@@ -1,10 +1,10 @@
 use std::path::Path;
 
-use super::fixtures::{bits, header_v1, random_file, random_file_dims, shipped_sjtl, zero_file, Store};
+use super::fixtures::{Store, bits, header_v1, random_file, random_file_dims, shipped_sjtl, zero_file};
 use crate::lm::{Lm, Profile};
 use crate::tinylm::load::sjtl_len;
 use crate::tinylm::rerank::colloquial;
-use crate::tinylm::{Backend, TinyLm, TinyLmError, HEADER, HEADER_V6, MAX_CTX, MAX_D, MAX_FILE, MAX_LAYERS, MAX_V};
+use crate::tinylm::{Backend, HEADER, HEADER_V6, MAX_CTX, MAX_D, MAX_FILE, MAX_LAYERS, MAX_V, TinyLm, TinyLmError};
 
 /// docs/spec/semantic-rerank.md §2.2: a header past any bound is `Format` even when the length matches it; at the bound it parses
 /// (so the length helper is right and only the bound rejects).

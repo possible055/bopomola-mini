@@ -1,7 +1,7 @@
-use super::rerank::Owner;
 use super::InputService;
-use crate::debug_trace::sysinfo::{sample_process_resources, ProcessResources, ThreadCpu};
-use crate::debug_trace::{sample_cpu, ActionTraceEvent, KeyTraceEvent, PollTraceEvent};
+use super::rerank::Owner;
+use crate::debug_trace::sysinfo::{ProcessResources, ThreadCpu, sample_process_resources};
+use crate::debug_trace::{ActionTraceEvent, KeyTraceEvent, PollTraceEvent, sample_cpu};
 use bopomola_engine::lm::Profile;
 use bopomola_protocol::Out;
 use std::time::Instant;

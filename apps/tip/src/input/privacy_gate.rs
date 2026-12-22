@@ -1,8 +1,8 @@
 use windows::Win32::Foundation::{E_FAIL, E_NOTIMPL, HWND, S_OK};
 use windows::Win32::UI::TextServices::{
-    ITfContext, ITfRange, IS_ALPHANUMERIC_PIN, IS_ALPHANUMERIC_PIN_SET, IS_EMAILNAME_OR_ADDRESS,
-    IS_EMAIL_SMTPEMAILADDRESS, IS_EMAIL_USERNAME, IS_LOGINNAME, IS_NUMERIC_PASSWORD, IS_NUMERIC_PIN, IS_PASSWORD,
-    IS_PRIVATE,
+    IS_ALPHANUMERIC_PIN, IS_ALPHANUMERIC_PIN_SET, IS_EMAIL_SMTPEMAILADDRESS, IS_EMAIL_USERNAME,
+    IS_EMAILNAME_OR_ADDRESS, IS_LOGINNAME, IS_NUMERIC_PASSWORD, IS_NUMERIC_PIN, IS_PASSWORD, IS_PRIVATE, ITfContext,
+    ITfRange,
 };
 use windows::Win32::UI::WindowsAndMessaging::ES_PASSWORD;
 
@@ -154,11 +154,7 @@ pub fn classify_scopes(scopes: &[i32]) -> ScopeVerdict {
 ///   (`ScopeVerdict::NORMAL`; still protected by `TF_TMAE_SECUREMODE`, process image gate, host token gate, and `ES_PASSWORD`).
 /// - Any other HRESULT (`E_FAIL`, `TF_E_DISCONNECTED`, `TF_E_NOLOCK`, `E_OUTOFMEMORY`, etc.) -> `ScopeVerdict::FAIL_CLOSED`.
 pub fn classify_get_app_property_err(hresult: i32) -> ScopeVerdict {
-    if matches!(hresult, HRESULT_S_OK | HRESULT_E_NOTIMPL) {
-        ScopeVerdict::NORMAL
-    } else {
-        ScopeVerdict::FAIL_CLOSED
-    }
+    if matches!(hresult, HRESULT_S_OK | HRESULT_E_NOTIMPL) { ScopeVerdict::NORMAL } else { ScopeVerdict::FAIL_CLOSED }
 }
 
 /// Classifies an `Err` HRESULT returned by the initial `ITfReadOnlyProperty::GetValue(ec, range)`.
@@ -259,11 +255,7 @@ pub fn classify_edit_kind(class_name: &[u16], style: u32) -> HwndEditKind {
             HwndEditKind::Other
         }
     } else if matches_ascii_ci(class_name, "edit") {
-        if (style & ES_PASSWORD_STYLE) != 0 {
-            HwndEditKind::Password
-        } else {
-            HwndEditKind::Other
-        }
+        if (style & ES_PASSWORD_STYLE) != 0 { HwndEditKind::Password } else { HwndEditKind::Other }
     } else {
         HwndEditKind::Other
     }
@@ -272,7 +264,7 @@ pub fn classify_edit_kind(class_name: &[u16], style: u32) -> HwndEditKind {
 /// Classifies a Win32 `HWND` via read-only `GetClassNameW` and `GetWindowLongW(GWL_STYLE)`.
 /// NEVER calls `SendMessage`.
 pub fn classify_hwnd_edit(hwnd: HWND) -> HwndEditKind {
-    use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowLongW, GWL_STYLE};
+    use windows::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetClassNameW, GetWindowLongW};
 
     if hwnd.0.is_null() {
         return HwndEditKind::Other;
@@ -327,7 +319,7 @@ pub fn hwnd_is_edit_password(hwnd: HWND) -> bool {
 /// `ec` is the cookie of the running edit session and `range` belongs to `ctx`.
 pub unsafe fn sample_range(ec: u32, ctx: &ITfContext, range: &ITfRange, allow_e_fail: bool) -> ScopeVerdict {
     use windows::Win32::System::Com::CoTaskMemFree;
-    use windows::Win32::UI::TextServices::{ITfInputScope, InputScope, GUID_PROP_INPUTSCOPE, TF_ANCHOR_START};
+    use windows::Win32::UI::TextServices::{GUID_PROP_INPUTSCOPE, ITfInputScope, InputScope, TF_ANCHOR_START};
     use windows_core::Interface;
 
     struct CoTaskMemGuard<T>(*mut T);

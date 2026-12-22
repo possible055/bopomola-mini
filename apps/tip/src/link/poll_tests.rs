@@ -69,7 +69,7 @@ impl World {
     fn host(&mut self, acked: u64) -> Asked {
         match &self.snapshot {
             Some((id, out)) if *id != acked => {
-                return Asked::Snapshot { snap: *id, out: out.clone(), pending: true, pred_pending: false }
+                return Asked::Snapshot { snap: *id, out: out.clone(), pending: true, pred_pending: false };
             }
             _ => self.snapshot = None,
         }

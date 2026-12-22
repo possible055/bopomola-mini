@@ -1,11 +1,11 @@
 //! Everything that touches the TSF document (docs/spec/windows-tip.md §3.7): edit sessions, the composition range, the underline
 //! attribute, the selection. The functions take the edit cookie `ec` of a session that is already running.
-use super::layout_retry::{effective_preedit_plan, DocEditPlan};
+use super::layout_retry::{DocEditPlan, effective_preedit_plan};
 use crate::guard;
 use crate::input::cjk_spacing::{self, LastCharKind};
 use crate::input::leftctx;
 use crate::input::privacy_gate;
-use crate::tsf::{same_com_identity, SelGuard};
+use crate::tsf::{SelGuard, same_com_identity};
 use bopomola_protocol::Out;
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -13,12 +13,12 @@ use std::mem::ManuallyDrop;
 use std::ptr;
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::TextServices::{
-    ITfComposition, ITfCompositionSink, ITfContext, ITfContextComposition, ITfEditSession, ITfEditSession_Impl,
-    ITfInsertAtSelection, ITfRange, GUID_PROP_ATTRIBUTE, INSERT_TEXT_AT_SELECTION_FLAGS, TF_AE_NONE, TF_ANCHOR_END,
-    TF_ANCHOR_START, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_DEFAULT_SELECTION, TF_ES_ASYNCDONTCARE, TF_ES_READ,
-    TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY, TF_SELECTION, TF_SELECTIONSTYLE,
+    GUID_PROP_ATTRIBUTE, INSERT_TEXT_AT_SELECTION_FLAGS, ITfComposition, ITfCompositionSink, ITfContext,
+    ITfContextComposition, ITfEditSession, ITfEditSession_Impl, ITfInsertAtSelection, ITfRange, TF_AE_NONE,
+    TF_ANCHOR_END, TF_ANCHOR_START, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_DEFAULT_SELECTION, TF_ES_ASYNCDONTCARE,
+    TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY, TF_SELECTION, TF_SELECTIONSTYLE,
 };
-use windows_core::{implement, Interface, Result};
+use windows_core::{Interface, Result, implement};
 
 /// The composition this TIP instance opened, with the context it lives in.
 #[derive(Clone)]
@@ -192,11 +192,7 @@ pub(crate) unsafe fn sub_range(ec: u32, range: &ITfRange, start: u32, len: u32) 
         let mut moved = 0i32;
         sub.ShiftEnd(ec, end_off, &mut moved, ptr::null()).ok()?;
         sub.ShiftStart(ec, start_off, &mut moved, ptr::null()).ok()?;
-        if sub.IsEmpty(ec).is_ok_and(|empty| !empty.as_bool()) {
-            Some(sub)
-        } else {
-            None
-        }
+        if sub.IsEmpty(ec).is_ok_and(|empty| !empty.as_bool()) { Some(sub) } else { None }
     }
 }
 
@@ -213,13 +209,13 @@ unsafe fn apply_attrs(ec: u32, ctx: &ITfContext, range: &ITfRange, atoms: Atoms,
     unsafe {
         let prop = ctx.GetProperty(&GUID_PROP_ATTRIBUTE)?;
         prop.SetValue(ec, range, &VARIANT::from(atoms.composing as i32))?;
-        if let Some((start, len)) = highlight_span(out) {
-            if atoms.active != 0 {
-                return match sub_range(ec, range, start, len) {
-                    Some(sub) => Ok(prop.SetValue(ec, &sub, &VARIANT::from(atoms.active as i32)).is_ok()),
-                    None => Ok(false),
-                };
-            }
+        if let Some((start, len)) = highlight_span(out)
+            && atoms.active != 0
+        {
+            return match sub_range(ec, range, start, len) {
+                Some(sub) => Ok(prop.SetValue(ec, &sub, &VARIANT::from(atoms.active as i32)).is_ok()),
+                None => Ok(false),
+            };
         }
         Ok(true)
     }
@@ -449,10 +445,10 @@ pub fn apply(
                 // Stale composition (context mismatch or invalidated range, e.g. Excel Ready->Edit bounce):
                 // clear slot, best-effort end only if same `ctx`, and start a fresh composition on `ctx`.
                 let _ = slot.borrow_mut().take();
-                if let Some(old) = stale {
-                    if same_com_identity(&old.ctx, ctx) {
-                        let _ = end_composition(ec, &old);
-                    }
+                if let Some(old) = stale
+                    && same_com_identity(&old.ctx, ctx)
+                {
+                    let _ = end_composition(ec, &old);
                 }
                 let fresh = start_composition(ec, ctx, sink)?;
                 *slot.borrow_mut() = Some(fresh.clone());
@@ -481,19 +477,19 @@ pub fn apply(
         let _ = c;
     } else {
         let open = slot.borrow_mut().take();
-        if let Some(c) = open {
-            if same_com_identity(&c.ctx, ctx) {
-                // SAFETY: `c.ctx` verified identical to `ctx` inside edit session `ec`.
-                if let Ok(range) = unsafe { c.composition.GetRange() } {
-                    ending(ec, &c, || unsafe {
-                        clear_attr(ec, &c.ctx, &range);
-                        range.SetText(ec, 0, &[])?;
-                        c.composition.EndComposition(ec)
-                    })?;
-                } else {
-                    // Range already invalidated on `ctx`: best-effort end without failing `doc::apply`.
-                    let _ = end_composition(ec, &c);
-                }
+        if let Some(c) = open
+            && same_com_identity(&c.ctx, ctx)
+        {
+            // SAFETY: `c.ctx` verified identical to `ctx` inside edit session `ec`.
+            if let Ok(range) = unsafe { c.composition.GetRange() } {
+                ending(ec, &c, || unsafe {
+                    clear_attr(ec, &c.ctx, &range);
+                    range.SetText(ec, 0, &[])?;
+                    c.composition.EndComposition(ec)
+                })?;
+            } else {
+                // Range already invalidated on `ctx`: best-effort end without failing `doc::apply`.
+                let _ = end_composition(ec, &c);
             }
         }
     }

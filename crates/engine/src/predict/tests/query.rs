@@ -1,10 +1,10 @@
+use crate::Lexicon;
 use crate::lm::{CappedLexicon, Lm};
 use crate::predict::lpz::LayerLpz;
 use crate::predict::{
-    compat_words, predict_capped, predict_english_capped, units_of, Ent, Ents, Index, LpzCore, Mode, PagedF64,
-    PagedU32, Unit,
+    Ent, Ents, Index, LpzCore, Mode, PagedF64, PagedU32, Unit, compat_words, predict_capped, predict_english_capped,
+    units_of,
 };
-use crate::Lexicon;
 use std::collections::HashSet;
 use std::sync::Arc;
 

@@ -1,6 +1,6 @@
 use crate::engine::composition::Pred;
 use crate::engine::english::english_writing;
-use crate::engine::{Engine, EngineError, Key, Layout, Output, ResetMode, MAX_SYLLABLES, MS_MAX_SYLLABLES};
+use crate::engine::{Engine, EngineError, Key, Layout, MAX_SYLLABLES, MS_MAX_SYLLABLES, Output, ResetMode};
 
 impl Engine {
     /// The output of a key or pick that chose a candidate: the commit of the unit that reaches `MAX_SYLLABLES` (a digit alternative, a row item, a short word), or the
@@ -28,11 +28,7 @@ impl Engine {
     }
 
     pub(in crate::engine) fn unit_cap(&self) -> usize {
-        if self.key_scheme == 1 {
-            MS_MAX_SYLLABLES + 1
-        } else {
-            MAX_SYLLABLES
-        }
+        if self.key_scheme == 1 { MS_MAX_SYLLABLES + 1 } else { MAX_SYLLABLES }
     }
 
     pub(in crate::engine) fn clear_pend(&mut self) {

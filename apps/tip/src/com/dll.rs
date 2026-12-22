@@ -4,26 +4,27 @@ use crate::guids::{CLSID_SHANJIE, LANGID_ZH_TW, PROFILE_NAME, PROFILE_SHANJIE};
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
-use windows::core::{BOOL, GUID, HRESULT, PCWSTR};
 use windows::Win32::Foundation::{
-    CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
-    E_POINTER, HINSTANCE, HMODULE, S_FALSE, S_OK, TRUE, WIN32_ERROR,
+    CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_POINTER, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND,
+    ERROR_SUCCESS, HINSTANCE, HMODULE, S_FALSE, S_OK, TRUE, WIN32_ERROR,
 };
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, IClassFactory, IClassFactory_Impl, CLSCTX_INPROC_SERVER,
-    COINIT_APARTMENTTHREADED,
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize, IClassFactory,
+    IClassFactory_Impl,
 };
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
-    KEY_WOW64_32KEY, KEY_WOW64_64KEY, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_OPTION_OPEN_LINK, REG_SAM_FLAGS, REG_SZ,
+    HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY, KEY_WRITE, REG_OPTION_NON_VOLATILE,
+    REG_OPTION_OPEN_LINK, REG_SAM_FLAGS, REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegOpenKeyExW,
+    RegSetValueExW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::HKL;
 use windows::Win32::UI::TextServices::{
-    CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, ITfCategoryMgr, ITfInputProcessorProfileMgr,
-    ITfInputProcessorProfiles, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER, GUID_TFCAT_TIPCAP_COMLESS,
-    GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT, GUID_TFCAT_TIPCAP_UIELEMENTENABLED, GUID_TFCAT_TIP_KEYBOARD,
+    CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
+    GUID_TFCAT_TIP_KEYBOARD, GUID_TFCAT_TIPCAP_COMLESS, GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
+    GUID_TFCAT_TIPCAP_UIELEMENTENABLED, ITfCategoryMgr, ITfInputProcessorProfileMgr, ITfInputProcessorProfiles,
 };
-use windows_core::{implement, Error, IUnknown, Interface, Ref, Result};
+use windows::core::{BOOL, GUID, HRESULT, PCWSTR};
+use windows_core::{Error, IUnknown, Interface, Ref, Result, implement};
 
 /// Returns the Win32 `KEY_WOW64_*` access flag selecting the opposite registry view for a Windows `target_arch`:
 /// - `x86` (32-bit WOW64 `bopomola_mini_tip32.dll`) -> `KEY_WOW64_64KEY` (64-bit native view)
@@ -66,7 +67,7 @@ fn err(h: HRESULT) -> Error {
 }
 
 /// Records the module handle and nothing else (docs/spec/windows-tip.md §3.2).
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "system" fn DllMain(hinst: HINSTANCE, _reason: u32, _reserved: *mut c_void) -> BOOL {
     MODULE.store(hinst.0 as isize, Ordering::Relaxed);
     TRUE
@@ -126,7 +127,7 @@ impl IClassFactory_Impl for Factory_Impl {
 
 /// # Safety
 /// Called by COM with valid pointers (checked for null here).
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "system" fn DllGetClassObject(
     rclsid: *const GUID,
     riid: *const GUID,
@@ -151,7 +152,7 @@ pub unsafe extern "system" fn DllGetClassObject(
 
 /// Once a connection to the host existed, or the candidate or mode-hint window's class was registered, the answer is always `S_FALSE`:
 /// a thread timer, thread-local destructors and a window procedure of this DLL may still be in use (docs/spec/windows-tip.md §5.4, §3.15).
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "system" fn DllCanUnloadNow() -> HRESULT {
     guard::run(
         S_FALSE,
@@ -355,12 +356,12 @@ fn unregister_all() -> Result<()> {
     first
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "system" fn DllRegisterServer() -> HRESULT {
     guard::com(|| register_com().and_then(|_| register_tsf())).into()
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "system" fn DllUnregisterServer() -> HRESULT {
     guard::com(unregister_all).into()
 }

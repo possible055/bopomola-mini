@@ -81,10 +81,10 @@ impl Engine {
                     return Ok(false);
                 }
             }
-            if let Some(c) = &mut self.cands {
-                if c.expanded {
-                    c.scroll();
-                }
+            if let Some(c) = &mut self.cands
+                && c.expanded
+            {
+                c.scroll();
             }
             return Ok(true);
         }

@@ -1,5 +1,5 @@
 use crate::codec::{decode_client, header};
-use crate::{ClientMsg, Out, CAND_MAX, CAND_MAX_UTF16, PROTO, T_HELLO};
+use crate::{CAND_MAX, CAND_MAX_UTF16, ClientMsg, Out, PROTO, T_HELLO};
 
 /// What the host does with one message of a connection.
 pub enum Accept {

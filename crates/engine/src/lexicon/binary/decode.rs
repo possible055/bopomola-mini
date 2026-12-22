@@ -1,13 +1,13 @@
-use super::validate::{container, content_hash, one_str, strings, syls_of, CoreView};
+use super::validate::{CoreView, container, content_hash, one_str, strings, syls_of};
 use super::{
-    derived, digits, LexbinError, Meta, BASE_POOL_AT, DELTA_AT, ELEM, HASH_AT, MAX_FILE, MAX_KEY_LEN, MAX_MANUAL,
-    MAX_OVERLAY_EXTRA, MAX_SYLS, MAX_VARIANTS, MAX_WORD_BYTES, NAMES_AT, R, REQUIRED_SOURCES, SEG_BASE_MASS,
-    SEG_BY_WORD, SEG_COLLOQ, SEG_COLLOQ_NAMES, SEG_CURATED_BITS, SEG_DIGITS, SEG_ENTS, SEG_KEY_POOL, SEG_MAIN_ENTS,
-    SEG_MANUAL, SEG_OVERLAY_BITS, SEG_OVERLAY_EXTRA, SEG_PRED_EXCL, SEG_READINGS, SEG_SYL_NAMES, SEG_VARIANTS,
-    SEG_WORDS, SOURCES, SOURCES_AT, SRC_PRESENT_AT, TOOL_AT,
+    BASE_POOL_AT, DELTA_AT, ELEM, HASH_AT, LexbinError, MAX_FILE, MAX_KEY_LEN, MAX_MANUAL, MAX_OVERLAY_EXTRA, MAX_SYLS,
+    MAX_VARIANTS, MAX_WORD_BYTES, Meta, NAMES_AT, R, REQUIRED_SOURCES, SEG_BASE_MASS, SEG_BY_WORD, SEG_COLLOQ,
+    SEG_COLLOQ_NAMES, SEG_CURATED_BITS, SEG_DIGITS, SEG_ENTS, SEG_KEY_POOL, SEG_MAIN_ENTS, SEG_MANUAL,
+    SEG_OVERLAY_BITS, SEG_OVERLAY_EXTRA, SEG_PRED_EXCL, SEG_READINGS, SEG_SYL_NAMES, SEG_VARIANTS, SEG_WORDS, SOURCES,
+    SOURCES_AT, SRC_PRESENT_AT, TOOL_AT, derived, digits,
 };
 use crate::lexicon::{
-    le32, le64, reading_at, Core, CoreBytes, CoreParts, Ent, ManualSet, OwnedBytes, Reading, Tab, VariantRow,
+    Core, CoreBytes, CoreParts, Ent, ManualSet, OwnedBytes, Reading, Tab, VariantRow, le32, le64, reading_at,
 };
 use crate::storage::sha256::sha256;
 use std::collections::HashMap;

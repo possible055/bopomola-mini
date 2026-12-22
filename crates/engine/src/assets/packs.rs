@@ -1,4 +1,4 @@
-use super::{load_file_name, read_file, LoadError, LoadSource, PACK_FILES, PACK_OOV};
+use super::{LoadError, LoadSource, PACK_FILES, PACK_OOV, load_file_name, read_file};
 use crate::{Lexicon, OverlayLayer};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -116,7 +116,7 @@ pub(crate) fn stream_packs_into_layer(
                         source: LoadSource::PackDir,
                         kind: e.kind(),
                         file: load_file_name(&p),
-                    })
+                    });
                 }
             }
         }
@@ -156,10 +156,10 @@ pub(crate) fn stream_packs_into_layer(
                 if filter[b >> 6] & (1 << (b & 63)) == 0 {
                     return Ok(());
                 }
-                if let Some(k) = pack_row_key(l) {
-                    if let Some(v) = first[pack_key_shard(k)].get_mut(k) {
-                        *v = 0;
-                    }
+                if let Some(k) = pack_row_key(l)
+                    && let Some(v) = first[pack_key_shard(k)].get_mut(k)
+                {
+                    *v = 0;
                 }
                 Ok(())
             })?;
@@ -177,14 +177,13 @@ pub(crate) fn stream_packs_into_layer(
         } else {
             let mut dropped_here: HashSet<Box<str>, PackFxBuild> = HashSet::default();
             if let Err(e) = stream_pack_lines(path, strip_cr, |line| {
-                if let Some(k) = pack_row_key(line) {
-                    if first[pack_key_shard(k)].get(k).is_some_and(|&f| f < i)
-                        && crate::overlay_row(line).is_some()
-                        && !dropped_here.contains(k)
-                    {
-                        dropped_here.insert(Box::from(k));
-                        return Ok(());
-                    }
+                if let Some(k) = pack_row_key(line)
+                    && first[pack_key_shard(k)].get(k).is_some_and(|&f| f < i)
+                    && crate::overlay_row(line).is_some()
+                    && !dropped_here.contains(k)
+                {
+                    dropped_here.insert(Box::from(k));
+                    return Ok(());
                 }
                 builder.feed(line, layer)
             })? {
@@ -231,11 +230,7 @@ fn read_packs_parts(dir: &Path, mask: u32) -> Result<(String, usize, Vec<usize>)
         !files[i].1.is_empty() && !files[i].1.ends_with('\n') && files.get(i + 1).is_some_and(|f| f.0 == files[i].0)
     };
     let file_text = |i: usize| {
-        if joined_lf(i) {
-            files[i].1.strip_suffix('\r').unwrap_or(&files[i].1)
-        } else {
-            files[i].1.as_str()
-        }
+        if joined_lf(i) { files[i].1.strip_suffix('\r').unwrap_or(&files[i].1) } else { files[i].1.as_str() }
     };
     // (reading, word) -> the index of the first file it is a row of, built from the files after the first only. The first file (the largest
     // when the animation pack is on: 45,016 rows against about 3,000 in the rest on 2026-12-10) is looked up against this small table and copied
@@ -315,15 +310,14 @@ fn read_packs_parts(dir: &Path, mask: u32) -> Result<(String, usize, Vec<usize>)
                     None if add_lf => piece.strip_suffix('\r').unwrap_or(piece),
                     None => piece,
                 };
-                if let Some(k) = key(line) {
-                    if first.get(&k).is_some_and(|&f| f < i)
-                        && crate::overlay_row(line).is_some()
-                        && dropped_here.insert(k)
-                    {
-                        row += uncounted.drain(..).map(|t: &str| t.lines().count()).sum::<usize>();
-                        dropped.push(row);
-                        continue;
-                    }
+                if let Some(k) = key(line)
+                    && first.get(&k).is_some_and(|&f| f < i)
+                    && crate::overlay_row(line).is_some()
+                    && dropped_here.insert(k)
+                {
+                    row += uncounted.drain(..).map(|t: &str| t.lines().count()).sum::<usize>();
+                    dropped.push(row);
+                    continue;
                 }
                 text.push_str(piece);
             }

@@ -1,7 +1,7 @@
+use crate::tinylm::BATCH;
 #[cfg(test)]
 use crate::tinylm::inference::prefix::prefix_kv_counter;
 use crate::tinylm::load::TinyLm;
-use crate::tinylm::BATCH;
 
 pub(in crate::tinylm) struct ScratchBuf {
     pub(in crate::tinylm) storage: Vec<f32>,
@@ -138,11 +138,11 @@ pub(in crate::tinylm) fn pc(p: &mut Option<PredCache>) -> &mut PredCache {
 
 /// docs/spec/privacy.md §5.2: the row's cache keeps only the text of the current epoch `now`; after a panic nothing in it is trusted.
 fn sync_pred(g: &mut Option<Scratch>, now: u64) {
-    if let Some(c) = g.as_mut().and_then(|s| s.pred.as_mut()) {
-        if c.epoch != now || std::thread::panicking() {
-            c.forget();
-            c.epoch = now;
-        }
+    if let Some(c) = g.as_mut().and_then(|s| s.pred.as_mut())
+        && (c.epoch != now || std::thread::panicking())
+    {
+        c.forget();
+        c.epoch = now;
     }
 }
 
@@ -311,29 +311,29 @@ impl Drop for ScratchLoan<'_> {
         // SEC-3A-01: unwind-safe (zero unwrap/expect). If `trim_memory()` raced while we held the
         // lock, drop the scratch before unlocking; then recheck after unlocking with SeqCst so a
         // `trim_memory()` arriving between the first check and unlock cannot lose its trim.
-        if let ScratchLoan::Locked { slot, guard, pred_epoch } = self {
-            if let Some(mut g) = guard.take() {
-                if slot.drop_on_return.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                    *g = None;
-                    drop(g);
-                    return;
-                }
-                // docs/spec/privacy.md §5.2, the same pattern: an engine cleared its left text while the row held the scratch (or the call is
-                // unwinding): forget the cache before unlocking, and recheck after unlocking.
-                let seen = pred_epoch.map(|at| {
-                    let now = at.load(std::sync::atomic::Ordering::SeqCst);
-                    sync_pred(&mut g, now);
-                    now
-                });
+        if let ScratchLoan::Locked { slot, guard, pred_epoch } = self
+            && let Some(mut g) = guard.take()
+        {
+            if slot.drop_on_return.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                *g = None;
                 drop(g);
-                if let (Some(at), Some(seen)) = (*pred_epoch, seen) {
-                    if at.load(std::sync::atomic::Ordering::SeqCst) != seen {
-                        forget_pred_in(slot, at);
-                    }
-                }
-                if slot.drop_on_return.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                    slot.drop_or_arm();
-                }
+                return;
+            }
+            // docs/spec/privacy.md §5.2, the same pattern: an engine cleared its left text while the row held the scratch (or the call is
+            // unwinding): forget the cache before unlocking, and recheck after unlocking.
+            let seen = pred_epoch.map(|at| {
+                let now = at.load(std::sync::atomic::Ordering::SeqCst);
+                sync_pred(&mut g, now);
+                now
+            });
+            drop(g);
+            if let (Some(at), Some(seen)) = (*pred_epoch, seen)
+                && at.load(std::sync::atomic::Ordering::SeqCst) != seen
+            {
+                forget_pred_in(slot, at);
+            }
+            if slot.drop_on_return.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                slot.drop_or_arm();
             }
         }
     }
@@ -450,17 +450,17 @@ impl WeightScratchLoan<'_> {
 
 impl Drop for WeightScratchLoan<'_> {
     fn drop(&mut self) {
-        if let WeightScratchLoan::Locked { slot, guard } = self {
-            if let Some(mut g) = guard.take() {
-                if slot.drop_on_return.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                    *g = None;
-                    drop(g);
-                    return;
-                }
+        if let WeightScratchLoan::Locked { slot, guard } = self
+            && let Some(mut g) = guard.take()
+        {
+            if slot.drop_on_return.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                *g = None;
                 drop(g);
-                if slot.drop_on_return.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                    slot.drop_or_arm();
-                }
+                return;
+            }
+            drop(g);
+            if slot.drop_on_return.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                slot.drop_or_arm();
             }
         }
     }

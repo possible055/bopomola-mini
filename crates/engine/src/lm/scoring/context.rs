@@ -1,5 +1,5 @@
-use crate::lm::model::{io_panic, Lm, LmLayout, NO_CLASS};
-use crate::lm::{pow10, word_term, Scoring};
+use crate::lm::model::{Lm, LmLayout, NO_CLASS};
+use crate::lm::{Scoring, pow10, word_term};
 use crate::storage::backing::MappedBytes;
 
 /// A previous word as the probability function needs it: its vocabulary id (for the class term),
@@ -30,111 +30,42 @@ pub(crate) struct PlainCtx<'a> {
 }
 
 /// Lock-releasing copy-out chunked iterator over `(nxt, cnt)` pairs of a context row (`PlainCtx::seen`).
-#[allow(clippy::large_enum_variant)] // stack-allocated iterator over block-cached context rows
-enum SeenIter<'a> {
-    V1 {
-        raw: &'a MappedBytes,
-        nxt_off: usize,
-        cnt_off: usize,
-        rem: usize,
-        nxt_buf: [u8; 256],
-        cnt_buf: [u8; 256],
-        pos: usize,
-        len: usize,
-    },
-    V2 {
-        raw: &'a MappedBytes,
-        v: usize,
-        edges_off: usize,
-        cnt_ov_idx_off: usize,
-        cnt_ov_val_off: usize,
-        n_ov_cnt: usize,
-        ov_pos: usize,
-        edge_idx: usize,
-        rem: usize,
-        buf: [u8; 256],
-        pos: usize,
-        len: usize,
-    },
+struct SeenIter<'a> {
+    raw: &'a MappedBytes,
+    nxt_off: usize,
+    cnt_off: usize,
+    rem: usize,
+    nxt_buf: [u8; 256],
+    cnt_buf: [u8; 256],
+    pos: usize,
+    len: usize,
 }
 
 impl Iterator for SeenIter<'_> {
     type Item = (u32, u32);
     fn next(&mut self) -> Option<(u32, u32)> {
-        match self {
-            SeenIter::V1 { raw, nxt_off, cnt_off, rem, nxt_buf, cnt_buf, pos, len } => loop {
-                if *pos == *len {
-                    if *rem == 0 {
-                        return None;
-                    }
-                    let take = (*rem).min(64);
-                    let bytes = take * 4;
-                    raw.read_exact_at(*nxt_off, &mut nxt_buf[..bytes]);
-                    raw.read_exact_at(*cnt_off, &mut cnt_buf[..bytes]);
-                    *nxt_off += bytes;
-                    *cnt_off += bytes;
-                    *rem -= take;
-                    *pos = 0;
-                    *len = take;
+        let SeenIter { raw, nxt_off, cnt_off, rem, nxt_buf, cnt_buf, pos, len } = self;
+        loop {
+            if *pos == *len {
+                if *rem == 0 {
+                    return None;
                 }
-                let p = *pos * 4;
-                *pos += 1;
-                let k = u32::from_le_bytes([cnt_buf[p], cnt_buf[p + 1], cnt_buf[p + 2], cnt_buf[p + 3]]);
-                if k != 0 {
-                    let w = u32::from_le_bytes([nxt_buf[p], nxt_buf[p + 1], nxt_buf[p + 2], nxt_buf[p + 3]]);
-                    return Some((w, k));
-                }
-            },
-            SeenIter::V2 {
-                raw,
-                v,
-                edges_off,
-                cnt_ov_idx_off,
-                cnt_ov_val_off,
-                n_ov_cnt,
-                ov_pos,
-                edge_idx,
-                rem,
-                buf,
-                pos,
-                len,
-            } => {
-                if *pos == *len {
-                    if *rem == 0 {
-                        return None;
-                    }
-                    let take = (*rem).min(64);
-                    let bytes = take * 4;
-                    raw.read_exact_at(*edges_off, &mut buf[..bytes]);
-                    *edges_off += bytes;
-                    *rem -= take;
-                    *pos = 0;
-                    *len = take;
-                }
-                let p = *pos * 4;
-                *pos += 1;
-                let packed = u32::from_le_bytes([buf[p], buf[p + 1], buf[p + 2], buf[p + 3]]);
-                let w = packed & 0x00FF_FFFF;
-                let c_low = (packed >> 24) as u8;
-                if (w as usize) >= *v || c_low == 0 {
-                    io_panic();
-                }
-                let cur_edge = *edge_idx;
-                *edge_idx += 1;
-                let k = if c_low < 255 {
-                    c_low as u32
-                } else {
-                    if *ov_pos >= *n_ov_cnt || raw.read_u32_le(*cnt_ov_idx_off + 4 * *ov_pos) as usize != cur_edge {
-                        io_panic();
-                    }
-                    let val = raw.read_u32_le(*cnt_ov_val_off + 4 * *ov_pos);
-                    if val < 255 {
-                        io_panic();
-                    }
-                    *ov_pos += 1;
-                    val
-                };
-                Some((w, k))
+                let take = (*rem).min(64);
+                let bytes = take * 4;
+                raw.read_exact_at(*nxt_off, &mut nxt_buf[..bytes]);
+                raw.read_exact_at(*cnt_off, &mut cnt_buf[..bytes]);
+                *nxt_off += bytes;
+                *cnt_off += bytes;
+                *rem -= take;
+                *pos = 0;
+                *len = take;
+            }
+            let p = *pos * 4;
+            *pos += 1;
+            let k = u32::from_le_bytes([cnt_buf[p], cnt_buf[p + 1], cnt_buf[p + 2], cnt_buf[p + 3]]);
+            if k != 0 {
+                let w = u32::from_le_bytes([nxt_buf[p], nxt_buf[p + 1], nxt_buf[p + 2], nxt_buf[p + 3]]);
+                return Some((w, k));
             }
         }
     }
@@ -144,41 +75,16 @@ impl PlainCtx<'_> {
     /// The successors with a non-zero count, `(model id, count)`, ascending by id.
     pub fn seen(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
         let lm = self.lm;
-        let rem = self.hi - self.lo;
-        match &lm.layout {
-            LmLayout::V1 { nxt_off, cnt_off, .. } => SeenIter::V1 {
-                raw: &lm.raw,
-                nxt_off: *nxt_off + 4 * self.lo,
-                cnt_off: *cnt_off + 4 * self.lo,
-                rem,
-                nxt_buf: [0u8; 256],
-                cnt_buf: [0u8; 256],
-                pos: 0,
-                len: 0,
-            },
-            LmLayout::V2 { edges_off, cnt_ov_idx_off, cnt_ov_val_off, n_ov_cnt, .. } => {
-                let ov_pos = if rem > 0 && *n_ov_cnt > 0 {
-                    match lm.raw.binary_search_u32_le(*cnt_ov_idx_off, *n_ov_cnt, self.lo as u32) {
-                        Ok(p) | Err(p) => p,
-                    }
-                } else {
-                    0
-                };
-                SeenIter::V2 {
-                    raw: &lm.raw,
-                    v: lm.v,
-                    edges_off: *edges_off + 4 * self.lo,
-                    cnt_ov_idx_off: *cnt_ov_idx_off,
-                    cnt_ov_val_off: *cnt_ov_val_off,
-                    n_ov_cnt: *n_ov_cnt,
-                    ov_pos,
-                    edge_idx: self.lo,
-                    rem,
-                    buf: [0u8; 256],
-                    pos: 0,
-                    len: 0,
-                }
-            }
+        let LmLayout { nxt_off, cnt_off, .. } = &lm.layout;
+        SeenIter {
+            raw: &lm.raw,
+            nxt_off: *nxt_off + 4 * self.lo,
+            cnt_off: *cnt_off + 4 * self.lo,
+            rem: self.hi - self.lo,
+            nxt_buf: [0u8; 256],
+            cnt_buf: [0u8; 256],
+            pos: 0,
+            len: 0,
         }
     }
 
@@ -231,16 +137,7 @@ impl PredCtx {
         }
         match &self.succ {
             Some(s) => s.binary_search(&w).ok(),
-            None => match &lm.layout {
-                LmLayout::V1 { nxt_off, .. } => {
-                    lm.raw.binary_search_u32_le(*nxt_off + 4 * self.ctx.lo, self.ctx.hi - self.ctx.lo, w).ok()
-                }
-                LmLayout::V2 { edges_off, .. } => lm
-                    .raw
-                    .binary_search_u32_low24_le(*edges_off + 4 * self.ctx.lo, self.ctx.hi - self.ctx.lo, w)
-                    .ok()
-                    .map(|(j, _)| j),
-            },
+            None => lm.raw.binary_search_u32_le(lm.layout.nxt_off + 4 * self.ctx.lo, self.ctx.hi - self.ctx.lo, w).ok(),
         }
     }
 
@@ -251,29 +148,22 @@ impl PredCtx {
         if let Some(j) = found {
             let k = match &self.succ_cnt {
                 Some(sc) => sc[j],
-                None => match &lm.layout {
-                    LmLayout::V1 { cnt_off, .. } => lm.raw.read_u32_le(*cnt_off + 4 * (self.ctx.lo + j)),
-                    LmLayout::V2 { edges_off, cnt_ov_idx_off, cnt_ov_val_off, n_ov_cnt, .. } => {
-                        let edge_idx = self.ctx.lo + j;
-                        let c_low = lm.raw.read_u8(*edges_off + 4 * edge_idx + 3);
-                        lm.v2_resolve_cnt(*cnt_ov_idx_off, *cnt_ov_val_off, *n_ov_cnt, edge_idx, c_low)
-                    }
-                },
+                None => lm.raw.read_u32_le(lm.layout.cnt_off + 4 * (self.ctx.lo + j)),
             };
             if k != 0 {
                 return word_term(cfg.lam, (k as f64 - lm.d) / (self.ctx.tot as f64) + back * pb, lp);
             }
         }
-        if self.ctx.cv != NO_CLASS {
-            if let (Some(c), Some(w)) = (&lm.classes, w) {
-                let cw = c.cls(w as usize);
-                if cw != NO_CLASS {
-                    let pc = match &self.pc_row {
-                        Some(r) => r[cw as usize],
-                        None => c.pc(self.ctx.cv as usize, cw as usize),
-                    };
-                    return word_term(cfg.lam, back * ((1.0 - c.mu) * pb + c.mu * pc * c.emit(w as usize)), lp);
-                }
+        if self.ctx.cv != NO_CLASS
+            && let (Some(c), Some(w)) = (&lm.classes, w)
+        {
+            let cw = c.cls(w as usize);
+            if cw != NO_CLASS {
+                let pc = match &self.pc_row {
+                    Some(r) => r[cw as usize],
+                    None => c.pc(self.ctx.cv as usize, cw as usize),
+                };
+                return word_term(cfg.lam, back * ((1.0 - c.mu) * pb + c.mu * pc * c.emit(w as usize)), lp);
             }
         }
         word_term(cfg.lam, back * pb, lp)

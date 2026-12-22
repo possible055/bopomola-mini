@@ -1,5 +1,5 @@
 use super::{Error, Lexicon, WordBuf};
-use crate::{flypy, fuzzy, BEAM, PER_KEY};
+use crate::{BEAM, PER_KEY, flypy, fuzzy};
 use std::collections::{HashMap, HashSet};
 
 pub trait Learner {

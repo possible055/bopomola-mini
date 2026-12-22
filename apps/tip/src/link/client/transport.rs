@@ -1,8 +1,8 @@
 use super::connection::{ConnState, REPLY};
-use super::{cache_last_config, idle_tick, Link};
+use super::{Link, cache_last_config, idle_tick};
 use crate::com::dll;
 use crate::input::{appinfo, leftctx, privacy_gate};
-use crate::pipeio::{self, Pipe, ERR_BAD_DATA, ERR_TIMEOUT, PIPE_ACCESS, PIPE_FLAGS};
+use crate::pipeio::{self, ERR_BAD_DATA, ERR_TIMEOUT, PIPE_ACCESS, PIPE_FLAGS, Pipe};
 use crate::token::{self, Facts};
 use bopomola_protocol::{self as proto, ClientMsg, ServerMsg};
 use std::os::windows::ffi::OsStrExt;
@@ -10,7 +10,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY};
 use windows::Win32::Security::SECURITY_ATTRIBUTES;
 use windows::Win32::Storage::FileSystem::{
@@ -19,12 +18,13 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 use windows::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, GetCurrentThreadId, InitializeProcThreadAttributeList,
-    UpdateProcThreadAttribute, CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT,
-    DETACHED_PROCESS, EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, NORMAL_PRIORITY_CLASS,
-    PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS,
+    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentThreadId, InitializeProcThreadAttributeList,
+    LPPROC_THREAD_ATTRIBUTE_LIST, NORMAL_PRIORITY_CLASS, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, UpdateProcThreadAttribute,
 };
 use windows::Win32::UI::WindowsAndMessaging::SetTimer;
+use windows::core::{PCWSTR, PWSTR};
 
 /// How often the idle check runs (the connection closes between 60 and 75 s idle).
 const IDLE_TICK_MS: u32 = 15_000;

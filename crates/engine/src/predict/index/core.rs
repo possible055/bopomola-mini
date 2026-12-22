@@ -1,12 +1,12 @@
+#[cfg(test)]
+use crate::KeyIds;
 use crate::lm::Lm;
+use crate::predict::Syl;
 use crate::predict::digits::CompactDigitWords;
-use crate::predict::index::storage::{buckets, ent_order, Ent, Ents, Prefixes, SylTables, U32s};
+use crate::predict::index::storage::{Ent, Ents, Prefixes, SylTables, U32s, buckets, ent_order};
 use crate::predict::lpz::LpzCore;
 #[cfg(test)]
 use crate::predict::lpz::PrefixTabHead;
-use crate::predict::Syl;
-#[cfg(test)]
-use crate::KeyIds;
 use crate::{Lexicon, WordBuf};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -103,11 +103,7 @@ impl IndexCore {
     /// Where the three large tables came from: `mmap` (a file-backed `predidx-core.sjpi` via `BlockFile` + `BlockCache`;
     /// `"mmap"` label preserved for CLI/eval/test compatibility) or `text` (built at load time).
     pub fn source(&self) -> &'static str {
-        if matches!(self.ents, Ents::Mapped { .. }) {
-            "mmap"
-        } else {
-            "text"
-        }
+        if matches!(self.ents, Ents::Mapped { .. }) { "mmap" } else { "text" }
     }
 
     /// The three large tables, for `predidx::encode`.
@@ -124,11 +120,7 @@ impl IndexCore {
     #[cfg(test)]
     pub(crate) fn same_as(&self, o: &IndexCore) -> Result<(), String> {
         fn eq<T: PartialEq>(name: &str, a: T, b: T) -> Result<(), String> {
-            if a == b {
-                Ok(())
-            } else {
-                Err(name.to_string())
-            }
+            if a == b { Ok(()) } else { Err(name.to_string()) }
         }
         let ent = |e: Ent| (e.lp.to_bits(), e.wid, e.wix, e.rd, e.wlen);
         eq("ents.len", self.ents.len(), o.ents.len())?;

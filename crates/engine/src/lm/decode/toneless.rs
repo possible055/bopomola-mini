@@ -1,8 +1,8 @@
-use super::history::{RecurGrams, RECUR_BETA};
-use super::toneless_span::{flypy_sstart_layer, toneless_span_items, DecodedTonelessWord, ScoredToneless};
-use super::{DecodedWord, End, Learn, Sinit, SinitLayer, TonelessMixedEdges, LEARN_EPS};
-use crate::learn::{context_key, is_single, record_key, Level, NEWWORD_MAX, NEXT_PREFIX};
-use crate::lm::{pow10, word_term, CappedLexicon, Ctx, Lm, Profile, Scoring};
+use super::history::{RECUR_BETA, RecurGrams};
+use super::toneless_span::{DecodedTonelessWord, ScoredToneless, flypy_sstart_layer, toneless_span_items};
+use super::{DecodedWord, End, LEARN_EPS, Learn, Sinit, SinitLayer, TonelessMixedEdges};
+use crate::learn::{Level, NEWWORD_MAX, NEXT_PREFIX, context_key, is_single, record_key};
+use crate::lm::{CappedLexicon, Ctx, Lm, Profile, Scoring, pow10, word_term};
 use crate::trigram::{TriCtx, TriMemo};
 use crate::{Error, PER_KEY};
 use std::collections::{HashMap, HashSet};
@@ -216,97 +216,95 @@ fn decode_segment_toneless_impl<'a>(
     let use_tcache = mixed.is_none() && toneless_cache.is_some();
     let mut reuse_k = 0usize;
     let mut tcache_open = use_tcache;
-    if use_tcache {
-        if let Some((cache, recur_gen, scheme_gen)) = toneless_cache.as_mut() {
-            let recur_gen = *recur_gen;
-            let scheme_gen = *scheme_gen;
-            let tag = TonelessCacheTag {
-                capped_ptr: lex as *const CappedLexicon as usize,
-                lex_ptr: Arc::as_ptr(&lex.base) as usize,
-                lm_ptr: lm as *const Lm as usize,
-                scheme_gen,
-                lam_bits: lam.to_bits(),
-                profile: cfg.profile,
-                start: start.to_string(),
-                beam,
-                demote,
-                boost: boost.map(|(p, v)| (p.as_ptr() as usize, p.len(), v.to_bits())),
-                reading_active,
-                fuzzy,
-                delta_sound_bits: delta_sound.to_bits(),
-                recur: recur.map(|r| (r.len(), recur_gen)),
-                colloq,
-                learn_present: learn.is_some(),
-                before_tail: before_tail.clone(),
-                learn_today: learn.map_or(0, |l| l.today),
-                learn_eps_bits: learn.map_or(0, |l| l.eps_global.to_bits()),
-                learn_gen: learn.map_or(0, |l| l.learner.gen()),
-                sinit: learn.map_or(Sinit::Off, |l| l.sinit),
-            };
-            let cur_after = learn.and_then(|l| l.after);
-            if cache.tag.as_ref() == Some(&tag) {
-                let old_n = cache.segs.len();
-                let mut k = 0usize;
-                let lim = old_n.min(n);
-                while k < lim && cache.segs[k] == segs[k] {
-                    k += 1;
-                }
-                let after_same = cache.after.as_deref() == cur_after;
-                let max_col = k.min(cache.cols.len()).min(cache.lookahead.len());
-                let mut safe_k = 0usize;
-                while safe_k < max_col {
-                    let col = safe_k + 1;
-                    let d = cache.lookahead[safe_k] as usize;
-                    let ok = (0..d).all(|off| {
-                        let p = col + off;
-                        p < k || (p >= old_n && p >= n && after_same)
-                    });
-                    if ok {
-                        safe_k = col;
-                    } else {
-                        break;
-                    }
-                }
-                reuse_k = safe_k;
-                if reuse_k > 0 {
-                    let start_col = if reuse_k == n { n } else { (reuse_k + 1).saturating_sub(max_l) }.max(1);
-                    if start_col <= reuse_k {
-                        for (dst_slot, src_col) in
-                            hyps[start_col..=reuse_k].iter_mut().zip(&cache.cols[start_col - 1..reuse_k])
-                        {
-                            let mut dst = Vec::with_capacity(src_col.len());
-                            for ch in src_col {
-                                let mut words = Vec::with_capacity(ch.words.len());
-                                for (pos, lp, delta, l, sound, sinit_mark, r_arc) in &ch.words {
-                                    let w = lex.word_of(&lex.cent(*pos));
-                                    words.push((
-                                        (w, *lp, *delta, *l, *sound, *sinit_mark, false),
-                                        Some(*pos),
-                                        Arc::clone(r_arc),
-                                    ));
-                                }
-                                dst.push(TonelessHyp {
-                                    score: ch.score,
-                                    surface: ch.surface.clone(),
-                                    words,
-                                    prev: ch.prev,
-                                    last: ch.last,
-                                    ctx: ch.ctx,
-                                    tri: ch.tri,
-                                });
-                            }
-                            *dst_slot = dst;
-                        }
-                    }
-                }
-                cache.cols.truncate(reuse_k);
-                cache.lookahead.truncate(reuse_k);
-                cache.after = cur_after.map(str::to_string);
-            } else {
-                cache.clear();
-                cache.tag = Some(tag);
-                cache.after = cur_after.map(str::to_string);
+    if use_tcache && let Some((cache, recur_gen, scheme_gen)) = toneless_cache.as_mut() {
+        let recur_gen = *recur_gen;
+        let scheme_gen = *scheme_gen;
+        let tag = TonelessCacheTag {
+            capped_ptr: lex as *const CappedLexicon as usize,
+            lex_ptr: Arc::as_ptr(&lex.base) as usize,
+            lm_ptr: lm as *const Lm as usize,
+            scheme_gen,
+            lam_bits: lam.to_bits(),
+            profile: cfg.profile,
+            start: start.to_string(),
+            beam,
+            demote,
+            boost: boost.map(|(p, v)| (p.as_ptr() as usize, p.len(), v.to_bits())),
+            reading_active,
+            fuzzy,
+            delta_sound_bits: delta_sound.to_bits(),
+            recur: recur.map(|r| (r.len(), recur_gen)),
+            colloq,
+            learn_present: learn.is_some(),
+            before_tail: before_tail.clone(),
+            learn_today: learn.map_or(0, |l| l.today),
+            learn_eps_bits: learn.map_or(0, |l| l.eps_global.to_bits()),
+            learn_gen: learn.map_or(0, |l| l.learner.generation()),
+            sinit: learn.map_or(Sinit::Off, |l| l.sinit),
+        };
+        let cur_after = learn.and_then(|l| l.after);
+        if cache.tag.as_ref() == Some(&tag) {
+            let old_n = cache.segs.len();
+            let mut k = 0usize;
+            let lim = old_n.min(n);
+            while k < lim && cache.segs[k] == segs[k] {
+                k += 1;
             }
+            let after_same = cache.after.as_deref() == cur_after;
+            let max_col = k.min(cache.cols.len()).min(cache.lookahead.len());
+            let mut safe_k = 0usize;
+            while safe_k < max_col {
+                let col = safe_k + 1;
+                let d = cache.lookahead[safe_k] as usize;
+                let ok = (0..d).all(|off| {
+                    let p = col + off;
+                    p < k || (p >= old_n && p >= n && after_same)
+                });
+                if ok {
+                    safe_k = col;
+                } else {
+                    break;
+                }
+            }
+            reuse_k = safe_k;
+            if reuse_k > 0 {
+                let start_col = if reuse_k == n { n } else { (reuse_k + 1).saturating_sub(max_l) }.max(1);
+                if start_col <= reuse_k {
+                    for (dst_slot, src_col) in
+                        hyps[start_col..=reuse_k].iter_mut().zip(&cache.cols[start_col - 1..reuse_k])
+                    {
+                        let mut dst = Vec::with_capacity(src_col.len());
+                        for ch in src_col {
+                            let mut words = Vec::with_capacity(ch.words.len());
+                            for (pos, lp, delta, l, sound, sinit_mark, r_arc) in &ch.words {
+                                let w = lex.word_of(&lex.cent(*pos));
+                                words.push((
+                                    (w, *lp, *delta, *l, *sound, *sinit_mark, false),
+                                    Some(*pos),
+                                    Arc::clone(r_arc),
+                                ));
+                            }
+                            dst.push(TonelessHyp {
+                                score: ch.score,
+                                surface: ch.surface.clone(),
+                                words,
+                                prev: ch.prev,
+                                last: ch.last,
+                                ctx: ch.ctx,
+                                tri: ch.tri,
+                            });
+                        }
+                        *dst_slot = dst;
+                    }
+                }
+            }
+            cache.cols.truncate(reuse_k);
+            cache.lookahead.truncate(reuse_k);
+            cache.after = cur_after.map(str::to_string);
+        } else {
+            cache.clear();
+            cache.tag = Some(tag);
+            cache.after = cur_after.map(str::to_string);
         }
     }
 
@@ -320,15 +318,8 @@ fn decode_segment_toneless_impl<'a>(
             let matches = |q: usize| {
                 let ws = &cand[q].words;
                 let w_last = ws.last().map_or("", |x| (x.0).0.as_str());
-                let w_before = if tri_on {
-                    if ws.len() >= 2 {
-                        (ws[ws.len() - 2].0).0.as_str()
-                    } else {
-                        start
-                    }
-                } else {
-                    ""
-                };
+                let w_before =
+                    if tri_on { if ws.len() >= 2 { (ws[ws.len() - 2].0).0.as_str() } else { start } } else { "" };
                 w_before == before && w_last == word
             };
             match self {
@@ -486,10 +477,10 @@ fn decode_segment_toneless_impl<'a>(
                         lm.prob_tri(cfg, h.tri, h.ctx, wid, pb)
                     };
                     let term = word_term(lam, prob, lp);
-                    if let Some(m) = sinit_mark.as_mut() {
-                        if lp > item.lp0 {
-                            m.1 = term - word_term(lam, lm.prob_tri(cfg, h.tri, h.ctx, wid, pb0), item.lp0);
-                        }
+                    if let Some(m) = sinit_mark.as_mut()
+                        && lp > item.lp0
+                    {
+                        m.1 = term - word_term(lam, lm.prob_tri(cfg, h.tri, h.ctx, wid, pb0), item.lp0);
                     }
                     let delta = match (recur, first, h.surface.chars().next_back()) {
                         (Some(r), Some(f), Some(last_ch)) => {
@@ -544,11 +535,8 @@ fn decode_segment_toneless_impl<'a>(
             }
         }
         for &(_, han, r_span) in mixed.iter().flat_map(|m| m.0).filter(|e| e.0 == i) {
-            let Some(s) = cand
-                .iter()
-                .filter(|h| h.words.first().is_some_and(|w| !w.0 .6))
-                .map(|h| h.score)
-                .max_by(f64::total_cmp)
+            let Some(s) =
+                cand.iter().filter(|h| h.words.first().is_some_and(|w| !w.0.6)).map(|h| h.score).max_by(f64::total_cmp)
             else {
                 continue;
             };
@@ -588,42 +576,38 @@ fn decode_segment_toneless_impl<'a>(
             h.ctx = lm.ctx_of(h.last);
             h.tri = lm.tri_of(cfg, h.prev, h.last, &mut memo);
         }
-        if tcache_open {
-            if let Some((cache, _, _)) = toneless_cache.as_mut() {
-                let all_lex = cand.iter().all(|h| h.words.iter().all(|(_, pos, _)| pos.is_some()));
-                if all_lex {
-                    let cached_col: Vec<CachedTonelessHyp> = cand
-                        .iter()
-                        .map(|h| CachedTonelessHyp {
-                            score: h.score,
-                            surface: h.surface.clone(),
-                            words: h
-                                .words
-                                .iter()
-                                .map(|((_, lp, delta, l, sound, sinit_mark, _), pos, r_arc)| {
-                                    (pos.unwrap(), *lp, *delta, *l, *sound, *sinit_mark, Arc::clone(r_arc))
-                                })
-                                .collect(),
-                            prev: h.prev,
-                            last: h.last,
-                            ctx: h.ctx,
-                            tri: h.tri,
-                        })
-                        .collect();
-                    cache.cols.push(cached_col);
-                    cache.lookahead.push(col_lookahead);
-                } else {
-                    tcache_open = false;
-                }
+        if tcache_open && let Some((cache, _, _)) = toneless_cache.as_mut() {
+            let all_lex = cand.iter().all(|h| h.words.iter().all(|(_, pos, _)| pos.is_some()));
+            if all_lex {
+                let cached_col: Vec<CachedTonelessHyp> = cand
+                    .iter()
+                    .map(|h| CachedTonelessHyp {
+                        score: h.score,
+                        surface: h.surface.clone(),
+                        words: h
+                            .words
+                            .iter()
+                            .map(|((_, lp, delta, l, sound, sinit_mark, _), pos, r_arc)| {
+                                (pos.unwrap(), *lp, *delta, *l, *sound, *sinit_mark, Arc::clone(r_arc))
+                            })
+                            .collect(),
+                        prev: h.prev,
+                        last: h.last,
+                        ctx: h.ctx,
+                        tri: h.tri,
+                    })
+                    .collect();
+                cache.cols.push(cached_col);
+                cache.lookahead.push(col_lookahead);
+            } else {
+                tcache_open = false;
             }
         }
         hyps[i] = cand;
     }
-    if use_tcache {
-        if let Some((cache, _, _)) = toneless_cache.as_mut() {
-            cache.segs.clear();
-            cache.segs.extend_from_slice(segs);
-        }
+    if use_tcache && let Some((cache, _, _)) = toneless_cache.as_mut() {
+        cache.segs.clear();
+        cache.segs.extend_from_slice(segs);
     }
 
     let last = std::mem::take(&mut hyps[n]);

@@ -13,14 +13,14 @@ use windows::Win32::UI::TextServices::{
     IEnumTfUIElements, ITfCandidateListUIElement, ITfUIElement, ITfUIElementMgr, ITfUIElementMgr_Impl,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowLongW, GetWindowTextLengthW, GetWindowTextW, GWL_STYLE, WS_VISIBLE,
+    GWL_STYLE, GetWindowLongW, GetWindowTextLengthW, GetWindowTextW, WS_VISIBLE,
 };
-use windows_core::{implement, ComObject, Error, Interface, Ref, Result, BOOL};
+use windows_core::{BOOL, ComObject, Error, Interface, Ref, Result, implement};
 
 const MARKER: &str = "R2MARKER7F3A9C";
 
 #[link(name = "oleaut32")]
-extern "system" {
+unsafe extern "system" {
     fn GetErrorInfo(reserved: u32, info: *mut *mut c_void) -> i32;
 }
 

@@ -18,7 +18,7 @@ pub use ui::langbar;
 pub mod poll {
     pub use crate::link::poll::*;
     pub use crate::ui::candidate::visibility::{
-        hides_first_syllable_row, is_browser_exe, single_syllable, BROWSER_EXES,
+        BROWSER_EXES, hides_first_syllable_row, is_browser_exe, single_syllable,
     };
 }
 

@@ -65,7 +65,12 @@ jobs:
 
       - name: Set release version and verify data manifest
         run: |
-          "SHANJIE_VERSION=$($env:GITHUB_REF_NAME.Substring(1))" >> $env:GITHUB_ENV
+          $tagVersion = $env:GITHUB_REF_NAME.Substring(1)
+          $toml = Get-Content -LiteralPath 'Cargo.toml' -Raw
+          if ($toml -notmatch '(?ms)^\[workspace\.package\]\r?\n(?:(?!^\[)[^\r\n]*\r?\n)*?^[ \t]*version\s*=\s*"([^"]+)"' -or $Matches[1] -ne $tagVersion) {
+            throw "Release tag $env:GITHUB_REF_NAME does not match Cargo.toml workspace version '$($Matches[1])'"
+          }
+          "SHANJIE_VERSION=$tagVersion" >> $env:GITHUB_ENV
           ./scripts/verify-checksums.ps1
 
       - name: Cache language models

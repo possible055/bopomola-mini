@@ -7,10 +7,10 @@ mod query;
 mod tests;
 
 pub use abbreviation::abbr_cuts;
-pub(crate) use digits::predict_digits_capped;
 pub use digits::DigitWords;
+pub(crate) use digits::predict_digits_capped;
 pub(crate) use index::{
-    ent_order, Ent, Ents, EntsView, Hit, Prefixes, PrefixesView, SylTables, U32View, U32s, ENT_BYTES,
+    ENT_BYTES, Ent, Ents, EntsView, Hit, Prefixes, PrefixesView, SylTables, U32View, U32s, ent_order,
 };
 pub use index::{Index, IndexCore};
 pub(crate) use lpz::{LpzCore, PSums};
@@ -201,11 +201,7 @@ pub fn unit_of_syllable(s: &str) -> Option<Unit> {
 }
 
 fn unit_ok(u: &Unit, s: &Syl) -> bool {
-    if u.done {
-        s.chars == u.chars && s.tone == u.tone
-    } else {
-        s.chars.starts_with(&u.chars)
-    }
+    if u.done { s.chars == u.chars && s.tone == u.tone } else { s.chars.starts_with(&u.chars) }
 }
 
 /// Whether `predict` in `mode` could return a word read `reading` for `units`: a cheap string test on the first
@@ -232,11 +228,7 @@ pub fn reading_matches_in(units: &[Unit], reading: &[String], mode: Mode) -> boo
 
 /// A syllable's zhuyin characters and tone, looked up by the lexicon's syllable id.
 pub(in crate::predict) fn syl_in<'a>(core: &'a [Option<Syl>], layer: &'a [Option<Syl>], s: u32) -> Option<&'a Syl> {
-    if (s as usize) < core.len() {
-        core[s as usize].as_ref()
-    } else {
-        layer[s as usize - core.len()].as_ref()
-    }
+    if (s as usize) < core.len() { core[s as usize].as_ref() } else { layer[s as usize - core.len()].as_ref() }
 }
 
 /// `syl` is the index's syllable table (`Index::syl`); an index only lists readings without a zhuyin-less syllable, so every slot a reading names is `Some`.

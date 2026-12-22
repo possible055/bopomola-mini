@@ -1,6 +1,6 @@
 use super::*;
 use crate::storage::mmap::open_regular_file;
-use crate::storage::sha256::{sha256_hex, Sha256};
+use crate::storage::sha256::{Sha256, sha256_hex};
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::io::Write;
@@ -239,36 +239,6 @@ fn binary_search_u24_u32_u64_straddling_4096_boundaries() {
                 assert_eq!(bf.binary_search_u64_le(base_off, n, v + 1), Err(i + 1));
             }
             assert_eq!(bf.binary_search_u64_le(base_off, n, 0), Err(0));
-        }
-    }
-
-    // u32_low24: aligned and unaligned (% 4 == 0, 1, 2, 3) base_off straddling 4096-byte boundaries.
-    for base_off in [4088usize, 4089, 4090, 4091, 4092, 4093, 4094, 4095, 0, 1, 2, 3] {
-        for n in [0usize, 1, 2, 3, 17, 1050] {
-            let mut data = vec![0x99u8; base_off];
-            let pairs: Vec<(u32, u8)> = (0..n)
-                .map(|i| {
-                    let key = (i as u32) * 5 + 10;
-                    let hi = ((i * 37 + 1) % 255 + 1) as u8; // 1..=255 including 255
-                    (key, hi)
-                })
-                .collect();
-            for &(k, hi) in &pairs {
-                let packed = k | ((hi as u32) << 24);
-                data.extend_from_slice(&packed.to_le_bytes());
-            }
-            data.extend_from_slice(&[0x77; 13]);
-            let p = dir.join(format!("u32_low24_{base_off}_{n}.bin"));
-            std::fs::write(&p, &data).unwrap();
-            let bf = open_block_file(&p);
-            for (i, &(k, hi)) in pairs.iter().enumerate() {
-                assert_eq!(bf.binary_search_u32_low24_le(base_off, n, k), Ok((i, hi)));
-                assert_eq!(bf.binary_search_u32_low24_le(base_off, n, k - 1), Err(i));
-                assert_eq!(bf.binary_search_u32_low24_le(base_off, n, k + 1), Err(i + 1));
-            }
-            assert_eq!(bf.binary_search_u32_low24_le(base_off, n, 0), Err(0));
-            assert_eq!(bf.binary_search_u32_low24_le(base_off, n, 0x00FF_FFFF), Err(n));
-            assert_eq!(bf.binary_search_u32_low24_le(base_off, n, 0x0100_0000), Err(n));
         }
     }
 

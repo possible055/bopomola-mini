@@ -1,12 +1,12 @@
 use super::menu::may_register_langbar;
 use crate::link::client;
 use crate::token;
-use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_MORE_DATA, ERROR_SUCCESS};
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegOpenCurrentUser, RegOpenKeyExW, RegQueryValueExW, HKEY, KEY_QUERY_VALUE, KEY_READ, REG_DWORD,
-    REG_LINK, REG_OPTION_OPEN_LINK, REG_VALUE_TYPE,
+    HKEY, KEY_QUERY_VALUE, KEY_READ, REG_DWORD, REG_LINK, REG_OPTION_OPEN_LINK, REG_VALUE_TYPE, RegCloseKey,
+    RegOpenCurrentUser, RegOpenKeyExW, RegQueryValueExW,
 };
+use windows::core::{PCWSTR, w};
 
 /// Process-level S6 gate checked BEFORE querying `ITfLangBarItemMgr` or creating any icon.
 pub fn process_may_register_langbar() -> bool {
@@ -87,9 +87,5 @@ pub fn system_uses_light_theme() -> bool {
             Some(&mut cb),
         )
     };
-    if rc == ERROR_SUCCESS && ty == REG_DWORD && cb == 4 {
-        data != 0
-    } else {
-        true
-    }
+    if rc == ERROR_SUCCESS && ty == REG_DWORD && cb == 4 { data != 0 } else { true }
 }

@@ -1,6 +1,6 @@
 //! Silent panic boundary helpers (R2: a panic payload may carry user keystrokes, so nothing is printed).
 
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Once;
 use windows::Win32::Foundation::E_FAIL;
 use windows_core::Error;

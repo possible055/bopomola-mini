@@ -90,17 +90,16 @@ pub(crate) fn asset_mode_str(m: AssetMode) -> &'static str {
 }
 
 pub(crate) fn default_data_root() -> PathBuf {
-    if let Ok(cwd) = std::env::current_dir() {
-        if cwd.join("data/lm/tinylm.sjtl").is_file() {
-            return cwd;
-        }
+    if let Ok(cwd) = std::env::current_dir()
+        && cwd.join("data/lm/tinylm.sjtl").is_file()
+    {
+        return cwd;
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            if dir.join("data/lm/tinylm.sjtl").is_file() {
-                return dir.to_path_buf();
-            }
-        }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+        && dir.join("data/lm/tinylm.sjtl").is_file()
+    {
+        return dir.to_path_buf();
     }
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()
 }
@@ -142,11 +141,7 @@ pub(crate) fn median_f64(vals: &[f64]) -> f64 {
     let mut s = vals.to_vec();
     s.sort_by(|a, b| a.total_cmp(b));
     let mid = s.len() / 2;
-    if s.len() % 2 == 1 {
-        s[mid]
-    } else {
-        0.5 * (s[mid - 1] + s[mid])
-    }
+    if s.len() % 2 == 1 { s[mid] } else { 0.5 * (s[mid - 1] + s[mid]) }
 }
 
 pub(crate) fn cv_pct(vals: &[f64]) -> f64 {
@@ -164,10 +159,10 @@ pub(crate) fn cv_pct(vals: &[f64]) -> f64 {
 pub(crate) fn write_json_output(out: Option<&Path>, compact_json: &str) -> Result<(), String> {
     let pretty = json::pretty_json(compact_json);
     if let Some(path) = out {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent).map_err(|e| format!("create dir {}: {e}", parent.display()))?;
-            }
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|e| format!("create dir {}: {e}", parent.display()))?;
         }
         fs::write(path, pretty).map_err(|e| format!("write {}: {e}", path.display()))
     } else {

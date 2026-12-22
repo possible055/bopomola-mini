@@ -1,9 +1,9 @@
 use super::{
-    derived, digits, LexbinError, BASE_POOL_AT, DELTA_AT, ELEM, HASH_AT, HEADER_LEN, MAGIC, MAX_FILE, MAX_KEY_LEN,
-    MAX_MANUAL, MAX_OVERLAY_EXTRA, MAX_SYL_BYTES, MAX_VARIANTS, NAMES_AT, NSEG, R, REQUIRED_SOURCES, SEGS_AT,
-    SEG_MAIN_ENTS, SOURCES, SOURCES_AT, SRC_DIGITS, SRC_PRESENT_AT, SRC_PRESENT_MASK, TOOL_AT, TOOL_MAX, VERSION,
+    BASE_POOL_AT, DELTA_AT, ELEM, HASH_AT, HEADER_LEN, LexbinError, MAGIC, MAX_FILE, MAX_KEY_LEN, MAX_MANUAL,
+    MAX_OVERLAY_EXTRA, MAX_SYL_BYTES, MAX_VARIANTS, NAMES_AT, NSEG, R, REQUIRED_SOURCES, SEG_MAIN_ENTS, SEGS_AT,
+    SOURCES, SOURCES_AT, SRC_DIGITS, SRC_PRESENT_AT, SRC_PRESENT_MASK, TOOL_AT, TOOL_MAX, VERSION, derived, digits,
 };
-use crate::lexicon::{key_at, le32, le64, reading_at, search, Core, Ent, KeyIds, Reading};
+use crate::lexicon::{Core, Ent, KeyIds, Reading, key_at, le32, le64, reading_at, search};
 use crate::storage::sha256::sha256_zeroed;
 
 fn align8(x: u64) -> Option<u64> {

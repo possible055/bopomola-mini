@@ -7,26 +7,26 @@ mod toneless_span;
 mod zhuyin;
 
 pub use beam::{decode, decode_from, decode_from_fuzzy_scored};
-pub use history::{history, RecurGrams, POOL_RECUR_GAMMA, POOL_RECUR_MIN_CHARS, RECUR_BETA, RECUR_CHARS};
-pub use pattern::{decode_segment_pattern, DELTA_ABBR, PATTERN_READINGS, PATTERN_WORDS, PATTERN_WORDS_PENALIZED};
-pub(crate) use pattern::{decode_segment_pattern_cached, decode_segment_pattern_flagged, PatternDecodeCache};
+pub use history::{POOL_RECUR_GAMMA, POOL_RECUR_MIN_CHARS, RECUR_BETA, RECUR_CHARS, RecurGrams, history};
+pub use pattern::{DELTA_ABBR, PATTERN_READINGS, PATTERN_WORDS, PATTERN_WORDS_PENALIZED, decode_segment_pattern};
+pub(crate) use pattern::{PatternDecodeCache, decode_segment_pattern_cached, decode_segment_pattern_flagged};
 pub(in crate::lm) use pool::Source;
-pub use pool::{pool_order, rerank_pool, Sinit, SinitLayer};
+pub use pool::{Sinit, SinitLayer, pool_order, rerank_pool};
 pub use toneless::decode_segment_toneless;
-pub(crate) use toneless::{decode_segment_toneless_cached, TonelessDecodeCache};
+pub(crate) use toneless::{TonelessDecodeCache, decode_segment_toneless_cached};
 pub(crate) use toneless_span::flypy_sstart_layer;
+pub use toneless_span::{DecodedTonelessWord, ScoredToneless, toneless_to_scored};
 pub(in crate::lm) use toneless_span::{
-    cmp_bg_hit, newword_toneless_item, toneless_span_items, top_k_sorted, TonelessItem, TonelessScore,
-    TonelessScoreCfg, TonelessScoreEnv,
+    TonelessItem, TonelessScore, TonelessScoreCfg, TonelessScoreEnv, cmp_bg_hit, newword_toneless_item,
+    toneless_span_items, top_k_sorted,
 };
-pub use toneless_span::{toneless_to_scored, DecodedTonelessWord, ScoredToneless};
 pub use zhuyin::decode_segment_fuzzy;
-pub(crate) use zhuyin::{decode_segment_fuzzy_cached, ZhuyinDecodeCache};
+pub(crate) use zhuyin::{ZhuyinDecodeCache, decode_segment_fuzzy_cached};
 
+use crate::Error;
 use crate::learn::Learner;
 use crate::lm::{CappedLexicon, Ctx, Lm, Scoring};
 use crate::trigram::TriCtx;
-use crate::Error;
 
 /// How a decoded segment ends: the sentence end, or the transition into a fixed word on its right.
 #[derive(Clone, Copy)]

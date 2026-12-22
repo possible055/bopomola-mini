@@ -1,13 +1,13 @@
 use bopomola_protocol::ids::IDS;
 use bopomola_winutil::fs::{self, CallerSids, OwnedHandle};
 use std::path::Path;
-use windows::core::PCWSTR;
 use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
 use windows::Win32::Security::SECURITY_ATTRIBUTES;
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, DELETE, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_NONE, OPEN_ALWAYS,
     READ_CONTROL,
 };
+use windows::core::PCWSTR;
 
 const LOCK_FILE_NAME: &str = "host.lock";
 const LEARNING_SUBDIR: &str = "learning";
@@ -41,7 +41,7 @@ fn clear_in_base(local_app_data: &Path, timing_dir_name: &str) -> Option<()> {
     let sd = sids.strict_sd()?;
     let sa = SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: sd.0 .0,
+        lpSecurityDescriptor: sd.0.0,
         bInheritHandle: false.into(),
     };
     let lock_path = timing_dir.join(LOCK_FILE_NAME);

@@ -159,13 +159,15 @@ impl AutoTable {
             counts.feed(line.strip_suffix('\n').unwrap_or(&line));
         }
         r.rewind().ok()?;
-        AutoTable::parse_stream(counts, |on_line| loop {
-            line.clear();
-            if r.read_line(&mut line).ok()? == 0 {
-                return Some(());
-            }
-            if !on_line(line.strip_suffix('\n').unwrap_or(&line)) {
-                return None;
+        AutoTable::parse_stream(counts, |on_line| {
+            loop {
+                line.clear();
+                if r.read_line(&mut line).ok()? == 0 {
+                    return Some(());
+                }
+                if !on_line(line.strip_suffix('\n').unwrap_or(&line)) {
+                    return None;
+                }
             }
         })
     }

@@ -1,5 +1,5 @@
 // Embeds pure-Rust UTF-16LE `VS_VERSION_INFO` and icon into `bopomola-mini-host.exe` on MSVC Windows.
-use bopomola_winres::{env_product_name, env_version, write_version_and_icon_res, VersionInfo};
+use bopomola_winres::{VersionInfo, env_product_name, env_version, write_version_and_icon_res};
 
 fn main() {
     println!("cargo:rerun-if-env-changed=SHANJIE_VERSION");

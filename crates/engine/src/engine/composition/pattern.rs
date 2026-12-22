@@ -2,8 +2,8 @@ use super::state::PathWord;
 use crate::colloquial;
 use crate::engine::jobs::text_of;
 use crate::engine::{Engine, EngineError, Output, PatternPath, PatternWord};
-use crate::learn::{context_key, record_key, Level};
-use crate::lm::{decode_segment_pattern_flagged, history, End, Learn, Profile, Sinit, LEARN_EPS, PATTERN_READINGS};
+use crate::learn::{Level, context_key, record_key};
+use crate::lm::{End, LEARN_EPS, Learn, PATTERN_READINGS, Profile, Sinit, decode_segment_pattern_flagged, history};
 use crate::tinylm::{Learning, TOPK};
 use crate::trigram::TriMemo;
 use std::collections::HashMap;
@@ -75,10 +75,10 @@ impl Engine {
     /// and kept; rebuilt when the engine's lexicon changed since (compare the `Arc` by pointer). `None` before a language model is loaded.
     pub fn pattern_index(&mut self) -> Option<Arc<crate::pattern::PatternIndex>> {
         let base = self.lm.as_ref()?.capped.base();
-        if let Some((cached_lex, idx)) = &self.pattern_index {
-            if Arc::ptr_eq(cached_lex, base) {
-                return Some(idx.clone());
-            }
+        if let Some((cached_lex, idx)) = &self.pattern_index
+            && Arc::ptr_eq(cached_lex, base)
+        {
+            return Some(idx.clone());
         }
         let idx = Arc::new(crate::pattern::PatternIndex::new(base));
         self.pattern_index = Some((base.clone(), idx.clone()));
@@ -396,11 +396,7 @@ impl Engine {
         // with u unknown.
         let (mut unknown, mut count) = (before.is_none(), 0usize);
         fn close_u(before: Option<&str>, unknown: bool, count: usize) -> Option<&str> {
-            if unknown && count == 1 {
-                None
-            } else {
-                before
-            }
+            if unknown && count == 1 { None } else { before }
         }
         for PathWord { word: w, lp, sinit, is_punct, delta, syllables: n, mixed } in &self.path {
             if cut == Some(at) {

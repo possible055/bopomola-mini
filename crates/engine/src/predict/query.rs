@@ -1,14 +1,14 @@
+use crate::WordBuf;
 use crate::english_next::Followers;
 use crate::lm::{CappedLexicon, Lm, PredCtx, Scoring};
 use crate::predict::digits::{DigitWordRef, DigitWords};
 use crate::predict::index::{Ent, Hit, Index, Merge, Pos, U32View};
-use crate::predict::{compat_in, compat_prefix, Mode, Unit};
-use crate::WordBuf;
+use crate::predict::{Mode, Unit, compat_in, compat_prefix};
 use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 
 const SEEN_STAMP_CAP: usize = 1_048_576;
 
@@ -223,11 +223,11 @@ pub(crate) fn predict_next_word(
     for (wid, count) in pc.seen() {
         if heap.len() < PREDICT_CHAIN_PREFILTER {
             heap.push(Reverse((count, wid)));
-        } else if let Some(&Reverse(min)) = heap.peek() {
-            if (count, wid) > min {
-                heap.pop();
-                heap.push(Reverse((count, wid)));
-            }
+        } else if let Some(&Reverse(min)) = heap.peek()
+            && (count, wid) > min
+        {
+            heap.pop();
+            heap.push(Reverse((count, wid)));
         }
     }
     let uid = u.and_then(|s| lm.word_id(s));
@@ -338,14 +338,16 @@ pub(in crate::predict) fn tiered_in(
             Some((_, r)) => idx.excl.has_word(e.wix) && idx.excl.contains(e.wix, r),
             None => bucket.excluded(&h),
         };
-        if ok && !excluded(&bucket) && seen.insert(e.wix) {
-            if let Some((t, s)) = classify(h, max_tier) {
-                tiers[t].push((s, p));
-                if t == 0 && tiers[0].len() >= limit {
-                    max_tier = 0;
-                } else if t <= 1 && max_tier > 1 && tiers[0].len() + tiers[1].len() >= limit {
-                    max_tier = 1;
-                }
+        if ok
+            && !excluded(&bucket)
+            && seen.insert(e.wix)
+            && let Some((t, s)) = classify(h, max_tier)
+        {
+            tiers[t].push((s, p));
+            if t == 0 && tiers[0].len() >= limit {
+                max_tier = 0;
+            } else if t <= 1 && max_tier > 1 && tiers[0].len() + tiers[1].len() >= limit {
+                max_tier = 1;
             }
         }
     }
@@ -355,13 +357,10 @@ pub(in crate::predict) fn tiered_in(
         let order = |a: &(f64, Pos), b: &(f64, Pos)| {
             b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal).then_with(|| {
                 let (x, y) = (bucket.hit(a.1), bucket.hit(b.1));
-                x.0.wlen.cmp(&y.0.wlen).then_with(|| idx.rk(x).cmp(&idx.rk(y))).then_with(|| {
-                    if !x.1 && !y.1 {
-                        x.0.wix.cmp(&y.0.wix)
-                    } else {
-                        idx.hword(x).cmp(&idx.hword(y))
-                    }
-                })
+                x.0.wlen
+                    .cmp(&y.0.wlen)
+                    .then_with(|| idx.rk(x).cmp(&idx.rk(y)))
+                    .then_with(|| if !x.1 && !y.1 { x.0.wix.cmp(&y.0.wix) } else { idx.hword(x).cmp(&idx.hword(y)) })
             })
         };
         if tier.len() > limit && limit > 0 {
@@ -474,11 +473,7 @@ impl Ahead {
     /// (compatible, lexicon index) of a core entry's reading, from its stretch.
     #[inline]
     fn get(&self, h: &Hit) -> Option<(bool, u32)> {
-        if h.1 {
-            None
-        } else {
-            self.compat.as_ref().and_then(|c| c.get(h.0.rd))
-        }
+        if h.1 { None } else { self.compat.as_ref().and_then(|c| c.get(h.0.rd)) }
     }
 }
 

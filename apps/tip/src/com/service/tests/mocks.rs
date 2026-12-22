@@ -1,5 +1,5 @@
 use crate::com::service::keyboard::pending::empty_out;
-use crate::com::service::{TextService, TextService_Impl, TEST_KEYBOARD_ELSEWHERE};
+use crate::com::service::{TEST_KEYBOARD_ELSEWHERE, TextService, TextService_Impl};
 use crate::document::doc;
 use crate::link::client;
 use crate::link::poll::{self, Asked, WriteOutcome};
@@ -7,28 +7,28 @@ use bopomola_protocol::{ClientConfig, Out};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use windows::core::{BOOL, BSTR, PCWSTR};
 use windows::Win32::Foundation::{
     E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_OUTOFMEMORY, FALSE, HWND, POINT, RECT, S_OK, TRUE,
 };
 use windows::Win32::System::Com::{CoTaskMemAlloc, IDataObject, IEnumGUID};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::TextServices::{
-    IEnumTfContextViews, IEnumTfContexts, IEnumTfDocumentMgrs, IEnumTfFunctionProviders, IEnumTfProperties,
-    IEnumTfRanges, ITfCompartment, ITfCompartmentEventSink_Impl, ITfCompartmentMgr, ITfCompartmentMgr_Impl,
-    ITfCompartment_Impl, ITfComposition, ITfComposition_Impl, ITfContext, ITfContextView, ITfContextView_Impl,
-    ITfContext_Impl, ITfDocumentMgr, ITfDocumentMgr_Impl, ITfEditSession, ITfFnConfigure, ITfFnConfigure_Impl,
-    ITfFunction, ITfFunctionProvider, ITfFunction_Impl, ITfInputScope, ITfInputScope_Impl, ITfLangBarItemSink,
-    ITfLangBarItemSink_Impl, ITfProperty, ITfRange, ITfRangeBackup, ITfRange_Impl, ITfReadOnlyProperty,
-    ITfReadOnlyProperty_Impl, ITfSource, ITfSource_Impl, ITfTextLayoutSink, ITfThreadMgr, ITfThreadMgrEventSink_Impl,
-    ITfThreadMgr_Impl, InputScope, TfAnchor, TfGravity, TfLayoutCode, TfShiftDir, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
-    GUID_PROP_INPUTSCOPE, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_HALTCOND, TF_SELECTION, TS_STATUS,
+    GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, GUID_PROP_INPUTSCOPE, IEnumTfContextViews, IEnumTfContexts,
+    IEnumTfDocumentMgrs, IEnumTfFunctionProviders, IEnumTfProperties, IEnumTfRanges, ITfCompartment,
+    ITfCompartment_Impl, ITfCompartmentEventSink_Impl, ITfCompartmentMgr, ITfCompartmentMgr_Impl, ITfComposition,
+    ITfComposition_Impl, ITfContext, ITfContext_Impl, ITfContextView, ITfContextView_Impl, ITfDocumentMgr,
+    ITfDocumentMgr_Impl, ITfEditSession, ITfFnConfigure, ITfFnConfigure_Impl, ITfFunction, ITfFunction_Impl,
+    ITfFunctionProvider, ITfInputScope, ITfInputScope_Impl, ITfLangBarItemSink, ITfLangBarItemSink_Impl, ITfProperty,
+    ITfRange, ITfRange_Impl, ITfRangeBackup, ITfReadOnlyProperty, ITfReadOnlyProperty_Impl, ITfSource, ITfSource_Impl,
+    ITfTextLayoutSink, ITfThreadMgr, ITfThreadMgr_Impl, ITfThreadMgrEventSink_Impl, InputScope,
+    TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_HALTCOND, TF_SELECTION, TS_STATUS, TfAnchor, TfGravity, TfLayoutCode, TfShiftDir,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, DispatchMessageW, PeekMessageW, TranslateMessage, ES_PASSWORD, MSG, PM_REMOVE,
+    CreateWindowExW, DestroyWindow, DispatchMessageW, ES_PASSWORD, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
     WINDOW_STYLE, WS_POPUP,
 };
-use windows_core::{implement, ComObject, Error, IUnknown, Interface, OutRef, Ref, Result, GUID, HRESULT, PWSTR};
+use windows::core::{BOOL, BSTR, PCWSTR};
+use windows_core::{ComObject, Error, GUID, HRESULT, IUnknown, Interface, OutRef, PWSTR, Ref, Result, implement};
 
 #[implement(ITfFunction, ITfFnConfigure)]
 pub(super) struct DualCom;
@@ -121,11 +121,7 @@ impl MockContext {
     pub(super) fn run_next_queued_read(&self, ec: u32) -> bool {
         let es = {
             let mut q = self.queued_reads.borrow_mut();
-            if q.is_empty() {
-                None
-            } else {
-                Some(q.remove(0))
-            }
+            if q.is_empty() { None } else { Some(q.remove(0)) }
         };
         if let Some(es) = es {
             // SAFETY: live queued edit session in test.
@@ -252,10 +248,11 @@ impl ITfContext_Impl for MockContext_Impl {
     }
     fn GetAppProperty(&self, guidprop: *const GUID) -> Result<ITfReadOnlyProperty> {
         // SAFETY: caller passes valid GUID pointer in test.
-        if !guidprop.is_null() && unsafe { *guidprop } == GUID_PROP_INPUTSCOPE {
-            if let Some(prop) = self.input_scope_prop.borrow().clone() {
-                return Ok(prop);
-            }
+        if !guidprop.is_null()
+            && unsafe { *guidprop } == GUID_PROP_INPUTSCOPE
+            && let Some(prop) = self.input_scope_prop.borrow().clone()
+        {
+            return Ok(prop);
         }
         Err(Error::from(E_NOTIMPL))
     }
@@ -720,7 +717,7 @@ impl ITfReadOnlyProperty_Impl for MockReadOnlyProp_Impl {
 pub(super) struct TestHwndGuard(pub(super) HWND);
 impl Drop for TestHwndGuard {
     fn drop(&mut self) {
-        if !self.0 .0.is_null() {
+        if !self.0.0.is_null() {
             // SAFETY: test-created window on current thread.
             unsafe {
                 let _ = DestroyWindow(self.0);

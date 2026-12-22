@@ -7,22 +7,22 @@ mod pipe;
 mod shuangpin_store;
 
 use bopomola_config::{
-    RegistryStore, SettingKey, Settings, SettingsStore, StoreError, FUZZY_ALL_MASK, HALF_PUNCT_ALL_MASK,
-    HALF_PUNCT_ITEMS,
+    FUZZY_ALL_MASK, HALF_PUNCT_ALL_MASK, HALF_PUNCT_ITEMS, RegistryStore, SettingKey, Settings, SettingsStore,
+    StoreError,
 };
 use bopomola_protocol::ids::IDS;
 use bopomola_winutil::fs::OwnedHandle;
 use slint::{ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 slint::include_modules!();
 
 fn main() {
     use bopomola_winutil::{guard, token};
-    use windows::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
+    use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories};
 
     guard::install_hook();
 
@@ -68,10 +68,10 @@ fn main() {
 }
 
 fn acquire_mutex(name: &str) -> Option<OwnedHandle> {
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
     use windows::Win32::System::Threading::CreateMutexW;
-    use windows::Win32::UI::WindowsAndMessaging::{SetForegroundWindow, ShowWindow, SW_RESTORE};
+    use windows::Win32::UI::WindowsAndMessaging::{SW_RESTORE, SetForegroundWindow, ShowWindow};
+    use windows::core::PCWSTR;
 
     let w: Vec<u16> = name.encode_utf16().chain([0]).collect();
     // SAFETY: NUL-terminated mutex name.
@@ -92,10 +92,10 @@ fn acquire_mutex(name: &str) -> Option<OwnedHandle> {
 }
 
 fn run_clear_learning_dialog() {
-    use windows::core::PCWSTR;
     use windows::Win32::UI::WindowsAndMessaging::{
-        MessageBoxW, IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONWARNING, MB_YESNO,
+        IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONWARNING, MB_YESNO, MessageBoxW,
     };
+    use windows::core::PCWSTR;
 
     let title: Vec<u16> = helpers::window_title().encode_utf16().chain([0]).collect();
     let prompt: Vec<u16> = "確定要清除所有選字記憶嗎？此操作無法復原。".encode_utf16().chain([0]).collect();
@@ -115,20 +115,65 @@ fn run_clear_learning_dialog() {
 }
 
 fn find_settings_hwnd() -> Option<windows::Win32::Foundation::HWND> {
-    use windows::core::PCWSTR;
     use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+    use windows::core::PCWSTR;
 
     let title: Vec<u16> = helpers::window_title().encode_utf16().chain([0]).collect();
     // SAFETY: NUL-terminated window title string.
     unsafe { FindWindowW(None, PCWSTR(title.as_ptr())) }.ok().filter(|h| !h.is_invalid())
 }
 
+fn apply_window_icon() {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowThreadProcessId, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED, LoadImageW, SM_CXICON, SM_CXSMICON,
+        SM_CYICON, SM_CYSMICON, SendMessageW, WM_SETICON,
+    };
+    use windows::core::PCWSTR;
+
+    let Some(hwnd) = find_settings_hwnd() else {
+        return;
+    };
+    let mut pid = 0u32;
+    // SAFETY: valid HWND and writable pid pointer; resource ID 1 is the RT_GROUP_ICON embedded by build.rs.
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid != GetCurrentProcessId() {
+            return;
+        }
+        let Ok(module) = GetModuleHandleW(None) else {
+            return;
+        };
+        let dpi = GetDpiForWindow(hwnd);
+        let (sm_w, sm_h, big_w, big_h) = if dpi > 0 {
+            (
+                GetSystemMetricsForDpi(SM_CXSMICON, dpi),
+                GetSystemMetricsForDpi(SM_CYSMICON, dpi),
+                GetSystemMetricsForDpi(SM_CXICON, dpi),
+                GetSystemMetricsForDpi(SM_CYICON, dpi),
+            )
+        } else {
+            (16, 16, 32, 32)
+        };
+        let res_id = PCWSTR::from_raw(std::ptr::without_provenance(1));
+        if let Ok(icon) = LoadImageW(Some(module.into()), res_id, IMAGE_ICON, sm_w, sm_h, LR_SHARED) {
+            let _ = SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(icon.0 as isize)));
+        }
+        if let Ok(icon) = LoadImageW(Some(module.into()), res_id, IMAGE_ICON, big_w, big_h, LR_SHARED) {
+            let _ = SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(icon.0 as isize)));
+        }
+    }
+}
+
 fn pick_shuangpin_file() -> Option<String> {
-    use windows::core::PWSTR;
     use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
     };
     use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
+    use windows::core::PWSTR;
 
     let owner = find_settings_hwnd();
     // SAFETY: standard STA COM file-open dialog; all pointers released cleanly.
@@ -175,10 +220,10 @@ fn show_status(weak: &slint::Weak<SettingsWindow>, timer: &Rc<Timer>, msg: impl 
     } else {
         let w_clear = weak.clone();
         timer.start(TimerMode::SingleShot, Duration::from_millis(2200), move || {
-            if let Some(win) = w_clear.upgrade() {
-                if !win.get_status_error() {
-                    win.set_status_bar(SharedString::default());
-                }
+            if let Some(win) = w_clear.upgrade()
+                && !win.get_status_error()
+            {
+                win.set_status_bar(SharedString::default());
             }
         });
     }
@@ -245,6 +290,9 @@ fn spawn_refresh_host_status(weak: slint::Weak<SettingsWindow>, busy: Arc<Atomic
 }
 
 fn run_gui() -> Result<(), slint::PlatformError> {
+    if std::env::var_os("SLINT_BACKEND").is_none_or(|v| v.is_empty()) {
+        slint::BackendSelector::new().backend_name("winit".into()).renderer_name("software".into()).select()?;
+    }
     let store: Arc<dyn SettingsStore> = Arc::new(RegistryStore::new(IDS.settings_key));
     let win = SettingsWindow::new()?;
     win.set_window_title(SharedString::from(helpers::window_title()));
@@ -262,10 +310,10 @@ fn run_gui() -> Result<(), slint::PlatformError> {
     };
     apply_settings_to_ui(&win, &initial);
     refresh_shuangpin_ui(&win);
-    if let Err(e) = refresh_app_profiles_ui(&win, store.as_ref()) {
-        if load_err.is_none() {
-            load_err = Some(e);
-        }
+    if let Err(e) = refresh_app_profiles_ui(&win, store.as_ref())
+        && load_err.is_none()
+    {
+        load_err = Some(e);
     }
     if let Some(e) = load_err {
         show_status(&win.as_weak(), &status_timer, read_error_msg(&e), true);
@@ -360,10 +408,10 @@ fn run_gui() -> Result<(), slint::PlatformError> {
                 }
                 Ok(()) => show_status(&w_int, &t_int, "已儲存設定。", false),
                 Err(e) => {
-                    if let Some(w) = w_int.upgrade() {
-                        if let Ok(cur) = s_int.load() {
-                            apply_settings_to_ui(&w, &cur);
-                        }
+                    if let Some(w) = w_int.upgrade()
+                        && let Ok(cur) = s_int.load()
+                    {
+                        apply_settings_to_ui(&w, &cur);
                     }
                     show_status(&w_int, &t_int, write_error_msg(&e), true);
                 }
@@ -411,10 +459,10 @@ fn run_gui() -> Result<(), slint::PlatformError> {
             match s_bool.write(sk, u32::from(val)) {
                 Ok(()) => show_status(&w_bool, &t_bool, "已儲存設定。", false),
                 Err(e) => {
-                    if let Some(w) = w_bool.upgrade() {
-                        if let Ok(cur) = s_bool.load() {
-                            apply_settings_to_ui(&w, &cur);
-                        }
+                    if let Some(w) = w_bool.upgrade()
+                        && let Ok(cur) = s_bool.load()
+                    {
+                        apply_settings_to_ui(&w, &cur);
                     }
                     show_status(&w_bool, &t_bool, write_error_msg(&e), true);
                 }
@@ -446,10 +494,10 @@ fn run_gui() -> Result<(), slint::PlatformError> {
                 show_status(&w_hp, &t_hp, "已儲存設定。", false);
             }
             Err(e) => {
-                if let Some(w) = w_hp.upgrade() {
-                    if let Ok(s) = s_hp.load() {
-                        apply_settings_to_ui(&w, &s);
-                    }
+                if let Some(w) = w_hp.upgrade()
+                    && let Ok(s) = s_hp.load()
+                {
+                    apply_settings_to_ui(&w, &s);
                 }
                 show_status(&w_hp, &t_hp, write_error_msg(&e), true);
             }
@@ -475,10 +523,10 @@ fn run_gui() -> Result<(), slint::PlatformError> {
         match s_fz.write(SettingKey::FuzzyFlags, next) {
             Ok(()) => show_status(&w_fz, &t_fz, "已儲存設定。", false),
             Err(e) => {
-                if let Some(w) = w_fz.upgrade() {
-                    if let Ok(s) = s_fz.load() {
-                        apply_settings_to_ui(&w, &s);
-                    }
+                if let Some(w) = w_fz.upgrade()
+                    && let Ok(s) = s_fz.load()
+                {
+                    apply_settings_to_ui(&w, &s);
                 }
                 show_status(&w_fz, &t_fz, write_error_msg(&e), true);
             }
@@ -584,6 +632,7 @@ fn run_gui() -> Result<(), slint::PlatformError> {
         });
     });
 
+    let _ = slint::invoke_from_event_loop(apply_window_icon);
     win.run()
 }
 

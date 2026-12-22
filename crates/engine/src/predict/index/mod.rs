@@ -9,4 +9,4 @@ pub(crate) use self::core::Hit;
 pub use self::core::IndexCore;
 pub use layer::Index;
 pub(in crate::predict) use layer::{IndexLayer, Merge, Pos};
-pub(crate) use storage::{ent_order, Ent, Ents, EntsView, Prefixes, PrefixesView, SylTables, U32View, U32s, ENT_BYTES};
+pub(crate) use storage::{ENT_BYTES, Ent, Ents, EntsView, Prefixes, PrefixesView, SylTables, U32View, U32s, ent_order};

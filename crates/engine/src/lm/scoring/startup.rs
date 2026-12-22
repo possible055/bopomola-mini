@@ -1,5 +1,5 @@
-use crate::lm::model::{io_panic, IdxTab, Lm, LmLayout, KN_N, NO_CLASS};
-use crate::lm::{pow10, Profile, Scoring};
+use crate::lm::model::{IdxTab, KN_N, Lm, NO_CLASS, io_panic};
+use crate::lm::{Profile, Scoring, pow10};
 use crate::storage::backing::MappedBytes;
 
 impl Lm {
@@ -22,8 +22,8 @@ impl Lm {
             unsafe { crate::mmap::TempMapped::from_open_file(bf.file_ref(), bf.len()) }.ok().map(SliceOrTemp::Temp)
         }
         let raw = map_opt(&self.raw);
-        let voff_img = match &self.layout {
-            LmLayout::V1 { voff: IdxTab::Mapped { img, .. }, .. } => map_opt(img),
+        let voff_img = match &self.layout.voff {
+            IdxTab::Mapped { img, .. } => map_opt(img),
             _ => None,
         };
         let classes = self.classes.as_ref().and_then(|c| map_opt(&c.raw));
@@ -59,44 +59,20 @@ pub(crate) struct LmStartupView<'a> {
 impl<'a> LmStartupView<'a> {
     /// Returns `(start, end)` byte offsets inside `raw` for vocabulary word `i` (`0 <= i < lm.v`).
     #[inline]
-    fn word_range_in_raw(&self, i: usize, raw: Option<&[u8]>) -> (usize, usize) {
-        match &self.lm.layout {
-            LmLayout::V1 { voff, .. } => {
-                let (v0, v1) = match (voff, &self.voff_img) {
-                    (IdxTab::Heap(v), _) => (v[i] as usize, v[i + 1] as usize),
-                    (IdxTab::Mapped { off, .. }, Some(img)) => {
-                        let s = img.as_slice();
-                        (crate::le32(s, off + 4 * i) as usize, crate::le32(s, off + 4 * (i + 1)) as usize)
-                    }
-                    _ => {
-                        let (a, b) = voff.get_pair(i);
-                        (a as usize, b as usize)
-                    }
-                };
-                (v0 + 2, v1)
+    fn word_range_in_raw(&self, i: usize) -> (usize, usize) {
+        let voff = &self.lm.layout.voff;
+        let (v0, v1) = match (voff, &self.voff_img) {
+            (IdxTab::Heap(v), _) => (v[i] as usize, v[i + 1] as usize),
+            (IdxTab::Mapped { off, .. }, Some(img)) => {
+                let s = img.as_slice();
+                (crate::le32(s, off + 4 * i) as usize, crate::le32(s, off + 4 * (i + 1)) as usize)
             }
-            LmLayout::V2 { voff_off, vocab_off, vocab_bytes, .. } => {
-                let (v0, v1) = match raw {
-                    Some(b) => {
-                        let off = voff_off.checked_add(4 * i).unwrap_or_else(|| io_panic());
-                        if off.checked_add(8).is_none_or(|e| e > b.len()) {
-                            io_panic();
-                        }
-                        (crate::le32(b, off) as usize, crate::le32(b, off + 4) as usize)
-                    }
-                    None => {
-                        let pair = self.lm.raw.read_u64_le(*voff_off + 4 * i);
-                        ((pair as u32) as usize, ((pair >> 32) as u32) as usize)
-                    }
-                };
-                if v0 > v1 || v1 > *vocab_bytes {
-                    io_panic();
-                }
-                let start = vocab_off.checked_add(v0).unwrap_or_else(|| io_panic());
-                let end = vocab_off.checked_add(v1).unwrap_or_else(|| io_panic());
-                (start, end)
+            _ => {
+                let (a, b) = voff.get_pair(i);
+                (a as usize, b as usize)
             }
-        }
+        };
+        (v0 + 2, v1)
     }
 
     #[inline]
@@ -113,7 +89,7 @@ impl<'a> LmStartupView<'a> {
         let (mut lo, mut hi) = (2usize, self.lm.v);
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            let (start, end) = self.word_range_in_raw(mid, Some(raw));
+            let (start, end) = self.word_range_in_raw(mid);
             if end > raw.len() {
                 io_panic();
             }
@@ -132,40 +108,7 @@ impl<'a> LmStartupView<'a> {
         let Some(raw) = self.raw.as_ref().map(SliceOrTemp::as_slice) else {
             return self.lm.uni(id as usize);
         };
-        let i = id as usize;
-        match &self.lm.layout {
-            LmLayout::V1 { uni_off, .. } => crate::le64(raw, *uni_off + 8 * i),
-            LmLayout::V2 { uni_low_off, uni_ov_idx_off, uni_ov_val_off, n_ov_uni, .. } => {
-                if i >= self.lm.v {
-                    io_panic();
-                }
-                let low = *raw.get(*uni_low_off + i).unwrap_or_else(|| io_panic());
-                if low < 255 {
-                    low as u64
-                } else {
-                    let (mut lo, mut hi) = (0usize, *n_ov_uni);
-                    let mut found = None;
-                    while lo < hi {
-                        let mid = lo + (hi - lo) / 2;
-                        let key = crate::le32(raw, *uni_ov_idx_off + 4 * mid);
-                        match key.cmp(&id) {
-                            std::cmp::Ordering::Less => lo = mid + 1,
-                            std::cmp::Ordering::Greater => hi = mid,
-                            std::cmp::Ordering::Equal => {
-                                found = Some(mid);
-                                break;
-                            }
-                        }
-                    }
-                    let pos = found.unwrap_or_else(|| io_panic());
-                    let val = crate::le64(raw, *uni_ov_val_off + 8 * pos);
-                    if val < 255 {
-                        io_panic();
-                    }
-                    val
-                }
-            }
-        }
+        crate::le64(raw, self.lm.layout.uni_off + 8 * id as usize)
     }
 
     pub(crate) fn word_ids_iter<'s, W: std::borrow::Borrow<str>, I: Iterator<Item = W>>(
@@ -234,7 +177,7 @@ impl<'s, 'a, W: std::borrow::Borrow<str>, I: Iterator<Item = W>> Iterator for St
         }
         let raw = self.sv.raw.as_ref().map(SliceOrTemp::as_slice);
         while self.j < self.sv.lm.v {
-            let (start, end) = self.sv.word_range_in_raw(self.j, raw);
+            let (start, end) = self.sv.word_range_in_raw(self.j);
             let ord = match raw {
                 Some(b) => {
                     if end > b.len() {

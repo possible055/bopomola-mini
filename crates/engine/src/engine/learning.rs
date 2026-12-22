@@ -1,12 +1,12 @@
-use crate::engine::jobs::{next_generation, SinitStats};
 use crate::engine::Engine;
+use crate::engine::jobs::{SinitStats, next_generation};
 use crate::learn::{
-    context_key, english_of, fine_key, is_han, is_single, local_day, mid_key, record_key, Learner, Record, EN_PREFIX,
-    NEWWORD_BREAK, NEWWORD_DIGITS, NEWWORD_MAX, NEWWORD_MIN, NEWWORD_SHADOW, NEXT_PREFIX,
+    EN_PREFIX, Learner, NEWWORD_BREAK, NEWWORD_DIGITS, NEWWORD_MAX, NEWWORD_MIN, NEWWORD_SHADOW, NEXT_PREFIX, Record,
+    context_key, english_of, fine_key, is_han, is_single, local_day, mid_key, record_key,
 };
-use crate::learn_store::{LearnStore, Opened, StoreError, JOURNAL_MAX};
+use crate::learn_store::{JOURNAL_MAX, LearnStore, Opened, StoreError};
 use std::collections::HashSet;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
 impl Engine {

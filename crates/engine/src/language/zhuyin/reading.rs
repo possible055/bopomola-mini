@@ -5,8 +5,8 @@
 //! lexicon and the data directory, and handed to the decoder by `CappedLexicon::with_reading`; the engine (`load_lm`), the evaluation CLI and the replay
 //! all call that one function. A lexicon built without it decodes as before. Last of all `with_mass` (reading-counts B, variant T3b) lets the
 //! multi-character words tell apart the readings of a character whose single-character scores tie.
-use crate::storage::sha256::sha256_hex;
 use crate::Lexicon;
+use crate::storage::sha256::sha256_hex;
 use std::collections::{HashMap, HashSet};
 use std::io::BufRead;
 

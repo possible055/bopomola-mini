@@ -4,10 +4,10 @@ use crate::config::profile;
 use bopomola_engine::api::BackgroundJob;
 use bopomola_engine::engine::{Engine, EngineError, Key as CoreKey, KeyKind, Output, ResetMode};
 use bopomola_protocol::{
-    Key as WireKey, Out, APP_CHAT_CHAT, APP_CHAT_FORMAL, APP_CHAT_HIDDEN, CAND_MAX, LEARNING_STATUS_CANNOT_SAVE,
-    LEARNING_STATUS_UNAVAILABLE,
+    APP_CHAT_CHAT, APP_CHAT_FORMAL, APP_CHAT_HIDDEN, CAND_MAX, Key as WireKey, LEARNING_STATUS_CANNOT_SAVE,
+    LEARNING_STATUS_UNAVAILABLE, Out,
 };
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 impl InputService {
     pub(super) fn sync_rerank(&self, slot: &mut EngineSlot) -> bool {

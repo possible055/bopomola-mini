@@ -1,26 +1,26 @@
-use super::format::{lines, parse, Opened, StoreError, CORRUPT, FILE, HEADER, MAX_BYTES, TMP};
-use super::security::{
-    absolute_path, ensure_dir_no_reparse, file_info, is_handle_owned_by_us, open_handle_raw, path_to_wide,
-    same_file_id, set_not_content_indexed, verify_append_security, OwnedHandle, SecurityDesc, TokenIdentity,
-};
 use super::LearnStore;
+use super::format::{CORRUPT, FILE, HEADER, MAX_BYTES, Opened, StoreError, TMP, lines, parse};
+use super::security::{
+    OwnedHandle, SecurityDesc, TokenIdentity, absolute_path, ensure_dir_no_reparse, file_info, is_handle_owned_by_us,
+    open_handle_raw, path_to_wide, same_file_id, set_not_content_indexed, verify_append_security,
+};
 use crate::learn::Record;
 use std::mem::{offset_of, size_of};
 use std::path::Path;
 use std::ptr;
 use windows_sys::Win32::Foundation::{
-    GetLastError, ERROR_FILE_NOT_FOUND, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
-    GENERIC_WRITE, HANDLE,
+    ERROR_FILE_NOT_FOUND, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, GENERIC_WRITE,
+    GetLastError, HANDLE,
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{
-    FileDispositionInfo, FileDispositionInfoEx, FileRenameInfo, FileRenameInfoEx, FlushFileBuffers, GetFileType,
-    ReadFile, SetFileInformationByHandle, WriteFile, BY_HANDLE_FILE_INFORMATION, CREATE_NEW, DELETE, FILE_APPEND_DATA,
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO,
-    FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
-    FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_TYPE_DISK, FILE_WRITE_ATTRIBUTES, OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE, WRITE_DAC, WRITE_OWNER,
+    BY_HANDLE_FILE_INFORMATION, CREATE_NEW, DELETE, FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY,
+    FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_FLAG_DELETE,
+    FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_RENAME_INFO,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK, FILE_WRITE_ATTRIBUTES, FileDispositionInfo,
+    FileDispositionInfoEx, FileRenameInfo, FileRenameInfoEx, FlushFileBuffers, GetFileType, OPEN_EXISTING,
+    READ_CONTROL, ReadFile, SYNCHRONIZE, SetFileInformationByHandle, WRITE_DAC, WRITE_OWNER, WriteFile,
 };
 use windows_sys::Win32::System::WindowsProgramming::{
     FILE_RENAME_FLAG_POSIX_SEMANTICS, FILE_RENAME_FLAG_REPLACE_IF_EXISTS,
@@ -433,11 +433,7 @@ impl LearnStore {
         let mut wrote: u32 = 0;
         // SAFETY: `h` has `FILE_APPEND_DATA`; single `WriteFile` appends atomically at EOF.
         let ok = unsafe { WriteFile(h.raw(), buf.as_ptr(), want, &mut wrote, ptr::null_mut()) };
-        if ok != 0 && wrote == want {
-            Ok(())
-        } else {
-            Err(StoreError::Io)
-        }
+        if ok != 0 && wrote == want { Ok(()) } else { Err(StoreError::Io) }
     }
 
     /// Deletes `FILE`, `TMP`, and `CORRUPT` via `FILE_FLAG_OPEN_REPARSE_POINT` + `FileDispositionInfoEx`,

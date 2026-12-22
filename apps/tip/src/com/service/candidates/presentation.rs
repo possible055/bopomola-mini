@@ -1,5 +1,5 @@
-use crate::com::service::layout::LayoutRetry;
 use crate::com::service::TextService_Impl;
+use crate::com::service::layout::LayoutRetry;
 use crate::com::timers::{self, TimerKind};
 use crate::document::doc;
 use crate::document::layout_retry::LayoutRetryGate;
@@ -82,19 +82,19 @@ impl TextService_Impl {
                     svc.handle_cand_action(act);
                 });
                 let mgr = self.ui_elem_mgr();
-                if let Some(retry_show) = cand::present_ui(mgr.as_ref(), show, Some(cb)) {
-                    if let Some((comp_key, ctx_key)) = comp_keys {
-                        let still_valid = self.active.get()
-                            && self.presentation.borrow().generation() == ui_gen
-                            && self.comp.borrow().as_ref().is_some_and(|c| {
-                                com_identity_key(&c.composition) == comp_key && com_identity_key(&c.ctx) == ctx_key
-                            });
-                        if still_valid {
-                            *self.layout_retry.borrow_mut() = Some(LayoutRetry {
-                                gate: LayoutRetryGate::new(ui_gen, comp_key, ctx_key, shown_rect),
-                                show: retry_show,
-                            });
-                        }
+                if let Some(retry_show) = cand::present_ui(mgr.as_ref(), show, Some(cb))
+                    && let Some((comp_key, ctx_key)) = comp_keys
+                {
+                    let still_valid = self.active.get()
+                        && self.presentation.borrow().generation() == ui_gen
+                        && self.comp.borrow().as_ref().is_some_and(|c| {
+                            com_identity_key(&c.composition) == comp_key && com_identity_key(&c.ctx) == ctx_key
+                        });
+                    if still_valid {
+                        *self.layout_retry.borrow_mut() = Some(LayoutRetry {
+                            gate: LayoutRetryGate::new(ui_gen, comp_key, ctx_key, shown_rect),
+                            show: retry_show,
+                        });
                     }
                 }
             }

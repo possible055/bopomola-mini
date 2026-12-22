@@ -7,8 +7,8 @@
 //! `ShuangpinScheme` never derive `Debug` or format user keystrokes into errors/logs.
 
 pub use bopomola_shuangpin::{
-    pinyin_table, SchemeError, ShuangpinScheme, MAX_BODIES_PER_PAIR, MAX_PAIRS, SCHEME_ID_GB, SCHEME_ID_MICROSOFT,
-    SCHEME_MAX_BYTES, SCHEME_MAX_LINES, SCHEME_MAX_LINE_BYTES,
+    MAX_BODIES_PER_PAIR, MAX_PAIRS, SCHEME_ID_GB, SCHEME_ID_MICROSOFT, SCHEME_MAX_BYTES, SCHEME_MAX_LINE_BYTES,
+    SCHEME_MAX_LINES, SchemeError, ShuangpinScheme, pinyin_table,
 };
 
 /// Maximum body-ID combinations expanded in any single `TonelessIndex` span / trailing / fuzzy loop.

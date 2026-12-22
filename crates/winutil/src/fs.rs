@@ -1,30 +1,30 @@
 use std::ffi::{OsStr, OsString};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
-use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
-    CloseHandle, LocalFree, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_INVALID_FUNCTION,
-    ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, ERROR_PATH_NOT_FOUND, HANDLE, HLOCAL, HMODULE,
+    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER,
+    ERROR_NOT_SUPPORTED, ERROR_PATH_NOT_FOUND, HANDLE, HLOCAL, HMODULE, LocalFree,
 };
 use windows::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT,
 };
 use windows::Win32::Security::{
-    GetTokenInformation, TokenOwner, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
-    TOKEN_OWNER, TOKEN_QUERY,
+    GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_OWNER,
+    TOKEN_QUERY, TokenOwner,
 };
 use windows::Win32::Storage::FileSystem::{
-    CreateDirectoryW, CreateFileW, FileDispositionInfo, FileDispositionInfoEx, GetFileInformationByHandle,
-    GetFileSizeEx, GetFileType, ReadFile, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE,
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_FLAG_DELETE,
-    FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
-    FILE_DISPOSITION_INFO_EX_FLAGS, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-    FILE_SHARE_DELETE, FILE_SHARE_MODE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK, OPEN_EXISTING, READ_CONTROL,
+    BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, CreateFileW, DELETE, FILE_ATTRIBUTE_DIRECTORY,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+    FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_DISPOSITION_INFO_EX_FLAGS, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_MODE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FILE_TYPE_DISK, FileDispositionInfo, FileDispositionInfoEx, GetFileInformationByHandle,
+    GetFileSizeEx, GetFileType, OPEN_EXISTING, READ_CONTROL, ReadFile, SetFileInformationByHandle,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath, KF_FLAG_NO_PACKAGE_REDIRECTION};
+use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_NO_PACKAGE_REDIRECTION, SHGetKnownFolderPath};
+use windows::core::PCWSTR;
 
 /// Owned Win32 `HANDLE` closed on drop.
 pub struct OwnedHandle(pub HANDLE);
@@ -46,10 +46,10 @@ pub struct OwnedSd(pub PSECURITY_DESCRIPTOR);
 
 impl Drop for OwnedSd {
     fn drop(&mut self) {
-        if !self.0 .0.is_null() {
+        if !self.0.0.is_null() {
             // SAFETY: allocated by Win32 security APIs (`LocalAlloc`), freed once.
             unsafe {
-                let _ = LocalFree(Some(HLOCAL(self.0 .0)));
+                let _ = LocalFree(Some(HLOCAL(self.0.0)));
             }
         }
     }
@@ -284,14 +284,14 @@ pub fn open_or_create_pinned_subdir(
     if let Some(sd) = create_sd {
         let sa = SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: sd.0 .0,
+            lpSecurityDescriptor: sd.0.0,
             bInheritHandle: false.into(),
         };
         // SAFETY: NUL-terminated path and live `SECURITY_ATTRIBUTES`.
-        if let Err(e) = unsafe { CreateDirectoryW(PCWSTR(w.as_ptr()), Some(&sa)) } {
-            if crate::pipeio::win32(&e) != ERROR_ALREADY_EXISTS.0 {
-                return Err(PinDirError);
-            }
+        if let Err(e) = unsafe { CreateDirectoryW(PCWSTR(w.as_ptr()), Some(&sa)) }
+            && crate::pipeio::win32(&e) != ERROR_ALREADY_EXISTS.0
+        {
+            return Err(PinDirError);
         }
     }
     // SAFETY: NUL-terminated path; omitting `FILE_SHARE_DELETE` pins the directory against rename/junction swaps.

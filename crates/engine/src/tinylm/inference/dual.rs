@@ -1,6 +1,6 @@
-use super::scratch::{mul_checked, ScratchBuf, Q8_TILE_ROWS};
+use super::scratch::{Q8_TILE_ROWS, ScratchBuf, mul_checked};
 use crate::tinylm::cancel;
-use crate::tinylm::compute::kernel::{gemm_strided_kernel, restore_rows_with, selected_kernel, Kernel};
+use crate::tinylm::compute::kernel::{Kernel, gemm_strided_kernel, restore_rows_with, selected_kernel};
 use crate::tinylm::compute::onednn::OneDnn;
 use crate::tinylm::{RerankThreads, TinyLm, TinyLmError};
 use std::any::Any;
@@ -85,10 +85,10 @@ impl HelperThread {
                 st.done = false;
                 let panic = st.panic.take();
                 drop(st);
-                if let Some(payload) = panic {
-                    if !std::thread::panicking() {
-                        std::panic::resume_unwind(payload);
-                    }
+                if let Some(payload) = panic
+                    && !std::thread::panicking()
+                {
+                    std::panic::resume_unwind(payload);
                 }
             }
         }

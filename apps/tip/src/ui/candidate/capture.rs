@@ -1,5 +1,5 @@
 use super::layout::{self, Rect};
-use super::{visibility, Show};
+use super::{Show, visibility};
 use crate::com::settings_launch;
 use crate::document::doc;
 use crate::document::layout_retry::CompAnchorCache;
@@ -7,12 +7,12 @@ use crate::input::{appinfo, privacy_gate};
 use crate::tsf::com_identity_key;
 use bopomola_protocol::{ClientConfig, Out};
 use std::ffi::c_void;
-use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::TextServices::{ITfComposition, ITfContext};
-use windows::Win32::UI::WindowsAndMessaging::{GetGUIThreadInfo, GetWindowThreadProcessId, IsWindow, GUITHREADINFO};
+use windows::Win32::UI::WindowsAndMessaging::{GUITHREADINFO, GetGUIThreadInfo, GetWindowThreadProcessId, IsWindow};
+use windows::core::BOOL;
 
 /// Cached once per host process via `appinfo::raw_exe_basename()` (AppContainer-safe, zero per-key OS calls).
 pub fn host_is_browser() -> bool {
@@ -106,14 +106,12 @@ pub fn capture(
         if let Ok(view) = ctx.GetActiveView() {
             let mut r = RECT::default();
             let mut clipped = BOOL(0);
-            if let Some((start, len)) = anchor_span {
-                if let Some(sub) = doc::sub_range(ec, &range, start, len) {
-                    if view.GetTextExt(ec, &sub, &mut r, &mut clipped).is_ok()
-                        && layout::rect_usable(r.left, r.top, r.right, r.bottom)
-                    {
-                        primary = Some((r, view.GetWnd().unwrap_or_default()));
-                    }
-                }
+            if let Some((start, len)) = anchor_span
+                && let Some(sub) = doc::sub_range(ec, &range, start, len)
+                && view.GetTextExt(ec, &sub, &mut r, &mut clipped).is_ok()
+                && layout::rect_usable(r.left, r.top, r.right, r.bottom)
+            {
+                primary = Some((r, view.GetWnd().unwrap_or_default()));
             }
             if primary.is_none() {
                 r = RECT::default();

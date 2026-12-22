@@ -1,6 +1,6 @@
-use crate::predict::index::binary::Image;
-use crate::predict::{parse_syl, Syl};
 use crate::Lexicon;
+use crate::predict::index::binary::Image;
+use crate::predict::{Syl, parse_syl};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::Arc;

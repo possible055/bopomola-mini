@@ -1,5 +1,5 @@
 use super::*;
-use crate::lexicon::{le32, le64, KeyIds, WordBuf};
+use crate::lexicon::{KeyIds, WordBuf, le32, le64};
 use crate::lm::{CapMask, CappedCore, CappedLexicon, Lm};
 use crate::storage::sha256::sha256;
 use std::sync::Arc;

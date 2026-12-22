@@ -1,6 +1,6 @@
 use super::{EngineMeta, EngineSlot, InputService, PendingEngine};
 use crate::config::{self, profile};
-use crate::debug_trace::{sample_cpu, SessionMeta, SettingsReloadTrace};
+use crate::debug_trace::{SessionMeta, SettingsReloadTrace, sample_cpu};
 use crate::simplified::SimplifiedConverter;
 use bopomola_config::Settings;
 use bopomola_engine::api::LiveConfig;
@@ -221,18 +221,17 @@ impl InputService {
             self.reset_slot_and_owner(slot);
         } else if slot.build.layout == Layout::Flypy
             && !Arc::ptr_eq(&old_live.shuangpin, &new_live.shuangpin)
-            && old_live.shuangpin.gen() != new_live.shuangpin.gen()
+            && old_live.shuangpin.generation() != new_live.shuangpin.generation()
         {
             // Switching Double Pinyin schemes clears the Flypy buffer inside the engine; keep host slot state aligned.
             self.reset_slot_and_owner(slot);
         }
-        if update_pending {
-            if let Some(p) = slot.pending.as_mut() {
-                if p.engine.apply_changes(old_live, new_live).is_err() {
-                    let _ = p.engine.reset(ResetMode::Discard);
-                    let _ = p.engine.set_ascii(false);
-                }
-            }
+        if update_pending
+            && let Some(p) = slot.pending.as_mut()
+            && p.engine.apply_changes(old_live, new_live).is_err()
+        {
+            let _ = p.engine.reset(ResetMode::Discard);
+            let _ = p.engine.set_ascii(false);
         }
         if !new_live.candidates.prediction {
             self.pred_worker.discard();
@@ -285,12 +284,11 @@ pub(super) fn resolve_shuangpin(
     s: &Settings,
     loader: Option<&(dyn Fn() -> Option<Vec<u8>> + Send + Sync)>,
 ) -> Arc<ShuangpinScheme> {
-    if s.shuangpin_scheme == 2 {
-        if let Some(bytes) = loader.and_then(|f| f()) {
-            if let Ok(custom) = ShuangpinScheme::from_bytes(&bytes) {
-                return Arc::new(custom);
-            }
-        }
+    if s.shuangpin_scheme == 2
+        && let Some(bytes) = loader.and_then(|f| f())
+        && let Ok(custom) = ShuangpinScheme::from_bytes(&bytes)
+    {
+        return Arc::new(custom);
     }
     ShuangpinScheme::builtin(s.shuangpin_builtin()).unwrap_or_else(|_| ShuangpinScheme::builtin_microsoft())
 }

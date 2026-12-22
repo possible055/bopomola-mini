@@ -46,7 +46,7 @@ export component BrandBadge inherits Rectangle {
     Text {
         text: "解";
         color: Theme.on-primary;
-        font-size: root.badge-size * 0.54;
+        font-size: root.badge-size >= 36px ? 22px : 14px;
         font-weight: 700;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -69,7 +69,7 @@ export component PageHeader inherits VerticalLayout {
     if root.description != "": Text {
         text: root.description;
         color: Theme.on-surface-variant;
-        font-size: 12.5px;
+        font-size: 12px;
         wrap: word-wrap;
     }
 }
@@ -96,8 +96,8 @@ export component SectionCard inherits Rectangle {
                 Text {
                     text: root.title;
                     color: Theme.primary;
-                    font-size: 12.5px;
-                    font-weight: 600;
+                    font-size: 14px;
+                    font-weight: 400;
                     vertical-alignment: center;
                 }
             }
@@ -108,8 +108,7 @@ export component SectionCard inherits Rectangle {
 }
 
 export component RowDivider inherits HorizontalLayout {
-    in property <bool> indented: false;
-    padding-left: root.indented ? 32px : 16px;
+    padding-left: 16px;
     padding-right: 16px;
 
     Rectangle {
@@ -118,27 +117,42 @@ export component RowDivider inherits HorizontalLayout {
     }
 }
 
+export component SubGroup inherits VerticalLayout {
+    padding-left: 16px;
+    padding-right: 16px;
+    padding-top: 2px;
+    padding-bottom: 10px;
+
+    Rectangle {
+        border-radius: Theme.radius-control;
+        background: Theme.surface-nested;
+        border-width: 1px;
+        border-color: Theme.card-border;
+
+        VerticalLayout {
+            padding-top: 2px;
+            padding-bottom: 2px;
+            spacing: 0px;
+
+            @children
+        }
+    }
+}
+
 export component SettingRow inherits Rectangle {
     in property <string> title;
     in property <string> subtitle: "";
     in property <bool> enabled: true;
-    in property <bool> indented: false;
 
     min-height: root.subtitle != "" ? 56px : 48px;
     opacity: root.enabled ? 1.0 : 0.45;
 
     HorizontalLayout {
-        padding-left: root.indented ? 28px : 16px;
+        padding-left: 16px;
         padding-right: 16px;
         padding-top: 8px;
         padding-bottom: 8px;
         spacing: 16px;
-
-        if root.indented: Rectangle {
-            width: 2px;
-            border-radius: 1px;
-            background: Theme.outline-variant;
-        }
 
         VerticalLayout {
             horizontal-stretch: 1;
@@ -149,7 +163,7 @@ export component SettingRow inherits Rectangle {
             Text {
                 text: root.title;
                 color: Theme.on-surface;
-                font-size: 13.5px;
+                font-size: 14px;
                 wrap: word-wrap;
             }
 
@@ -278,8 +292,8 @@ export component FilterChip inherits Rectangle {
         Text {
             text: root.text;
             color: root.selected ? Theme.on-secondary-container : Theme.on-surface;
-            font-size: 12.5px;
-            font-weight: root.selected ? 600 : 400;
+            font-size: 12px;
+            font-weight: 400;
             vertical-alignment: center;
         }
     }
@@ -348,8 +362,8 @@ export component ActionButton inherits Rectangle {
                 : root.kind == ButtonKind.tonal ? Theme.on-secondary-container
                 : root.kind == ButtonKind.danger ? Theme.on-error-container
                 : Theme.on-surface;
-            font-size: 13px;
-            font-weight: 500;
+            font-size: 14px;
+            font-weight: 400;
             vertical-alignment: center;
         }
     }
@@ -420,7 +434,7 @@ export component ModeBadge inherits Rectangle {
             text: root.text;
             color: Theme.on-secondary-container;
             font-size: 12px;
-            font-weight: 600;
+            font-weight: 400;
             vertical-alignment: center;
         }
     }
@@ -443,8 +457,8 @@ export component ExpansionRow inherits Rectangle {
             horizontal-stretch: 1;
             text: root.title;
             color: Theme.primary;
-            font-size: 13px;
-            font-weight: 600;
+            font-size: 14px;
+            font-weight: 400;
             vertical-alignment: center;
         }
 
@@ -473,5 +487,241 @@ export component ExpansionRow inherits Rectangle {
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.expanded = !root.expanded; }
+    }
+}
+
+export component ComboBox inherits Rectangle {
+    in property <[string]> model: [];
+    in-out property <int> current-index: 0;
+    out property <string> current-value: (root.current-index >= 0 && root.current-index < root.model.length)
+        ? root.model[root.current-index]
+        : "";
+    in property <bool> enabled: true;
+    callback selected(string);
+
+    private property <bool> popup-has-focus: false;
+    private property <int> visible-items: min(6, root.model.length);
+
+    function select-item(index: int) {
+        if (!root.enabled || index < 0 || index >= root.model.length) {
+            return;
+        }
+        root.current-index = index;
+        root.selected(root.model[index]);
+    }
+
+    height: 32px;
+    border-radius: Theme.radius-control;
+    background: !root.enabled ? Theme.surface-nested
+        : ta.pressed ? Theme.nav-pressed-bg
+        : ta.has-hover ? Theme.surface-nested
+        : Theme.surface;
+    border-width: 1px;
+    border-color: (fs.has-focus || root.popup-has-focus) && root.enabled
+        ? Theme.primary
+        : Theme.outline-variant;
+
+    accessible-role: combobox;
+    accessible-enabled: root.enabled;
+    accessible-expandable: true;
+    accessible-expanded: root.popup-has-focus;
+    accessible-value: root.current-value;
+    accessible-action-expand => {
+        if (root.enabled && root.model.length > 0) {
+            popup.show();
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 8px;
+
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.current-value;
+            color: root.enabled ? Theme.on-surface : Theme.on-surface-variant;
+            font-size: 14px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        Rectangle {
+            width: 14px;
+            height: 14px;
+            y: 9px;
+
+            Path {
+                width: 100%;
+                height: 100%;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: "M 6 9 L 12 15 L 18 9";
+                fill: Colors.transparent;
+                stroke: Theme.on-surface-variant;
+                stroke-width: 1.8px;
+                stroke-line-cap: round;
+                stroke-line-join: round;
+            }
+        }
+    }
+
+    forward-focus: fs;
+
+    fs := FocusScope {
+        enabled: root.enabled;
+        focus-changed-event => {
+            if (self.has-focus) {
+                root.popup-has-focus = false;
+            }
+        }
+        key-pressed(event) => {
+            if (!root.enabled) {
+                return reject;
+            }
+            if (event.text == Key.UpArrow) {
+                root.select-item(max(0, root.current-index - 1));
+                return accept;
+            }
+            if (event.text == Key.DownArrow) {
+                root.select-item(min(root.model.length - 1, root.current-index + 1));
+                return accept;
+            }
+            if (event.text == Key.Return || event.text == " ") {
+                if (root.model.length > 0) {
+                    popup.show();
+                }
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            fs.focus();
+            if (root.model.length > 0) {
+                popup.show();
+            }
+        }
+    }
+
+    popup := PopupWindow {
+        x: 0px;
+        y: -4px;
+        width: root.width;
+        height: root.visible-items * 36px + 8px;
+        close-policy: PopupClosePolicy.close-on-click-outside;
+        forward-focus: popup-fs;
+
+        popup-fs := FocusScope {
+            focus-changed-event => {
+                root.popup-has-focus = self.has-focus;
+            }
+
+            key-pressed(event) => {
+                if (event.text == Key.UpArrow) {
+                    root.select-item(max(0, root.current-index - 1));
+                    return accept;
+                }
+                if (event.text == Key.DownArrow) {
+                    root.select-item(min(root.model.length - 1, root.current-index + 1));
+                    return accept;
+                }
+                if (event.text == Key.Return || event.text == " " || event.text == Key.Escape) {
+                    root.popup-has-focus = false;
+                    popup.close();
+                    return accept;
+                }
+                return reject;
+            }
+
+            Rectangle {
+                width: 100%;
+                height: 100%;
+                border-radius: Theme.radius-card;
+                background: Theme.tooltip-bg;
+                border-width: 1px;
+                border-color: Theme.tooltip-border;
+                drop-shadow-blur: 14px;
+                drop-shadow-offset-y: 6px;
+                drop-shadow-color: #00000024;
+
+                ScrollView {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    horizontal-scrollbar-policy: always-off;
+                    vertical-scrollbar-policy: root.model.length > 6 ? ScrollBarPolicy.as-needed : ScrollBarPolicy.always-off;
+                    content-width: self.visible-width;
+                    content-height: list-layout.preferred-height;
+
+                    list-layout := VerticalLayout {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.visible-width;
+                        height: self.preferred-height;
+                        padding: 4px;
+                        spacing: 0px;
+                        alignment: start;
+
+                        for value[index] in root.model: Rectangle {
+                            height: 36px;
+
+                            Rectangle {
+                                x: 0px;
+                                y: 2px;
+                                width: parent.width;
+                                height: 32px;
+                                border-radius: Theme.radius-control;
+                                background: item-ta.pressed ? Theme.secondary-container
+                                    : item-ta.has-hover ? Theme.secondary-container
+                                    : index == root.current-index ? Theme.nav-active-bg
+                                    : Colors.transparent;
+
+                                if index == root.current-index: Rectangle {
+                                    x: 0px;
+                                    y: 8px;
+                                    width: 3px;
+                                    height: 16px;
+                                    border-radius: 2px;
+                                    background: Theme.primary;
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+
+                                    Text {
+                                        text: value;
+                                        color: (item-ta.has-hover || item-ta.pressed)
+                                            ? Theme.on-secondary-container
+                                            : Theme.on-surface;
+                                        font-size: 14px;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                item-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.select-item(index);
+                                        root.popup-has-focus = false;
+                                        popup.close();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

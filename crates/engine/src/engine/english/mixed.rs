@@ -1,7 +1,7 @@
 use crate::engine::composition::{Fixed, MixedMark, Pred};
 use crate::engine::{Engine, EngineError, Layout, Output};
 use crate::language::layout::TONE_KEYS_STANDARD;
-use crate::learn::{english_of, is_space_unit, last_chars, PUNCT_PREFIX};
+use crate::learn::{PUNCT_PREFIX, english_of, is_space_unit, last_chars};
 use crate::lm::CappedLexicon;
 use crate::mixed::MixedTable;
 

@@ -3,7 +3,7 @@ mod mini_behaviors;
 use bopomola_engine::api::{
     Assets, BuildConfig, CandidateConfig, EnglishConfig, KeyConfig, LiveConfig, PunctConfig, ToleranceConfig,
 };
-use bopomola_engine::engine::{AssetMode, Engine, Key, KeyKind, Layout, ResetMode, PACK_ALL};
+use bopomola_engine::engine::{AssetMode, Engine, Key, KeyKind, Layout, PACK_ALL, ResetMode};
 use bopomola_engine::flypy::ShuangpinScheme;
 use bopomola_engine::lm::Profile;
 use bopomola_engine::tinylm::RerankLevel;

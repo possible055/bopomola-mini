@@ -67,10 +67,10 @@ pub fn resolve_hello_app_id(exe_basename: Option<&str>, lower_pfn: Option<&str>)
     if BUILTIN_CHAT_APPS.contains(&exe) {
         return Some(exe.to_owned());
     }
-    if let Some(pfn) = lower_pfn {
-        if let Some(canonical) = store_chat_exe_for_pfn(pfn) {
-            return Some(canonical.to_owned());
-        }
+    if let Some(pfn) = lower_pfn
+        && let Some(canonical) = store_chat_exe_for_pfn(pfn)
+    {
+        return Some(canonical.to_owned());
     }
     Some(exe.to_owned())
 }
@@ -91,9 +91,9 @@ mod os {
     use crate::token;
     use std::os::windows::ffi::OsStrExt;
     use std::sync::OnceLock;
-    use windows::core::PWSTR;
     use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS};
     use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFamilyName;
+    use windows::core::PWSTR;
 
     /// Cached raw lowercase executable basename of the current host process via `GetModuleFileNameW(None, ...)`.
     /// Preserves spaces (e.g. `"code - insiders.exe"`); returns `None` on OS error, truncation >= 65,536, or invalid UTF-16.

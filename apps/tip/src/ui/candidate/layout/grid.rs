@@ -1,8 +1,8 @@
+use super::FooterSpec;
 use super::controls::{build_footer_controls, build_regions, build_scroll_dots};
 use super::metrics::{
-    clamp_frame_dim, CandLayout, ControlsLayout, GridCell, HorizCell, Metrics, Rect, ScrollDotsLayout, MAX_FRAME_DIM,
+    CandLayout, ControlsLayout, GridCell, HorizCell, MAX_FRAME_DIM, Metrics, Rect, ScrollDotsLayout, clamp_frame_dim,
 };
-use super::FooterSpec;
 
 /// Vertical 1×9 candidate window with footer bar & multi-page scroll dots (§4.3: 142×323 at 100%, 215×486 at 150%).
 pub fn layout_vertical_cand(
@@ -282,11 +282,7 @@ fn layout_horizontal_bounded(
     let label_room = m.horiz_num_w.saturating_add(m.horiz_num_gap);
     let cell_overhead = |i: usize| -> i32 {
         let base = m.horiz_cell_pad_x.saturating_mul(2);
-        if i == 0 || entered {
-            base.saturating_add(label_room)
-        } else {
-            base
-        }
+        if i == 0 || entered { base.saturating_add(label_room) } else { base }
     };
     let total_overhead: i64 = (0..count).map(|i| i64::from(cell_overhead(i))).sum();
     let text_budget = i64::from(avail_cells).saturating_sub(total_overhead).max(0);

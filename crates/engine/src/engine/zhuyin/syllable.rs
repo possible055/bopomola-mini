@@ -1,10 +1,10 @@
 use super::punctuation::PunctPopup;
 use crate::engine::composition::{Fixed, MixedMark, Pred};
 use crate::engine::english::truncate_previous_ascii_word;
-use crate::engine::{Engine, EngineError, Layout, Output, ENGLISH_SHORT, MAX_SYLLABLES, MS_MAX_SYLLABLES};
+use crate::engine::{ENGLISH_SHORT, Engine, EngineError, Layout, MAX_SYLLABLES, MS_MAX_SYLLABLES, Output};
 use crate::fuzzy::{FUZZY_ADJACENT, FUZZY_ONE_SYM};
 use crate::language::layout::{TONE_KEYS_STANDARD, TONE_MARKS};
-use crate::learn::{digit_of, english_or_space, is_space_unit, PUNCT_PREFIX};
+use crate::learn::{PUNCT_PREFIX, digit_of, english_or_space, is_space_unit};
 
 impl Engine {
     /// docs/spec/keys-and-composition.md §4.3 mouse pick: `index` is a position in the last output's `candidates`: the candidate window's, or, with
@@ -117,10 +117,10 @@ impl Engine {
         let score = sandhi.unwrap_or_else(|| syl.clone());
         if auto && known {
             self.auto_point = self.auto_point_of(&score);
-            if let Some(n) = self.auto_point {
-                if let Some(o) = self.auto_english(tone, &syl, &score, n)? {
-                    return Ok(o);
-                }
+            if let Some(n) = self.auto_point
+                && let Some(o) = self.auto_english(tone, &syl, &score, n)?
+            {
+                return Ok(o);
             }
         }
         // docs/spec/english-mixed.md §6: the keys of a short word (in the lexicon, so no revert), or of a syllable some key of which

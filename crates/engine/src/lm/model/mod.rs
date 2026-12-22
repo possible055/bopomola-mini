@@ -117,22 +117,7 @@ impl IdxTab<f64> {
     }
 }
 
-impl<T> IdxTab<T> {
-    /// The table's heap bytes (`core_size` prints them): 0 when it is read from the index file.
-    #[cfg(test)]
-    pub(in crate::lm) fn heap_bytes(&self) -> usize {
-        match self {
-            IdxTab::Heap(v) => v.capacity() * std::mem::size_of::<T>(),
-            IdxTab::Mapped { .. } => 0,
-        }
-    }
-}
-
 pub(super) const MAGIC_V1: &[u8; 8] = b"SJLM0001";
-pub(in crate::lm) const MAGIC_V2: &[u8; 8] = b"SJLM0002";
-pub(in crate::lm) const HEADER_V2_LEN: usize = 96;
-pub(in crate::lm) const HI_BACK_MIN_DEG: usize = 16;
-pub(in crate::lm) const MAX_VOCAB_V2: usize = 1 << 24;
 
 /// Static pathless fail-closed panic for runtime model corruption or out-of-bounds reads (Privacy R2).
 #[cold]
@@ -142,20 +127,18 @@ pub(in crate::lm) fn io_panic() -> ! {
 }
 
 /// Lock-releasing copy-out chunked iterator over little-endian `u32` values in `MappedBytes`.
-/// When `low24` is true (`SJLM0002` packed edges), masks each value to `& 0x00FF_FFFF`.
 pub(in crate::lm) struct U32ChunkIter<'a> {
     raw: &'a MappedBytes,
     off: usize,
     rem: usize,
-    low24: bool,
     buf: [u8; 256],
     pos: usize,
     len: usize,
 }
 
 impl<'a> U32ChunkIter<'a> {
-    pub(in crate::lm) fn new(raw: &'a MappedBytes, off: usize, count: usize, low24: bool) -> Self {
-        Self { raw, off, rem: count, low24, buf: [0u8; 256], pos: 0, len: 0 }
+    pub(in crate::lm) fn new(raw: &'a MappedBytes, off: usize, count: usize) -> Self {
+        Self { raw, off, rem: count, buf: [0u8; 256], pos: 0, len: 0 }
     }
 }
 
@@ -177,8 +160,7 @@ impl Iterator for U32ChunkIter<'_> {
         }
         let p = self.pos * 4;
         self.pos += 1;
-        let v = u32::from_le_bytes([self.buf[p], self.buf[p + 1], self.buf[p + 2], self.buf[p + 3]]);
-        Some(if self.low24 { v & 0x00FF_FFFF } else { v })
+        Some(u32::from_le_bytes([self.buf[p], self.buf[p + 1], self.buf[p + 2], self.buf[p + 3]]))
     }
 }
 
@@ -188,7 +170,6 @@ pub struct Successors<'a> {
     pub(in crate::lm) raw: &'a MappedBytes,
     pub(in crate::lm) off: usize,
     pub(in crate::lm) len: usize,
-    pub(in crate::lm) low24: bool,
 }
 
 impl<'a> Successors<'a> {
@@ -204,69 +185,35 @@ impl<'a> Successors<'a> {
 
     #[inline]
     pub fn get(&self, i: usize) -> Option<u32> {
-        (i < self.len).then(|| {
-            let v = self.raw.read_u32_le(self.off + 4 * i);
-            if self.low24 {
-                v & 0x00FF_FFFF
-            } else {
-                v
-            }
-        })
+        (i < self.len).then(|| self.raw.read_u32_le(self.off + 4 * i))
     }
 
     #[inline]
     pub fn binary_search(&self, key: &u32) -> Result<usize, usize> {
-        if self.low24 {
-            self.raw.binary_search_u32_low24_le(self.off, self.len, *key).map(|(i, _)| i)
-        } else {
-            self.raw.binary_search_u32_le(self.off, self.len, *key)
-        }
+        self.raw.binary_search_u32_le(self.off, self.len, *key)
     }
 
     #[inline]
     pub fn iter(&self) -> impl Iterator<Item = u32> + '_ {
-        U32ChunkIter::new(self.raw, self.off, self.len, self.low24)
+        U32ChunkIter::new(self.raw, self.off, self.len)
     }
 }
 
-/// Binary layout of a loaded `.sjlm` bigram model: `SJLM0001` (v1) or Dense `SJLM0002` (v2.0).
-pub(in crate::lm) enum LmLayout {
-    V1 {
-        /// Where each word's record starts in `raw` (V of them), then where the unigram counts start.
-        voff: IdxTab<u32>,
-        uni_off: usize,
-        ctx_id_off: usize,
-        ctx_tot_off: usize,
-        off_off: usize,
-        nxt_off: usize,
-        cnt_off: usize,
-        /// The back-off weight of each context row.
-        ctx_back: IdxTab<f64>,
-    },
-    V2 {
-        voff_off: usize,
-        vocab_off: usize,
-        vocab_bytes: usize,
-        uni_low_off: usize,
-        uni_ov_idx_off: usize,
-        uni_ov_val_off: usize,
-        n_ov_uni: usize,
-        ctx_off_off: usize,
-        tot_low_off: usize,
-        tot_ov_idx_off: usize,
-        tot_ov_val_off: usize,
-        n_ov_tot: usize,
-        edges_off: usize,
-        cnt_ov_idx_off: usize,
-        cnt_ov_val_off: usize,
-        n_ov_cnt: usize,
-        hi_idx_off: usize,
-        hi_back_off: usize,
-        n_hi_back: usize,
-    },
+/// Binary layout of a loaded `.sjlm` bigram model (`SJLM0001`).
+pub(in crate::lm) struct LmLayout {
+    /// Where each word's record starts in `raw` (V of them), then where the unigram counts start.
+    pub(in crate::lm) voff: IdxTab<u32>,
+    pub(in crate::lm) uni_off: usize,
+    pub(in crate::lm) ctx_id_off: usize,
+    pub(in crate::lm) ctx_tot_off: usize,
+    pub(in crate::lm) off_off: usize,
+    pub(in crate::lm) nxt_off: usize,
+    pub(in crate::lm) cnt_off: usize,
+    /// The back-off weight of each context row.
+    pub(in crate::lm) ctx_back: IdxTab<f64>,
 }
 
-/// Bigram model (`SJLM0001` or Dense `SJLM0002` v2.0).
+/// Bigram model (`SJLM0001`).
 /// The file bytes are kept as `BlockFile` + 4 KiB `BlockCache` (`load*`) or `Vec<u8>` (`parse`), and multi-byte arrays are read in place.
 pub struct Lm {
     pub(in crate::lm) raw: MappedBytes,
@@ -382,7 +329,7 @@ pub(crate) fn test_tri(model: &[u8], d: f64, ctxs: &[((u32, u32), u64, &[(u32, u
     b.extend(sha256(model));
     b.extend((ctxs.len() as u32).to_le_bytes());
     b.extend((ctxs.iter().map(|c| c.2.len()).sum::<usize>() as u32).to_le_bytes());
-    ctxs.iter().for_each(|c| b.extend((c.0 .0 as u64 * v as u64 + c.0 .1 as u64).to_le_bytes()));
+    ctxs.iter().for_each(|c| b.extend((c.0.0 as u64 * v as u64 + c.0.1 as u64).to_le_bytes()));
     ctxs.iter().for_each(|c| b.extend(c.1.to_le_bytes()));
     let mut at = 0u32;
     b.extend(0u32.to_le_bytes());
@@ -416,63 +363,32 @@ impl Lm {
         self.raw.is_mapped()
     }
 
-    /// The bytes of the two tables built when the model is parsed (`core_size` prints them): the word-offset table and the contexts'
-    /// back-off weights; and how many of those weights are NaN or infinite. For `SJLM0002` (embedded dense tables, zero heap index tables,
-    /// finite back-off validated on load), always returns `([("voff", 0), ("ctx_back", 0)], 0)`.
-    #[cfg(test)]
-    pub(crate) fn index_bytes(&self) -> ([(&'static str, usize); 2], usize) {
-        match &self.layout {
-            LmLayout::V1 { voff, ctx_back, .. } => (
-                [("voff", voff.heap_bytes()), ("ctx_back", ctx_back.heap_bytes())],
-                (0..self.c).filter(|&i| !ctx_back.get(i).is_finite()).count(),
-            ),
-            LmLayout::V2 { .. } => ([("voff", 0), ("ctx_back", 0)], 0),
-        }
-    }
-
     /// Where this model's word offsets and back-off weights are (docs/spec/models.md §2.4): `mmap` (read on demand from a file-backed
-    /// `<model>.sjli` on `SJLM0001` or from a file-backed `SJLM0002` via `BlockFile` + `BlockCache`; `"mmap"` label preserved for
-    /// CLI/eval/test compatibility) or `text` (built on the heap / in-memory buffer).
+    /// `<model>.sjli` via `BlockFile` + `BlockCache`; the label is preserved for CLI/eval/test compatibility) or `text` (built on the
+    /// heap / in-memory buffer).
     pub fn index_source(&self) -> &'static str {
-        match &self.layout {
-            LmLayout::V1 { voff, .. } => match voff {
-                IdxTab::Mapped { img, .. } if matches!(**img, MappedBytes::Cached(_)) => "mmap",
-                _ => "text",
-            },
-            LmLayout::V2 { .. } => match self.raw {
-                MappedBytes::Cached(_) => "mmap",
-                MappedBytes::Mem(_) => "text",
-            },
+        match &self.layout.voff {
+            IdxTab::Mapped { img, .. } if matches!(**img, MappedBytes::Cached(_)) => "mmap",
+            _ => "text",
         }
     }
 
     #[cfg(test)]
     pub(crate) fn lmidx_is_block_cached(&self) -> bool {
-        match &self.layout {
-            LmLayout::V1 { voff, .. } => matches!(voff, IdxTab::Mapped { img, .. } if img.is_block_cached()),
-            LmLayout::V2 { .. } => self.raw.is_block_cached(),
-        }
+        matches!(&self.layout.voff, IdxTab::Mapped { img, .. } if img.is_block_cached())
     }
 
     /// Whether the two tables are read from index bytes (a mapped file or an image in memory) rather than built.
     #[cfg(test)]
     pub(crate) fn index_is_view(&self) -> bool {
-        match &self.layout {
-            LmLayout::V1 { voff, ctx_back, .. } => {
-                matches!((voff, ctx_back), (IdxTab::Mapped { .. }, IdxTab::Mapped { .. }))
-            }
-            LmLayout::V2 { .. } => true,
-        }
+        matches!((&self.layout.voff, &self.layout.ctx_back), (IdxTab::Mapped { .. }, IdxTab::Mapped { .. }))
     }
 
     /// Whether `o`'s word offsets and back-off weights are this model's, element by element (the weights by their bits): the first difference.
     #[cfg(test)]
     pub(crate) fn index_same_as(&self, o: &Lm) -> Result<(), String> {
-        let (LmLayout::V1 { voff: v1, ctx_back: b1, .. }, LmLayout::V1 { voff: v2, ctx_back: b2, .. }) =
-            (&self.layout, &o.layout)
-        else {
-            return Err("index_same_as is only for SJLM0001".into());
-        };
+        let LmLayout { voff: v1, ctx_back: b1, .. } = &self.layout;
+        let LmLayout { voff: v2, ctx_back: b2, .. } = &o.layout;
         if (self.v, self.c) != (o.v, o.c) {
             return Err("V or C".into());
         }
@@ -485,17 +401,15 @@ impl Lm {
         Ok(())
     }
 
-    /// The image of this model's `.sjli` index file (`Some(...)` for `SJLM0001`, `None` for `SJLM0002` which embeds its tables).
-    pub(crate) fn index_image(&self) -> Option<Vec<u8>> {
-        let LmLayout::V1 { voff, ctx_back, .. } = &self.layout else {
-            return None;
-        };
+    /// The image of this model's `.sjli` index file.
+    pub(crate) fn index_image(&self) -> Vec<u8> {
+        let LmLayout { voff, ctx_back, .. } = &self.layout;
         let mut sha = [0u8; 32];
         // `sha` is 64 hex digits, taken when the model was parsed.
         for (i, pair) in self.sha.as_bytes().chunks_exact(2).take(32).enumerate() {
             sha[i] = std::str::from_utf8(pair).ok().and_then(|h| u8::from_str_radix(h, 16).ok()).unwrap_or(0);
         }
-        Some(lmidx::encode(&sha, (0..self.v + 1).map(|i| voff.get(i)), (0..self.c).map(|i| ctx_back.get(i))))
+        lmidx::encode(&sha, (0..self.v + 1).map(|i| voff.get(i)), (0..self.c).map(|i| ctx_back.get(i)))
     }
 
     #[cfg(test)]
@@ -527,8 +441,8 @@ impl Lm {
     /// `None` not loaded or in memory.
     #[cfg(test)]
     pub(crate) fn file_backings(&self) -> Vec<(&'static str, Option<bool>)> {
-        let idx = match &self.layout {
-            LmLayout::V1 { voff: IdxTab::Mapped { img, .. }, .. } => img.whole_mapped(),
+        let idx = match &self.layout.voff {
+            IdxTab::Mapped { img, .. } => img.whole_mapped(),
             _ => None,
         };
         vec![

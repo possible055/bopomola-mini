@@ -9,7 +9,7 @@ use bopomola_engine::engine::{AssetMode, Layout};
 use bopomola_engine::flypy::ShuangpinScheme;
 use bopomola_engine::lm::Profile;
 use bopomola_engine::tinylm::RerankLevel;
-use bopomola_protocol::{ClientConfig, APP_CHAT_HIDDEN};
+use bopomola_protocol::{APP_CHAT_HIDDEN, ClientConfig};
 use std::sync::Arc;
 
 pub fn layout_of(v: u8) -> Layout {
@@ -44,11 +44,7 @@ pub fn inference_backend<'a>(
 
 pub fn rerank_threads(settings: &Settings) -> bopomola_engine::tinylm::RerankThreads {
     use bopomola_engine::tinylm::RerankThreads;
-    if settings.rerank_thread_mode == 1 {
-        RerankThreads::Dual
-    } else {
-        RerankThreads::Single
-    }
+    if settings.rerank_thread_mode == 1 { RerankThreads::Dual } else { RerankThreads::Single }
 }
 
 pub fn backend_status(assets: &bopomola_engine::api::Assets) -> bopomola_protocol::ServerMsg {

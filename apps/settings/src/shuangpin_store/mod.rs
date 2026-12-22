@@ -96,7 +96,6 @@ mod imp {
     use bopomola_winutil::fs::{self, CallerSids, OwnedHandle, OwnedSd};
     use bopomola_winutil::pipeio;
     use std::path::{Path, PathBuf};
-    use windows::core::PCWSTR;
     use windows::Win32::Foundation::{
         ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, ERROR_PATH_NOT_FOUND, GENERIC_READ,
         GENERIC_WRITE, HANDLE,
@@ -105,19 +104,20 @@ mod imp {
         ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
     };
     use windows::Win32::Security::{
-        SetKernelObjectSecurity, LABEL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
+        LABEL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, SetKernelObjectSecurity,
     };
     use windows::Win32::Storage::FileSystem::{
-        CreateFileW, FileAttributeTagInfo, FileRenameInfo, FileRenameInfoEx, FlushFileBuffers,
-        GetFileInformationByHandleEx, GetFileSizeEx, GetFileType, GetFinalPathNameByHandleW, ReadFile,
-        SetFileInformationByHandle, WriteFile, CREATE_NEW, DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_CREATION_DISPOSITION, FILE_FLAGS_AND_ATTRIBUTES,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_SHARE_DELETE,
-        FILE_SHARE_MODE, FILE_SHARE_NONE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK, FILE_WRITE_ATTRIBUTES,
-        GETFINALPATHNAMEBYHANDLE_FLAGS, OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE, VOLUME_NAME_DOS, WRITE_DAC,
-        WRITE_OWNER,
+        CREATE_NEW, CreateFileW, DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_ATTRIBUTE_TAG_INFO, FILE_CREATION_DISPOSITION, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAGS_AND_ATTRIBUTES,
+        FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_MODE,
+        FILE_SHARE_NONE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK, FILE_WRITE_ATTRIBUTES,
+        FileAttributeTagInfo, FileRenameInfo, FileRenameInfoEx, FlushFileBuffers, GETFINALPATHNAMEBYHANDLE_FLAGS,
+        GetFileInformationByHandleEx, GetFileSizeEx, GetFileType, GetFinalPathNameByHandleW, OPEN_EXISTING,
+        READ_CONTROL, ReadFile, SYNCHRONIZE, SetFileInformationByHandle, VOLUME_NAME_DOS, WRITE_DAC, WRITE_OWNER,
+        WriteFile,
     };
     use windows::Win32::System::Registry::{HKEY, KEY_READ, KEY_WRITE};
+    use windows::core::PCWSTR;
 
     // `Win32_System_WindowsProgramming` is not a feature of this crate (shanjie.h-independent Win32 constants).
     const FILE_RENAME_FLAG_REPLACE_IF_EXISTS: u32 = 0x1;
@@ -380,7 +380,7 @@ mod imp {
         let label = label_sd().ok_or(ImportError::Store)?;
         let sa = SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: sd.0 .0,
+            lpSecurityDescriptor: sd.0.0,
             bInheritHandle: false.into(),
         };
         let tmp_w = fs::wide_nul(p.dir.join(TMP_FILE_NAME)).ok_or(ImportError::Store)?;

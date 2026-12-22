@@ -1,4 +1,4 @@
-use bopomola_engine::engine::{Engine, Key, KeyKind, Layout, ResetMode, MOD_SHIFT};
+use bopomola_engine::engine::{Engine, Key, KeyKind, Layout, MOD_SHIFT, ResetMode};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 

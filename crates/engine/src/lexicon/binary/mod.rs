@@ -233,9 +233,16 @@ pub enum LexbinError {
 impl std::fmt::Display for LexbinError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            LexbinError::Stale(file) => write!(f, "lexicon-core.sjlx is stale: {file} is not the file it was built from (its size, or whether it is there)"),
-            LexbinError::SourceHash(file) => write!(f, "lexicon-core.sjlx was not built from this {file} (SHA-256 differs)"),
-            LexbinError::Settings => write!(f, "lexicon-core.sjlx was built with other settings (names layer or neutral delta)"),
+            LexbinError::Stale(file) => write!(
+                f,
+                "lexicon-core.sjlx is stale: {file} is not the file it was built from (its size, or whether it is there)"
+            ),
+            LexbinError::SourceHash(file) => {
+                write!(f, "lexicon-core.sjlx was not built from this {file} (SHA-256 differs)")
+            }
+            LexbinError::Settings => {
+                write!(f, "lexicon-core.sjlx was built with other settings (names layer or neutral delta)")
+            }
             e => write!(f, "bad lexicon-core.sjlx ({e:?})"),
         }
     }

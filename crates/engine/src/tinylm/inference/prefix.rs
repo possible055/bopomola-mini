@@ -1,9 +1,9 @@
 use crate::tinylm::cancel;
 use crate::tinylm::compute::kernel::{bias_rows_into, exp_into, gelu_into, layer_norm, layer_norm_into};
-use crate::tinylm::inference::{ensure_len, mul_checked, pc, Scratch};
+use crate::tinylm::inference::{Scratch, ensure_len, mul_checked, pc};
 use crate::tinylm::load::TinyLm;
 use crate::tinylm::trace;
-use crate::tinylm::{Backend, TinyLmError, BATCH, LN10, ONE_PASS_MAX};
+use crate::tinylm::{BATCH, Backend, LN10, ONE_PASS_MAX, TinyLmError};
 
 /// ITEM-E §3.2 (rev 6.5): minimum saved prefix rows for the shared prefix-KV and shared first-token logits split.
 pub(in crate::tinylm) const MIN_SAVED_PREFIX_ROWS: usize = 32;

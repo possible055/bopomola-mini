@@ -1,9 +1,9 @@
-use super::{load_file_name, read_file, LoadError, LoadSource, PACK_FILES, READING_EXEMPT_FILE, WORD_BOOST_FILE};
+use super::{LoadError, LoadSource, PACK_FILES, READING_EXEMPT_FILE, WORD_BOOST_FILE, load_file_name, read_file};
+use crate::Lexicon;
 use crate::digits::DigitTable;
-use crate::language::zhuyin::reading::{base_char_mass, ReadingDecode};
+use crate::language::zhuyin::reading::{ReadingDecode, base_char_mass};
 use crate::lm::{WordBoost, WordBoostRow};
 use crate::storage::sha256::sha256_hex;
-use crate::Lexicon;
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;

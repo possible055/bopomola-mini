@@ -3,11 +3,11 @@ pub mod sysinfo;
 mod writer;
 
 use self::json::JsonObj;
-use self::sysinfo::{current_tid, sample_process_resources, wall_time_ms, ProcessResources};
-use self::writer::{spawn_writer, WriterHandle};
+use self::sysinfo::{ProcessResources, current_tid, sample_process_resources, wall_time_ms};
+use self::writer::{WriterHandle, spawn_writer};
 use bopomola_config::Settings;
 use bopomola_engine::api::{
-    set_debug_trace_enabled, tinylm_kernel_name, PredTrace, RerankTrace, StretchTrace, TinyLmTraceStats,
+    PredTrace, RerankTrace, StretchTrace, TinyLmTraceStats, set_debug_trace_enabled, tinylm_kernel_name,
 };
 use bopomola_engine::engine::AssetMode;
 use bopomola_protocol::ids::IDS;
@@ -351,10 +351,10 @@ impl DebugTracer {
             o.u64("total_hits", t.total_hits as u64);
             o.bool("model_scored", t.model_scored);
             o.str("model_skip_reason", t.model_skip_reason);
-            if let Some(tl) = &t.tinylm {
-                if tl.forward_calls > 0 {
-                    o.obj("tinylm", |to| write_tinylm(to, tl));
-                }
+            if let Some(tl) = &t.tinylm
+                && tl.forward_calls > 0
+            {
+                o.obj("tinylm", |to| write_tinylm(to, tl));
             }
         }
         self.emit(o.finish());
@@ -479,10 +479,10 @@ fn write_stretch(o: &mut JsonObj, st: &StretchTrace) {
     if let Some(ll) = &st.ll {
         o.f64_arr("ll", ll);
     }
-    if let Some(tl) = &st.tinylm {
-        if tl.forward_calls > 0 {
-            o.obj("tinylm", |to| write_tinylm(to, tl));
-        }
+    if let Some(tl) = &st.tinylm
+        && tl.forward_calls > 0
+    {
+        o.obj("tinylm", |to| write_tinylm(to, tl));
     }
 }
 

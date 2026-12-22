@@ -342,10 +342,10 @@ impl PatternIndex {
                 Unit::Abbr(set) => {
                     let mut syms: Vec<(u8, bool)> = Vec::with_capacity(set.len());
                     for &c in set {
-                        if let Some(s) = sym_id(c) {
-                            if !syms.iter().any(|&(x, _)| x == s) {
-                                syms.push((s, true));
-                            }
+                        if let Some(s) = sym_id(c)
+                            && !syms.iter().any(|&(x, _)| x == s)
+                        {
+                            syms.push((s, true));
                         }
                     }
                     (None, syms)
@@ -487,45 +487,43 @@ impl PatternIndex {
                 }
             }
 
-            if !used_toneless {
-                if let Some(bucket) = self.first_bucket(pack_firsts(&key_syms[..n])) {
-                    let mut local: Vec<(usize, f64, f64)> = Vec::new();
-                    let mut floor = f64::NEG_INFINITY;
-                    for e in bucket {
-                        if local.len() >= cap && e.score <= floor {
-                            break;
-                        }
-                        let pen = if constrained {
-                            let mut total = 0.0;
-                            let mut matched = true;
-                            for (k, w) in want.iter().enumerate().take(n) {
-                                if let Some(ids) = w {
-                                    let got = e.tids[k];
-                                    match ids.iter().find(|&&(_, id, _)| id == got) {
-                                        Some(&(_, _, p)) => total += p,
-                                        None => {
-                                            matched = false;
-                                            break;
-                                        }
+            if !used_toneless && let Some(bucket) = self.first_bucket(pack_firsts(&key_syms[..n])) {
+                let mut local: Vec<(usize, f64, f64)> = Vec::new();
+                let mut floor = f64::NEG_INFINITY;
+                for e in bucket {
+                    if local.len() >= cap && e.score <= floor {
+                        break;
+                    }
+                    let pen = if constrained {
+                        let mut total = 0.0;
+                        let mut matched = true;
+                        for (k, w) in want.iter().enumerate().take(n) {
+                            if let Some(ids) = w {
+                                let got = e.tids[k];
+                                match ids.iter().find(|&&(_, id, _)| id == got) {
+                                    Some(&(_, _, p)) => total += p,
+                                    None => {
+                                        matched = false;
+                                        break;
                                     }
                                 }
                             }
-                            if !matched {
-                                continue;
-                            }
-                            total
-                        } else {
-                            0.0
-                        };
-                        local.push((e.r as usize, e.score - pen, pen));
-                        if local.len() >= cap {
-                            local.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-                            local.truncate(cap);
-                            floor = local[cap - 1].1;
                         }
+                        if !matched {
+                            continue;
+                        }
+                        total
+                    } else {
+                        0.0
+                    };
+                    local.push((e.r as usize, e.score - pen, pen));
+                    if local.len() >= cap {
+                        local.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                        local.truncate(cap);
+                        floor = local[cap - 1].1;
                     }
-                    hits.extend(local);
                 }
+                hits.extend(local);
             }
         });
         hits.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));

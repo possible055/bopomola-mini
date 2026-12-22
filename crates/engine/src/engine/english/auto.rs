@@ -1,6 +1,6 @@
 use crate::digits::{is_alphabet, lp_z_words};
 use crate::engine::{Engine, EngineError, Output, Revert};
-use crate::english_auto::{lp_z, takes_english, valid, AutoTable, Params as AutoParams};
+use crate::english_auto::{AutoTable, Params as AutoParams, lp_z, takes_english, valid};
 use crate::language::layout::TONE_KEYS_STANDARD;
 use crate::learn::is_han;
 use crate::predict::units_of;

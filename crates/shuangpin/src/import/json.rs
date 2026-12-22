@@ -9,10 +9,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::pinyin_table::{
-    intern_body, intern_initial_bopo, is_valid_final, lookup_pinyin_syllable, normalize_pinyin_token,
-    pinyin_initial_to_bopo, CANONICAL_SYLLABLES, MANDARIN_INITIALS,
+    CANONICAL_SYLLABLES, MANDARIN_INITIALS, intern_body, intern_initial_bopo, is_valid_final, lookup_pinyin_syllable,
+    normalize_pinyin_token, pinyin_initial_to_bopo,
 };
-use crate::scheme::{check_text_hygiene, SchemeError, ShuangpinScheme};
+use crate::scheme::{SchemeError, ShuangpinScheme, check_text_hygiene};
 
 pub(crate) const MAX_JSON_DEPTH: usize = 8;
 pub(crate) const MAX_JSON_KEYS_PER_OBJ: usize = 1024;
@@ -362,11 +362,7 @@ fn parse_single_first_key(s: &str) -> Result<char, SchemeError> {
 fn parse_single_second_key(s: &str) -> Result<char, SchemeError> {
     let [b] = s.as_bytes() else { return Err(SchemeError::Invalid) };
     let lower = b.to_ascii_lowercase();
-    if lower.is_ascii_lowercase() || lower == b';' {
-        Ok(lower as char)
-    } else {
-        Err(SchemeError::Invalid)
-    }
+    if lower.is_ascii_lowercase() || lower == b';' { Ok(lower as char) } else { Err(SchemeError::Invalid) }
 }
 
 fn parse_pair_key(s: &str) -> Result<(char, char), SchemeError> {
@@ -386,11 +382,7 @@ pub(crate) fn parse_json(text: &str) -> Result<ShuangpinScheme, SchemeError> {
     let root = parser.parse_root()?;
 
     let has_format = root.iter().any(|(k, _)| k == "format");
-    if has_format {
-        compile_shanjie_native(root)
-    } else {
-        compile_vchewing(root)
-    }
+    if has_format { compile_shanjie_native(root) } else { compile_vchewing(root) }
 }
 
 fn compile_shanjie_native(root: Vec<(String, JsonValue)>) -> Result<ShuangpinScheme, SchemeError> {
@@ -609,10 +601,10 @@ fn compile_vchewing(root: Vec<(String, JsonValue)>) -> Result<ShuangpinScheme, S
         if py == "y" || py == "w" {
             zero_starts.insert(key);
         } else if let Some(bopo) = pinyin_initial_to_bopo(&py) {
-            if let Some(prev) = key_to_bopo.insert(key, bopo) {
-                if prev != bopo {
-                    return Err(SchemeError::Invalid);
-                }
+            if let Some(prev) = key_to_bopo.insert(key, bopo)
+                && prev != bopo
+            {
+                return Err(SchemeError::Invalid);
             }
         } else {
             return Err(SchemeError::Invalid);
@@ -624,10 +616,10 @@ fn compile_vchewing(root: Vec<(String, JsonValue)>) -> Result<ShuangpinScheme, S
         if py.len() == 1 && !py_init_to_key.contains_key(py) {
             let key = py.as_bytes()[0] as char;
             py_init_to_key.insert(py.to_string(), key);
-            if let Some(prev) = key_to_bopo.insert(key, bopo) {
-                if prev != bopo {
-                    return Err(SchemeError::Invalid);
-                }
+            if let Some(prev) = key_to_bopo.insert(key, bopo)
+                && prev != bopo
+            {
+                return Err(SchemeError::Invalid);
             }
         }
     }
@@ -773,10 +765,10 @@ fn compile_vchewing(root: Vec<(String, JsonValue)>) -> Result<ShuangpinScheme, S
     }
 
     for (pair, bodies) in alias_pairs {
-        if let Some(existing) = pair_bodies.get(&pair) {
-            if existing.iter().any(|b| !bodies.contains(b)) {
-                return Err(SchemeError::Invalid);
-            }
+        if let Some(existing) = pair_bodies.get(&pair)
+            && existing.iter().any(|b| !bodies.contains(b))
+        {
+            return Err(SchemeError::Invalid);
         }
         for &body in bodies {
             pairs.push((pair, body));

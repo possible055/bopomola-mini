@@ -31,7 +31,7 @@ mod format;
 mod io;
 mod security;
 
-pub use format::{Opened, StoreError, CORRUPT, FILE, HEADER, JOURNAL_MAX, MAX_BYTES, TMP};
+pub use format::{CORRUPT, FILE, HEADER, JOURNAL_MAX, MAX_BYTES, Opened, StoreError, TMP};
 
 use security::OwnedHandle;
 use std::path::{Path, PathBuf};

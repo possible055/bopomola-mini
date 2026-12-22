@@ -2,7 +2,7 @@ use super::digits::{DRun, Late};
 use crate::engine::candidates::Cands;
 use crate::engine::composition::Shadow;
 use crate::engine::{
-    Engine, EngineError, Key, KeyKind, Layout, Output, MOD_CAPSLOCK, MOD_COMMAND, MOD_CONTROL, MOD_OPTION, MOD_SHIFT,
+    Engine, EngineError, Key, KeyKind, Layout, MOD_CAPSLOCK, MOD_COMMAND, MOD_CONTROL, MOD_OPTION, MOD_SHIFT, Output,
 };
 use crate::learn::PUNCT_PREFIX;
 use std::borrow::Cow;
@@ -459,11 +459,13 @@ impl Engine {
         }
 
         // Key scheme 1 rule 1m (and scheme 0 with `ctrl_punct`): drop popup and commit composition + mark.
-        if (ms || self.ctrl_punct) && is_char && !self.ascii {
-            if let Some(p) = ms_ctrl_punct_of(k.ch, m) {
-                let mut buf = [0u8; 4];
-                return Ok(self.commit_punct_popup_choice(p.encode_utf8(&mut buf)));
-            }
+        if (ms || self.ctrl_punct)
+            && is_char
+            && !self.ascii
+            && let Some(p) = ms_ctrl_punct_of(k.ch, m)
+        {
+            let mut buf = [0u8; 4];
+            return Ok(self.commit_punct_popup_choice(p.encode_utf8(&mut buf)));
         }
 
         // Rule 1o: Option / Option+Shift full-width keys are eaten without altering popup state.
@@ -545,11 +547,11 @@ impl Engine {
         }
         match k.kind {
             KeyKind::Space if m == 0 => {
-                if let Some(PunctPopup::Window { cands, .. }) = &self.punct_popup {
-                    if let Some((word, _)) = cands.list.get(cands.sel) {
-                        let word = word.clone();
-                        return Ok(self.commit_punct_popup_choice(&word));
-                    }
+                if let Some(PunctPopup::Window { cands, .. }) = &self.punct_popup
+                    && let Some((word, _)) = cands.list.get(cands.sel)
+                {
+                    let word = word.clone();
+                    return Ok(self.commit_punct_popup_choice(&word));
                 }
             }
             KeyKind::Enter => {
@@ -557,11 +559,11 @@ impl Engine {
                     self.punct_popup = None;
                     return self.handled();
                 }
-                if let Some(PunctPopup::Window { cands, .. }) = &self.punct_popup {
-                    if let Some((word, _)) = cands.list.get(cands.sel) {
-                        let word = word.clone();
-                        return Ok(self.commit_punct_popup_choice(&word));
-                    }
+                if let Some(PunctPopup::Window { cands, .. }) = &self.punct_popup
+                    && let Some((word, _)) = cands.list.get(cands.sel)
+                {
+                    let word = word.clone();
+                    return Ok(self.commit_punct_popup_choice(&word));
                 }
             }
             KeyKind::Esc | KeyKind::Backspace => {

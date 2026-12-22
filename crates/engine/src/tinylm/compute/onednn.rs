@@ -1,13 +1,13 @@
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod imp {
-    use crate::tinylm::compute::kernel::check_gemm_strided;
     use crate::tinylm::BackendFallback;
+    use crate::tinylm::compute::kernel::check_gemm_strided;
     use core::ffi::{c_char, c_int};
     use std::os::windows::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
     use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
     use windows_sys::Win32::System::LibraryLoader::{
-        GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
+        GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
     };
 
     type DnnlSgemmFn = unsafe extern "C" fn(

@@ -12,7 +12,7 @@
     - For file-copy tests, use -FilesOnly with -DistDir and a temporary -InstallDir.
 #>
 param(
-    [string]$InstallDir = 'C:\Program Files\BopoMola Mini',
+    [string]$InstallDir = '',
     [string]$DistDir = '',
     [switch]$CopyUpstreamLearning,
     [switch]$Uninstall,
@@ -22,6 +22,16 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($DistDir -ne '' -and -not $FilesOnly) {
     throw '-DistDir requires -FilesOnly.'
+}
+if ($InstallDir -ne '' -and -not $FilesOnly) {
+    throw '-InstallDir requires -FilesOnly.'
+}
+$programFiles = [Environment]::GetFolderPath('ProgramFiles')
+if ([string]::IsNullOrWhiteSpace($programFiles)) {
+    throw 'Cannot resolve Program Files directory.'
+}
+if ($InstallDir -eq '') {
+    $InstallDir = Join-Path $programFiles 'BopoMola Mini'
 }
 $root = Split-Path -Parent $PSScriptRoot
 $dist = if ($DistDir -ne '') { $DistDir } else { Join-Path $root 'dist' }
@@ -43,7 +53,7 @@ if ($CopyUpstreamLearning) {
     $setup.UseShellExecute = $true
     $setup.Verb = 'runas'
     $setup.WindowStyle = 'Hidden'
-    foreach ($arg in @('-NoProfile', '-NonInteractive', '-File', $PSCommandPath, '-InstallDir', $InstallDir)) {
+    foreach ($arg in @('-NoProfile', '-NonInteractive', '-File', $PSCommandPath)) {
         $setup.ArgumentList.Add($arg)
     }
     $process = [Diagnostics.Process]::Start($setup)
@@ -79,10 +89,27 @@ function Stop-MiniHost {
         Stop-Process -Force
 }
 
+function Assert-NotReparsePoint([string]$Path) {
+    $trimmed = $Path
+    while (($next = [IO.Path]::TrimEndingDirectorySeparator($trimmed)) -ne $trimmed) {
+        $trimmed = $next
+    }
+    if (Test-Path -LiteralPath $trimmed) {
+        $item = Get-Item -LiteralPath $trimmed -Force
+        if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Refusing to operate on reparse point: $trimmed"
+        }
+    }
+}
+
 if ($Uninstall) {
+    Assert-NotReparsePoint $programFiles
+    Assert-NotReparsePoint $InstallDir
     Stop-MiniHost
     $dll64 = Join-Path $InstallDir 'bopomola_mini_tip.dll'
     $dll32 = Join-Path $InstallDir 'bopomola_mini_tip32.dll'
+    Assert-NotReparsePoint $dll64
+    Assert-NotReparsePoint $dll32
     if (Test-Path -LiteralPath $dll64) {
         $u64 = Start-Process -FilePath "$env:SystemRoot\System32\regsvr32.exe" -ArgumentList @('/s', '/u', "`"$dll64`"") -Wait -PassThru
         if ($u64.ExitCode -ne 0) { throw "regsvr32 /u x64 failed ($($u64.ExitCode))" }
@@ -201,9 +228,14 @@ function Remove-LockedFile([string]$Path) {
 }
 
 Stop-MiniHost
-if (-not $FilesOnly) { Start-Sleep -Milliseconds 300 }
+if (-not $FilesOnly) {
+    Assert-NotReparsePoint $programFiles
+    Start-Sleep -Milliseconds 300
+}
+Assert-NotReparsePoint $InstallDir
 
 New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+Assert-NotReparsePoint $InstallDir
 
 # Clean up any leftover .old-* and .new-* files and directories from prior updates.
 foreach ($filter in @('*.old-*', '*.new-*')) {

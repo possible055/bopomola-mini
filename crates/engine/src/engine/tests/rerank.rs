@@ -1,10 +1,10 @@
-use crate::engine::jobs::{pool_lists, Choice, JobWord, Stretch};
+use crate::ManualSet;
+use crate::engine::jobs::{Choice, JobWord, Stretch, pool_lists};
 use crate::engine::*;
 use crate::learn::SENTINEL;
 use crate::lm::{CappedLexicon, RecurGrams, SinitLayer};
-use crate::tinylm::tests::fixtures::{random_file_with_vocab, Store};
-use crate::tinylm::{manual_mask, RerankLevel, TinyLm};
-use crate::ManualSet;
+use crate::tinylm::tests::fixtures::{Store, random_file_with_vocab};
+use crate::tinylm::{RerankLevel, TinyLm, manual_mask};
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
@@ -799,7 +799,7 @@ mod async_rerank_tests {
             e.pinyin.rerank_pool.len()
         );
         let job = e.take_rerank_job().expect("Pinyin async RerankJob created");
-        let gen = job.generation;
+        let generation = job.generation;
         let expect: Vec<String> = e.path.iter().map(|p| p.word.clone()).collect();
         let target_idx = 5usize; // >= PINYIN_SENTENCES (4)
         let target_text = e.pinyin.rerank_pool[target_idx].0.clone();
@@ -813,7 +813,7 @@ mod async_rerank_tests {
         // Moved selection rejects apply_rerank cleanly.
         e.key(Key::new(KeyKind::Down)).unwrap();
         let moved_res = RerankResult {
-            generation: gen,
+            generation,
             choices: vec![Choice {
                 at: 0,
                 expect: expect.clone(),
@@ -831,7 +831,7 @@ mod async_rerank_tests {
         // Stale generation rejects apply_rerank cleanly.
         e.key(Key::new(KeyKind::Up)).unwrap();
         let stale_res = RerankResult {
-            generation: gen.wrapping_sub(1),
+            generation: generation.wrapping_sub(1),
             choices: vec![Choice {
                 at: 0,
                 expect: expect.clone(),
@@ -848,7 +848,7 @@ mod async_rerank_tests {
 
         // Valid apply_rerank promoting index 5 (>= 4) puts it at candidates[0], dedupes, and preserves SentenceData for learning diff.
         let ok_res = RerankResult {
-            generation: gen,
+            generation,
             choices: vec![Choice {
                 at: 0,
                 expect: expect.clone(),
@@ -868,7 +868,7 @@ mod async_rerank_tests {
 
         // Re-applying a second result with the same generation must return None without re-rotating rerank_pool or mutating path.
         let dup_res = RerankResult {
-            generation: gen,
+            generation,
             choices: vec![Choice {
                 at: 0,
                 expect,

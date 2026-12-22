@@ -239,7 +239,7 @@ fn malformed_header_huge_vocab_returns_format_without_oom() {
 #[test]
 fn successors_bounds_and_search() {
     let empty_raw = MappedBytes::Mem(Vec::new());
-    let empty = Successors { raw: &empty_raw, off: 0, len: 0, low24: false };
+    let empty = Successors { raw: &empty_raw, off: 0, len: 0 };
     assert_eq!(empty.len(), 0);
     assert!(empty.is_empty());
     assert_eq!(empty.get(0), None);
@@ -253,7 +253,7 @@ fn successors_bounds_and_search() {
         bytes.extend(x.to_le_bytes());
     }
     let raw = MappedBytes::Mem(bytes);
-    let s = Successors { raw: &raw, off: 0, len: 4, low24: false };
+    let s = Successors { raw: &raw, off: 0, len: 4 };
     assert_eq!(s.len(), 4);
     assert!(!s.is_empty());
     assert_eq!(s.get(0), Some(2));

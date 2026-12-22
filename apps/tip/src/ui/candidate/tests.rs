@@ -1,4 +1,4 @@
-use super::layout::{HitTarget, Mode, MAX_FRAME_DIM};
+use super::layout::{HitTarget, MAX_FRAME_DIM, Mode};
 use super::render::{candidate_digit_label, visible_bounds};
 use super::window::STATE;
 use super::*;
@@ -8,33 +8,37 @@ use std::sync::PoisonError;
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 #[cfg(target_pointer_width = "64")]
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClassLongPtrW, GetWindowLongPtrW, SendMessageW, SetWindowLongPtrW, GCL_CBWNDEXTRA, GWLP_USERDATA,
+    GCL_CBWNDEXTRA, GWLP_USERDATA, GetClassLongPtrW, GetWindowLongPtrW, SendMessageW, SetWindowLongPtrW,
     WINDOW_LONG_PTR_INDEX,
 };
 #[cfg(target_pointer_width = "32")]
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClassLongW, GetWindowLongW, SendMessageW, SetWindowLongW, GCL_CBWNDEXTRA, GWLP_USERDATA, WINDOW_LONG_PTR_INDEX,
+    GCL_CBWNDEXTRA, GWLP_USERDATA, GetClassLongW, GetWindowLongW, SendMessageW, SetWindowLongW, WINDOW_LONG_PTR_INDEX,
 };
 use windows::Win32::UI::WindowsAndMessaging::{WM_CANCELMODE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL};
 
 #[cfg(target_pointer_width = "64")]
 unsafe fn window_userdata_and_extra(hwnd: HWND) -> (isize, usize) {
-    (GetWindowLongPtrW(hwnd, GWLP_USERDATA), GetClassLongPtrW(hwnd, GCL_CBWNDEXTRA))
+    // SAFETY: the caller passes a live window; both calls only read.
+    unsafe { (GetWindowLongPtrW(hwnd, GWLP_USERDATA), GetClassLongPtrW(hwnd, GCL_CBWNDEXTRA)) }
 }
 
 #[cfg(target_pointer_width = "32")]
 unsafe fn window_userdata_and_extra(hwnd: HWND) -> (isize, usize) {
-    (GetWindowLongW(hwnd, GWLP_USERDATA) as isize, GetClassLongW(hwnd, GCL_CBWNDEXTRA) as usize)
+    // SAFETY: the caller passes a live window; both calls only read.
+    unsafe { (GetWindowLongW(hwnd, GWLP_USERDATA) as isize, GetClassLongW(hwnd, GCL_CBWNDEXTRA) as usize) }
 }
 
 #[cfg(target_pointer_width = "64")]
 unsafe fn set_window_long_ptr(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX, new_val: isize) -> isize {
-    SetWindowLongPtrW(hwnd, index, new_val)
+    // SAFETY: the caller passes a live window and a value valid for `index`.
+    unsafe { SetWindowLongPtrW(hwnd, index, new_val) }
 }
 
 #[cfg(target_pointer_width = "32")]
 unsafe fn set_window_long_ptr(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX, new_val: isize) -> isize {
-    SetWindowLongW(hwnd, index, new_val as i32) as isize
+    // SAFETY: the caller passes a live window and a value valid for `index`.
+    unsafe { SetWindowLongW(hwnd, index, new_val as i32) as isize }
 }
 
 fn make_lparam(x: i16, y: i16) -> LPARAM {
@@ -107,7 +111,7 @@ fn frame_cap_enforces_8192_px_limit() {
 #[test]
 fn update_of_shown_window_above_text_does_not_park_it_below() {
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallWindowProcW, GetWindowRect, GWLP_WNDPROC, SWP_NOMOVE, WINDOWPOS, WM_WINDOWPOSCHANGING, WNDPROC,
+        CallWindowProcW, GWLP_WNDPROC, GetWindowRect, SWP_NOMOVE, WINDOWPOS, WM_WINDOWPOSCHANGING, WNDPROC,
     };
     thread_local! {
         static MOVES: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };

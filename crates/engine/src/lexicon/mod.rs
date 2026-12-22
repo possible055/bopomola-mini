@@ -11,18 +11,18 @@ mod tests;
 mod tolerant;
 
 pub use builder::OverlayLayer;
-pub(crate) use builder::{overlay_row, Builder, Ent, Reading, MANUAL_TAG};
+pub(crate) use builder::{Builder, Ent, MANUAL_TAG, Reading, overlay_row};
 #[cfg(test)]
 pub(crate) use builder::{SRC_BASE, SRC_OVL_PACK};
 pub(crate) use core::{Core, CoreBytes, CoreParts, Tab};
-pub use decode::{decode, decode_beam, decode_beam_toneless, Learner, NoLearning};
+pub use decode::{Learner, NoLearning, decode, decode_beam, decode_beam_toneless};
 pub(crate) use keys::{
-    be64_prefix, gallop, key_at, key_at_cached, le32, le64, partition, reading_at, reading_at_cached, search,
-    search_range, KeyIds, Keys,
+    KeyIds, Keys, be64_prefix, gallop, key_at, key_at_cached, le32, le64, partition, reading_at, reading_at_cached,
+    search, search_range,
 };
 #[cfg(test)]
 pub(crate) use layer::ROW_PACK;
-pub(crate) use layer::{bit, key_hash, Layer, ROW_EXEMPT, ROW_FORCED};
+pub(crate) use layer::{Layer, ROW_EXEMPT, ROW_FORCED, bit, key_hash};
 pub(crate) use startup::{CoreStartupView, LexStartupView};
 
 use crate::{block_cache, flypy, fuzzy, lm, mmap};

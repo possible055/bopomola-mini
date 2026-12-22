@@ -1,6 +1,6 @@
-use crate::cpu::{candidates_to_json, enumerate_candidates, AffinitySpec, HostInfo};
+use crate::cpu::{AffinitySpec, HostInfo, candidates_to_json, enumerate_candidates};
 use crate::json::{JsonArr, JsonObj};
-use crate::{default_data_root, default_dll_path, file_sha256_opt, write_json_output, SCHEMA_VERSION};
+use crate::{SCHEMA_VERSION, default_data_root, default_dll_path, file_sha256_opt, write_json_output};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;

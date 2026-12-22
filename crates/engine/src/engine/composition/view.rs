@@ -1,6 +1,6 @@
 use crate::engine::candidates::Cands;
 use crate::engine::zhuyin::{DigitAlt, PunctPopup};
-use crate::engine::{Engine, Layout, Output, ENGLISH_RECORD_MAX, PAGE_SIZE, WIN_EXPAND_COLS};
+use crate::engine::{ENGLISH_RECORD_MAX, Engine, Layout, Output, PAGE_SIZE, WIN_EXPAND_COLS};
 use crate::language::layout::{TONE_KEYS_STANDARD, TONE_MARKS};
 use crate::lm::Lm;
 
@@ -259,15 +259,7 @@ impl Engine {
     pub(in crate::engine) fn cands_view(c: &Cands) -> (Vec<String>, Option<usize>, u32, u32, u32, u32) {
         let (first, n) = c.window();
         let list = c.list[first..first + n].iter().map(|(w, _)| w.clone()).collect();
-        let columns = if c.expanded {
-            if c.vertical {
-                WIN_EXPAND_COLS as u32
-            } else {
-                PAGE_SIZE as u32
-            }
-        } else {
-            0
-        };
+        let columns = if c.expanded { if c.vertical { WIN_EXPAND_COLS as u32 } else { PAGE_SIZE as u32 } } else { 0 };
         (list, Some(c.sel - first), columns, first as u32, c.list.len() as u32, c.vertical as u32)
     }
 

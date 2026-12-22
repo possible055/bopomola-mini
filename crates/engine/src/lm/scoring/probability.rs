@@ -1,8 +1,8 @@
 use super::context::{Ctx, PlainCtx, PredCtx};
 #[cfg(test)]
 use crate::lm::model::WordIds;
-use crate::lm::model::{io_panic, Lm, LmLayout, Successors, HI_BACK_MIN_DEG, NO_CLASS};
-use crate::lm::{pow10, word_term, Profile, Scoring};
+use crate::lm::model::{Lm, LmLayout, NO_CLASS, Successors};
+use crate::lm::{Profile, Scoring, pow10, word_term};
 use crate::trigram::{TriCtx, TriMemo};
 
 #[cfg(test)]
@@ -17,86 +17,14 @@ pub(crate) fn take_pred_ctx_calls_for_test() -> usize {
 
 impl Lm {
     #[inline]
-    pub(in crate::lm) fn v2_word_span(
-        &self,
-        voff_off: usize,
-        vocab_off: usize,
-        vocab_bytes: usize,
-        i: usize,
-    ) -> (usize, usize) {
-        let pair = self.raw.read_u64_le(voff_off + 4 * i);
-        let v0 = (pair as u32) as usize;
-        let v1 = ((pair >> 32) as u32) as usize;
-        if v0 > v1 || v1 > vocab_bytes {
-            io_panic();
-        }
-        let start = vocab_off.checked_add(v0).unwrap_or_else(|| io_panic());
-        (start, v1 - v0)
-    }
-
-    #[inline]
-    pub(in crate::lm) fn v2_resolve_cnt(
-        &self,
-        cnt_ov_idx_off: usize,
-        cnt_ov_val_off: usize,
-        n_ov_cnt: usize,
-        edge_idx: usize,
-        c_low: u8,
-    ) -> u32 {
-        if c_low == 0 {
-            io_panic();
-        }
-        if c_low < 255 {
-            c_low as u32
-        } else {
-            let pos =
-                self.raw.binary_search_u32_le(cnt_ov_idx_off, n_ov_cnt, edge_idx as u32).unwrap_or_else(|_| io_panic());
-            let val = self.raw.read_u32_le(cnt_ov_val_off + 4 * pos);
-            if val < 255 {
-                io_panic();
-            }
-            val
-        }
-    }
-
-    #[inline]
     pub(in crate::lm) fn uni(&self, i: usize) -> u64 {
-        match &self.layout {
-            LmLayout::V1 { uni_off, .. } => self.raw.read_u64_le(*uni_off + 8 * i),
-            LmLayout::V2 { uni_low_off, uni_ov_idx_off, uni_ov_val_off, n_ov_uni, .. } => {
-                if i >= self.v {
-                    io_panic();
-                }
-                let low = self.raw.read_u8(*uni_low_off + i);
-                if low < 255 {
-                    low as u64
-                } else {
-                    let pos = self
-                        .raw
-                        .binary_search_u32_le(*uni_ov_idx_off, *n_ov_uni, i as u32)
-                        .unwrap_or_else(|_| io_panic());
-                    let val = self.raw.read_u64_le(*uni_ov_val_off + 8 * pos);
-                    if val < 255 {
-                        io_panic();
-                    }
-                    val
-                }
-            }
-        }
+        self.raw.read_u64_le(self.layout.uni_off + 8 * i)
     }
 
     #[cfg(test)]
     pub(in crate::lm) fn word_byte_range(&self, i: usize) -> (usize, usize) {
-        match &self.layout {
-            LmLayout::V1 { voff, .. } => {
-                let (v0, v1) = voff.get_pair(i);
-                (v0 as usize + 2, v1 as usize)
-            }
-            LmLayout::V2 { voff_off, vocab_off, vocab_bytes, .. } => {
-                let (start, len) = self.v2_word_span(*voff_off, *vocab_off, *vocab_bytes, i);
-                (start, start + len)
-            }
-        }
+        let (v0, v1) = self.layout.voff.get_pair(i);
+        (v0 as usize + 2, v1 as usize)
     }
 
     /// Vocabulary id; ids 0 and 1 are the sentence markers, the rest are sorted by UTF-8 bytes.
@@ -108,30 +36,15 @@ impl Lm {
         }
         let wb = w.as_bytes();
         let (mut lo, mut hi) = (2usize, self.v);
-        match &self.layout {
-            LmLayout::V1 { voff, .. } => {
-                while lo < hi {
-                    let mid = lo + (hi - lo) / 2;
-                    let (v0, v1) = voff.get_pair(mid);
-                    let start = v0 as usize + 2;
-                    let end = v1 as usize;
-                    match self.raw.cmp_bytes_at(start, end - start, wb) {
-                        std::cmp::Ordering::Less => lo = mid + 1,
-                        std::cmp::Ordering::Greater => hi = mid,
-                        std::cmp::Ordering::Equal => return Some(mid as u32),
-                    }
-                }
-            }
-            LmLayout::V2 { voff_off, vocab_off, vocab_bytes, .. } => {
-                while lo < hi {
-                    let mid = lo + (hi - lo) / 2;
-                    let (start, len) = self.v2_word_span(*voff_off, *vocab_off, *vocab_bytes, mid);
-                    match self.raw.cmp_bytes_at(start, len, wb) {
-                        std::cmp::Ordering::Less => lo = mid + 1,
-                        std::cmp::Ordering::Greater => hi = mid,
-                        std::cmp::Ordering::Equal => return Some(mid as u32),
-                    }
-                }
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let (v0, v1) = self.layout.voff.get_pair(mid);
+            let start = v0 as usize + 2;
+            let end = v1 as usize;
+            match self.raw.cmp_bytes_at(start, end - start, wb) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => return Some(mid as u32),
             }
         }
         None
@@ -155,93 +68,25 @@ impl Lm {
     }
 
     pub(in crate::lm) fn ctx_of(&self, id: Option<u32>) -> Ctx {
-        // SEC-SJLM2-02: guard against out-of-range word ids before any table indexing.
+        // Out-of-range word ids must not reach a table index.
         let id = id.filter(|&v| (v as usize) < self.v);
         let cv = match (&self.classes, id) {
             (Some(c), Some(v)) => c.cls(v as usize),
             _ => NO_CLASS,
         };
-        match &self.layout {
-            LmLayout::V1 { ctx_id_off, ctx_tot_off, off_off, ctx_back, .. } => {
-                let idx = id.and_then(|id| self.raw.binary_search_u32_le(*ctx_id_off, self.c, id).ok());
-                let (lo, hi, tot, back_bits) = match idx {
-                    Some(i) => {
-                        let pair = self.raw.read_u64_le(*off_off + 4 * i);
-                        let (lo, hi) = ((pair as u32) as usize, ((pair >> 32) as u32) as usize);
-                        let tot = self.raw.read_u64_le(*ctx_tot_off + 8 * i);
-                        let back_bits = ctx_back.get(i).to_bits();
-                        (lo, hi, tot, back_bits)
-                    }
-                    None => (0, 0, 0, 1.0f64.to_bits()),
-                };
-                Ctx { id, idx, lo, hi, tot, back_bits, cv }
+        let LmLayout { ctx_id_off, ctx_tot_off, off_off, ctx_back, .. } = &self.layout;
+        let idx = id.and_then(|id| self.raw.binary_search_u32_le(*ctx_id_off, self.c, id).ok());
+        let (lo, hi, tot, back_bits) = match idx {
+            Some(i) => {
+                let pair = self.raw.read_u64_le(*off_off + 4 * i);
+                let (lo, hi) = ((pair as u32) as usize, ((pair >> 32) as u32) as usize);
+                let tot = self.raw.read_u64_le(*ctx_tot_off + 8 * i);
+                let back_bits = ctx_back.get(i).to_bits();
+                (lo, hi, tot, back_bits)
             }
-            LmLayout::V2 {
-                ctx_off_off,
-                tot_low_off,
-                tot_ov_idx_off,
-                tot_ov_val_off,
-                n_ov_tot,
-                edges_off,
-                cnt_ov_idx_off,
-                cnt_ov_val_off,
-                n_ov_cnt,
-                hi_idx_off,
-                hi_back_off,
-                n_hi_back,
-                ..
-            } => {
-                let Some(v) = id else {
-                    return Ctx { id: None, idx: None, lo: 0, hi: 0, tot: 0, back_bits: 1.0f64.to_bits(), cv };
-                };
-                let vi = v as usize;
-                let pair = self.raw.read_u64_le(*ctx_off_off + 4 * vi);
-                let lo = (pair as u32) as usize;
-                let hi = ((pair >> 32) as u32) as usize;
-                if lo > hi || hi > self.e {
-                    io_panic();
-                }
-                // SEC-SJLM2-03: empty context returns idx: None and canonical empty Ctx matching V1.
-                if lo == hi {
-                    return Ctx { id: Some(v), idx: None, lo: 0, hi: 0, tot: 0, back_bits: 1.0f64.to_bits(), cv };
-                }
-                let tl = self.raw.read_u8(*tot_low_off + vi);
-                if tl == 0 {
-                    io_panic();
-                }
-                let tot = if tl < 255 {
-                    tl as u64
-                } else {
-                    let pos =
-                        self.raw.binary_search_u32_le(*tot_ov_idx_off, *n_ov_tot, v).unwrap_or_else(|_| io_panic());
-                    let val = self.raw.read_u64_le(*tot_ov_val_off + 8 * pos);
-                    if val < 255 {
-                        io_panic();
-                    }
-                    val
-                };
-                let deg = hi - lo;
-                let back = if deg < HI_BACK_MIN_DEG {
-                    let mut buf = [0u8; (HI_BACK_MIN_DEG - 1) * 4];
-                    let bytes = deg * 4;
-                    self.raw.read_exact_at(*edges_off + 4 * lo, &mut buf[..bytes]);
-                    let mut kept_sum = 0.0f64;
-                    for (rel, chunk) in buf[..bytes].chunks_exact(4).enumerate() {
-                        let c_low = chunk[3];
-                        let cnt = self.v2_resolve_cnt(*cnt_ov_idx_off, *cnt_ov_val_off, *n_ov_cnt, lo + rel, c_low);
-                        kept_sum += (cnt as f64) - self.d;
-                    }
-                    1.0 - kept_sum / (tot as f64)
-                } else {
-                    let pos = self.raw.binary_search_u32_le(*hi_idx_off, *n_hi_back, v).unwrap_or_else(|_| io_panic());
-                    self.raw.read_f64_le(*hi_back_off + 8 * pos)
-                };
-                if !back.is_finite() {
-                    io_panic();
-                }
-                Ctx { id: Some(v), idx: Some(vi), lo, hi, tot, back_bits: back.to_bits(), cv }
-            }
-        }
+            None => (0, 0, 0, 1.0f64.to_bits()),
+        };
+        Ctx { id, idx, lo, hi, tot, back_bits, cv }
     }
 
     /// Whether the table keeps the bigram (v, w) with a non-zero count: the branch of `prob_c_kn` that does not back off
@@ -251,20 +96,10 @@ impl Lm {
         if ctx.lo >= ctx.hi {
             return false;
         }
-        match &self.layout {
-            LmLayout::V1 { nxt_off, cnt_off, .. } => self
-                .raw
-                .binary_search_u32_le(*nxt_off + 4 * ctx.lo, ctx.hi - ctx.lo, w)
-                .is_ok_and(|j| self.raw.read_u32_le(*cnt_off + 4 * (ctx.lo + j)) != 0),
-            LmLayout::V2 { edges_off, cnt_ov_idx_off, cnt_ov_val_off, n_ov_cnt, .. } => {
-                match self.raw.binary_search_u32_low24_le(*edges_off + 4 * ctx.lo, ctx.hi - ctx.lo, w) {
-                    Ok((j, c_low)) => {
-                        self.v2_resolve_cnt(*cnt_ov_idx_off, *cnt_ov_val_off, *n_ov_cnt, ctx.lo + j, c_low) != 0
-                    }
-                    Err(_) => false,
-                }
-            }
-        }
+        let LmLayout { nxt_off, cnt_off, .. } = &self.layout;
+        self.raw
+            .binary_search_u32_le(*nxt_off + 4 * ctx.lo, ctx.hi - ctx.lo, w)
+            .is_ok_and(|j| self.raw.read_u32_le(*cnt_off + 4 * (ctx.lo + j)) != 0)
     }
 
     /// P(w | context) with the backoff distribution value `pb` (lm.py `prob`): the one probability function every
@@ -301,38 +136,27 @@ impl Lm {
         };
         let back = f64::from_bits(ctx.back_bits);
         let mut seen = false;
-        if ctx.lo < ctx.hi {
-            if let Some(w) = w {
-                match &self.layout {
-                    LmLayout::V1 { nxt_off, cnt_off, .. } => {
-                        if let Ok(j) = self.raw.binary_search_u32_le(*nxt_off + 4 * ctx.lo, ctx.hi - ctx.lo, w) {
-                            seen = true;
-                            let k = self.raw.read_u32_le(*cnt_off + 4 * (ctx.lo + j));
-                            if k != 0 {
-                                return (true, (k as f64 - self.d) / (ctx.tot as f64) + back * pb);
-                            }
-                        }
-                    }
-                    LmLayout::V2 { edges_off, cnt_ov_idx_off, cnt_ov_val_off, n_ov_cnt, .. } => {
-                        if let Ok((j, c_low)) =
-                            self.raw.binary_search_u32_low24_le(*edges_off + 4 * ctx.lo, ctx.hi - ctx.lo, w)
-                        {
-                            let k = self.v2_resolve_cnt(*cnt_ov_idx_off, *cnt_ov_val_off, *n_ov_cnt, ctx.lo + j, c_low);
-                            return (true, (k as f64 - self.d) / (ctx.tot as f64) + back * pb);
-                        }
-                    }
+        if ctx.lo < ctx.hi
+            && let Some(w) = w
+        {
+            let LmLayout { nxt_off, cnt_off, .. } = &self.layout;
+            if let Ok(j) = self.raw.binary_search_u32_le(*nxt_off + 4 * ctx.lo, ctx.hi - ctx.lo, w) {
+                seen = true;
+                let k = self.raw.read_u32_le(*cnt_off + 4 * (ctx.lo + j));
+                if k != 0 {
+                    return (true, (k as f64 - self.d) / (ctx.tot as f64) + back * pb);
                 }
             }
         }
-        if ctx.cv != NO_CLASS {
-            if let (Some(c), Some(w)) = (&self.classes, w) {
-                let cw = c.cls(w as usize);
-                if cw != NO_CLASS {
-                    return (
-                        seen,
-                        back * ((1.0 - c.mu) * pb + c.mu * c.pc(ctx.cv as usize, cw as usize) * c.emit(w as usize)),
-                    );
-                }
+        if ctx.cv != NO_CLASS
+            && let (Some(c), Some(w)) = (&self.classes, w)
+        {
+            let cw = c.cls(w as usize);
+            if cw != NO_CLASS {
+                return (
+                    seen,
+                    back * ((1.0 - c.mu) * pb + c.mu * c.pc(ctx.cv as usize, cw as usize) * c.emit(w as usize)),
+                );
             }
         }
         (seen, back * pb)
@@ -491,14 +315,7 @@ impl Lm {
     /// Ids of the words listed after `v` in the model, ascending; empty when `v` has no context entry.
     pub fn successor_ids(&self, v: &str) -> Successors<'_> {
         let ctx = self.ctx_of(self.word_id(v));
-        match &self.layout {
-            LmLayout::V1 { nxt_off, .. } => {
-                Successors { raw: &self.raw, off: *nxt_off + 4 * ctx.lo, len: ctx.hi - ctx.lo, low24: false }
-            }
-            LmLayout::V2 { edges_off, .. } => {
-                Successors { raw: &self.raw, off: *edges_off + 4 * ctx.lo, len: ctx.hi - ctx.lo, low24: true }
-            }
-        }
+        Successors { raw: &self.raw, off: self.layout.nxt_off + 4 * ctx.lo, len: ctx.hi - ctx.lo }
     }
 
     /// `word` for a caller that looked the ids up once: `ctx` from `context_of(v)`, `w` from `word_id`. `cfg` as in `unigram_back`: the
@@ -558,111 +375,8 @@ impl Lm {
             out
         };
         let (succ, succ_cnt) = if self.raw.bytes().is_none() && deg > 0 && deg <= MAX_SUCC_MAT {
-            match &self.layout {
-                LmLayout::V1 { nxt_off, cnt_off, .. } => (Some(read_u32_vec(*nxt_off)), Some(read_u32_vec(*cnt_off))),
-                LmLayout::V2 { edges_off, cnt_ov_idx_off, cnt_ov_val_off, n_ov_cnt, .. } => {
-                    let mut succ = Vec::with_capacity(deg);
-                    let mut succ_cnt = Vec::with_capacity(deg);
-                    let use_direct = deg > 256 && self.raw.block_file().is_some();
-                    // Lazily seed `ov_pos` only when an overflow edge (`c_low == 255`) appears, and refill
-                    // 1024-entry (4 KiB) stack chunks via `read_direct_exact_at` when `use_direct` so
-                    // `cnt_ov_idx`/`cnt_ov_val` never pollute `BlockCache` or lock per edge.
-                    let mut ov_pos: Option<usize> = None;
-                    let mut ov_idx_buf = [0u8; 4096];
-                    let mut ov_val_buf = [0u8; 4096];
-                    let mut ov_buf_pos = 0usize;
-                    let mut ov_buf_len = 0usize;
-                    let mut decode_chunk = |bytes: &[u8], start_edge: usize| {
-                        for (rel, c) in bytes.chunks_exact(4).enumerate() {
-                            let packed = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
-                            let w = packed & 0x00FF_FFFF;
-                            let c_low = (packed >> 24) as u8;
-                            if (w as usize) >= self.v || c_low == 0 {
-                                io_panic();
-                            }
-                            let k = if c_low < 255 {
-                                c_low as u32
-                            } else {
-                                let pos = match ov_pos {
-                                    Some(p) => p,
-                                    None => {
-                                        if *n_ov_cnt == 0 {
-                                            io_panic();
-                                        }
-                                        match self.raw.binary_search_u32_le(
-                                            *cnt_ov_idx_off,
-                                            *n_ov_cnt,
-                                            (start_edge + rel) as u32,
-                                        ) {
-                                            Ok(p) => p,
-                                            Err(_) => io_panic(),
-                                        }
-                                    }
-                                };
-                                if pos >= *n_ov_cnt {
-                                    io_panic();
-                                }
-                                if ov_buf_pos == ov_buf_len {
-                                    let take = (*n_ov_cnt - pos).min(1024);
-                                    if use_direct {
-                                        let bf = self.raw.block_file().unwrap();
-                                        bf.read_direct_exact_at(*cnt_ov_idx_off + 4 * pos, &mut ov_idx_buf[..take * 4]);
-                                        bf.read_direct_exact_at(*cnt_ov_val_off + 4 * pos, &mut ov_val_buf[..take * 4]);
-                                    } else {
-                                        self.raw.read_exact_at(*cnt_ov_idx_off + 4 * pos, &mut ov_idx_buf[..take * 4]);
-                                        self.raw.read_exact_at(*cnt_ov_val_off + 4 * pos, &mut ov_val_buf[..take * 4]);
-                                    }
-                                    ov_buf_pos = 0;
-                                    ov_buf_len = take;
-                                }
-                                let p4 = ov_buf_pos * 4;
-                                let idx_e = u32::from_le_bytes([
-                                    ov_idx_buf[p4],
-                                    ov_idx_buf[p4 + 1],
-                                    ov_idx_buf[p4 + 2],
-                                    ov_idx_buf[p4 + 3],
-                                ]) as usize;
-                                let val = u32::from_le_bytes([
-                                    ov_val_buf[p4],
-                                    ov_val_buf[p4 + 1],
-                                    ov_val_buf[p4 + 2],
-                                    ov_val_buf[p4 + 3],
-                                ]);
-                                if idx_e != start_edge + rel || val < 255 {
-                                    io_panic();
-                                }
-                                ov_buf_pos += 1;
-                                ov_pos = Some(pos + 1);
-                                val
-                            };
-                            succ.push(w);
-                            succ_cnt.push(k);
-                        }
-                    };
-                    if use_direct {
-                        let bf = self.raw.block_file().unwrap();
-                        let chunk_elems = deg.min(16_384); // <= 64 KiB
-                        let mut buf = vec![0u8; chunk_elems * 4];
-                        let mut cur = 0usize;
-                        while cur < deg {
-                            let take = (deg - cur).min(chunk_elems);
-                            bf.read_direct_exact_at(*edges_off + 4 * (ctx.lo + cur), &mut buf[..take * 4]);
-                            decode_chunk(&buf[..take * 4], ctx.lo + cur);
-                            cur += take;
-                        }
-                    } else {
-                        let mut buf = [0u8; 4096];
-                        let mut cur = 0usize;
-                        while cur < deg {
-                            let take = (deg - cur).min(1024);
-                            self.raw.read_exact_at(*edges_off + 4 * (ctx.lo + cur), &mut buf[..take * 4]);
-                            decode_chunk(&buf[..take * 4], ctx.lo + cur);
-                            cur += take;
-                        }
-                    }
-                    (Some(succ), Some(succ_cnt))
-                }
-            }
+            let LmLayout { nxt_off, cnt_off, .. } = &self.layout;
+            (Some(read_u32_vec(*nxt_off)), Some(read_u32_vec(*cnt_off)))
         } else {
             (None, None)
         };

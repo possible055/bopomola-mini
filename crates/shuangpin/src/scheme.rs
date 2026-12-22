@@ -13,7 +13,7 @@ use std::sync::{Arc, OnceLock};
 use super::import::ini::parse_ini;
 use super::import::json::parse_json;
 use super::import::rime::{is_block_scalar_header, parse_rime, split_yaml_mapping, strip_unquoted_yaml_comment};
-use super::pinyin_table::{intern_body, intern_initial_bopo, CANONICAL_SYLLABLES};
+use super::pinyin_table::{CANONICAL_SYLLABLES, intern_body, intern_initial_bopo};
 
 /// Maximum raw input size accepted by custom scheme import / validation (64 KiB, checked pre-BOM).
 pub const SCHEME_MAX_BYTES: usize = 64 * 1024;
@@ -58,7 +58,7 @@ impl PairBodies {
 /// Immutable, validated Double Pinyin scheme table.
 /// Holds only `&'static str` references and primitive arrays (no `Debug` impl, no heap strings).
 pub struct ShuangpinScheme {
-    gen: u64,
+    generation: u64,
     pairs: [[PairBodies; 27]; 26],
     initials: [Option<&'static str>; 26],
     zero_starts: [bool; 26],
@@ -67,11 +67,7 @@ pub struct ShuangpinScheme {
 #[inline]
 pub(crate) fn first_key_idx(c: char) -> Option<usize> {
     let lower = c.to_ascii_lowercase();
-    if lower.is_ascii_lowercase() {
-        Some((lower as u8 - b'a') as usize)
-    } else {
-        None
-    }
+    if lower.is_ascii_lowercase() { Some((lower as u8 - b'a') as usize) } else { None }
 }
 
 #[inline]
@@ -88,11 +84,7 @@ pub(crate) fn second_key_idx(c: char) -> Option<usize> {
 
 #[inline]
 pub(crate) fn idx_to_second_key(idx: usize) -> char {
-    if idx < 26 {
-        (b'a' + idx as u8) as char
-    } else {
-        ';'
-    }
+    if idx < 26 { (b'a' + idx as u8) as char } else { ';' }
 }
 
 /// Shared scalar hygiene gate applied to both raw UTF-8 input (`raw_input = true`) and
@@ -322,14 +314,14 @@ impl ShuangpinScheme {
             }
         }
 
-        let gen = NEXT_SCHEME_GEN.fetch_add(1, Ordering::Relaxed);
-        Ok(Self { gen, pairs, initials, zero_starts })
+        let generation = NEXT_SCHEME_GEN.fetch_add(1, Ordering::Relaxed);
+        Ok(Self { generation, pairs, initials, zero_starts })
     }
 
     /// Monotonic scheme generation identifier (included in `TonelessCacheTag`).
     #[inline]
-    pub fn gen(&self) -> u64 {
-        self.gen
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// Maps a single key to its Mandarin Bopomofo initial glyph (`ㄅ..ㄙ`), or `None` for zero-starts / unused keys.
@@ -351,11 +343,7 @@ impl ShuangpinScheme {
         let i1 = first_key_idx(first)?;
         let i2 = second_key_idx(second)?;
         let slot = &self.pairs[i1][i2];
-        if slot.len == 0 {
-            None
-        } else {
-            Some(slot.as_slice())
-        }
+        if slot.len == 0 { None } else { Some(slot.as_slice()) }
     }
 
     /// Returns whether this scheme accepts `';'` as the second key after `first`.
@@ -392,11 +380,7 @@ impl ShuangpinScheme {
         self.pairs.iter().enumerate().flat_map(|(i1, row)| {
             let k1 = (b'a' + i1 as u8) as char;
             row.iter().enumerate().filter_map(move |(i2, slot)| {
-                if slot.len == 0 {
-                    None
-                } else {
-                    Some(((k1, idx_to_second_key(i2)), slot.as_slice()))
-                }
+                if slot.len == 0 { None } else { Some(((k1, idx_to_second_key(i2)), slot.as_slice())) }
             })
         })
     }

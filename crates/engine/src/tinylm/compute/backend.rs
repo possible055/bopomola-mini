@@ -1,4 +1,4 @@
-use super::kernel::{kernel_name, selected_kernel, Kernel};
+use super::kernel::{Kernel, kernel_name, selected_kernel};
 use super::onednn::OneDnn;
 use crate::tinylm::TinyLm;
 use std::path::Path;

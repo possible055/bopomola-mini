@@ -1,7 +1,7 @@
 use crate::engine::EngineError;
 use crate::tinylm::compute::kernel::{gelu_into, restore_rows_with, selected_kernel};
-use crate::tinylm::inference::dual::Dual;
 use crate::tinylm::inference::ScratchBuf;
+use crate::tinylm::inference::dual::Dual;
 use crate::tinylm::weights::{Matrix, Weights};
 use crate::tinylm::{Backend, BackendFallback, TinyLm, TinyLmError};
 use std::fmt;

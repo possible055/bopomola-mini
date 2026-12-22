@@ -1,9 +1,9 @@
 use super::beam::decode_segment_impl;
 use super::history::RecurGrams;
 use super::{End, Learn, MixedEdges, Scored, Sinit};
+use crate::Error;
 use crate::lm::{CappedLexicon, Ctx, Lm, Profile, Scoring};
 use crate::trigram::TriCtx;
-use crate::Error;
 
 /// `decode_segment_learned` with fuzzy input (docs/spec/decoder.md §6.2). `fuzzy` holds the sound-pair bits 0-3: a
 /// word may also be read through one syllable replaced by its fuzzy-sound alternative, scored `delta_sound` lower (the engine and the app

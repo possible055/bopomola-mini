@@ -1,7 +1,7 @@
 [package]
 name = "bopomola-winres"
-version = "0.0.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
 publish = false
 
 # Pure Rust Windows PE `.res` (VS_VERSION_INFO + RT_ICON/RT_GROUP_ICON) generator for build scripts.

@@ -5,7 +5,6 @@
 use crate::guard;
 use crate::guids::{DISPLAY_ATTR_ACTIVE, DISPLAY_ATTR_COMPOSING};
 use std::cell::Cell;
-use windows::core::BSTR;
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, E_POINTER, S_FALSE};
 use windows::Win32::Graphics::Gdi::{COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, SYS_COLOR_INDEX};
 use windows::Win32::UI::TextServices::{
@@ -13,7 +12,8 @@ use windows::Win32::UI::TextServices::{
     ITfDisplayAttributeInfo_Impl, TF_ATTR_INPUT, TF_ATTR_TARGET_CONVERTED, TF_CT_NONE, TF_CT_SYSCOLOR, TF_DA_COLOR,
     TF_DA_COLOR_0, TF_DISPLAYATTRIBUTE, TF_LS_DASH, TF_LS_SOLID,
 };
-use windows_core::{implement, Error, Result, GUID};
+use windows::core::BSTR;
+use windows_core::{Error, GUID, Result, implement};
 
 const ATTR_COUNT: u32 = 2;
 
@@ -145,11 +145,7 @@ impl IEnumTfDisplayAttributeInfo_Impl for DisplayEnum_Impl {
                 unsafe { *pcfetched = fetched };
             }
             // The enumerator protocol answers S_FALSE when fewer than asked came back; `Result` has no other way to say a success code.
-            if fetched == ulcount {
-                Ok(())
-            } else {
-                Err(Error::from_hresult(S_FALSE))
-            }
+            if fetched == ulcount { Ok(()) } else { Err(Error::from_hresult(S_FALSE)) }
         })
     }
     fn Reset(&self) -> Result<()> {
@@ -162,11 +158,7 @@ impl IEnumTfDisplayAttributeInfo_Impl for DisplayEnum_Impl {
         guard::com(|| {
             let p = self.pos.get().saturating_add(ulcount);
             self.pos.set(p.min(ATTR_COUNT));
-            if p <= ATTR_COUNT {
-                Ok(())
-            } else {
-                Err(Error::from_hresult(S_FALSE))
-            }
+            if p <= ATTR_COUNT { Ok(()) } else { Err(Error::from_hresult(S_FALSE)) }
         })
     }
 }

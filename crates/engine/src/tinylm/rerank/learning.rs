@@ -1,4 +1,4 @@
-use crate::lm::{SinitLayer, EPS_SINIT_COARSE, EPS_SINIT_FINE, EPS_SINIT_MID};
+use crate::lm::{EPS_SINIT_COARSE, EPS_SINIT_FINE, EPS_SINIT_MID, SinitLayer};
 
 /// Soft margin (in `log10` units) subtracted per curated multi-character span from the rerank anchor
 /// (`words[0]`) that a candidate splits (`broken_curated_counts`).

@@ -18,11 +18,7 @@ fn is_variation_selector(c: char) -> bool {
 
 fn char_kind(c: char) -> LastCharKind {
     if c.is_ascii() {
-        if c.is_ascii_alphanumeric() {
-            LastCharKind::Ascii
-        } else {
-            LastCharKind::Other
-        }
+        if c.is_ascii_alphanumeric() { LastCharKind::Ascii } else { LastCharKind::Other }
     } else if is_han(c) {
         LastCharKind::Han
     } else {
@@ -58,11 +54,7 @@ pub fn apply_str(prev: LastCharKind, text: &str) -> (String, LastCharKind) {
 pub fn apply(prev: LastCharKind, commit_utf16: &[u16]) -> (Vec<u16>, LastCharKind) {
     let text = String::from_utf16_lossy(commit_utf16);
     let (spaced, next) = apply_str(prev, &text);
-    if spaced == text {
-        (commit_utf16.to_vec(), next)
-    } else {
-        (spaced.encode_utf16().collect(), next)
-    }
+    if spaced == text { (commit_utf16.to_vec(), next) } else { (spaced.encode_utf16().collect(), next) }
 }
 
 /// Strict `A-Za-z0-9` single-key check for `ascii_mode && !composing` when `LastCharKind == Han`.

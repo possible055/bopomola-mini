@@ -1,5 +1,5 @@
 use super::rerank::Owner;
-use super::{run_job, BackgroundWorker, ConnAuth, InputService};
+use super::{BackgroundWorker, ConnAuth, InputService, run_job};
 use crate::config;
 use crate::config::profile::AppIdentity;
 use crate::debug_trace::DebugTracer;
@@ -9,11 +9,11 @@ use bopomola_engine::engine::{AssetMode, Engine, Key as CoreKey};
 use bopomola_engine::flypy::ShuangpinScheme;
 use bopomola_engine::lm::Profile;
 use bopomola_protocol::{
-    self as proto, ClientMsg, Key, MenuAction, PollResult, ServerMsg, APP_CHAT_CHAT, APP_CHAT_FORMAL, APP_CHAT_HIDDEN,
+    self as proto, APP_CHAT_CHAT, APP_CHAT_FORMAL, APP_CHAT_HIDDEN, ClientMsg, Key, MenuAction, PollResult, ServerMsg,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, OnceLock};
+use std::sync::{Arc, OnceLock, mpsc};
 use std::time::Duration;
 
 fn repo_root() -> PathBuf {
@@ -197,7 +197,7 @@ fn clear_learning_respects_auth_gate() {
 fn idle_keys_match_the_core() {
     use bopomola_engine::api::KeyContext;
     use bopomola_engine::engine::ResetMode;
-    use bopomola_mini_tip::keys::{map_key, may_eat, Mods};
+    use bopomola_mini_tip::keys::{Mods, map_key, may_eat};
 
     let cx = KeyContext { left_context: None, allow_learning: false };
     for layout in 0..=3 {
@@ -510,9 +510,9 @@ fn asset_mode_and_backend_wait_for_a_host_restart() {
             threads: proto::ThreadStatus::Single
         })
     ));
-    assert!(svc
-        .handle(1, ClientMsg::GetBackend, &ConnAuth { may_menu_action: false, ..ConnAuth::default() })
-        .is_none());
+    assert!(
+        svc.handle(1, ClientMsg::GetBackend, &ConnAuth { may_menu_action: false, ..ConnAuth::default() }).is_none()
+    );
     assert_eq!(config::asset_mode_of(0), AssetMode::MemoryFirst);
     assert_eq!(config::asset_mode_of(1), AssetMode::SpeedFirst);
     assert_eq!(config::asset_mode_of(2), AssetMode::SpeedFirst);
@@ -880,11 +880,7 @@ fn load_failure_preserves_settings_and_skips_writes() {
 
     impl SettingsStore for ToggleFailStore {
         fn load(&self) -> Result<Settings, StoreError> {
-            if self.fail_load.load(Ordering::SeqCst) {
-                Err(StoreError::AccessDenied)
-            } else {
-                self.inner.load()
-            }
+            if self.fail_load.load(Ordering::SeqCst) { Err(StoreError::AccessDenied) } else { self.inner.load() }
         }
 
         fn write(&self, key: SettingKey, value: u32) -> Result<(), StoreError> {

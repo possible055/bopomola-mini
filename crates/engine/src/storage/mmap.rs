@@ -58,7 +58,7 @@ pub(super) fn checked_len(len64: u64, max: Option<u64>) -> Result<usize, MapErro
 pub(crate) fn open_regular_file(path: &Path, max: Option<u64>) -> Result<(std::fs::File, usize), MapError> {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_SHARE_READ, FILE_TYPE_DISK};
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_TYPE_DISK, GetFileType};
     let f = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(path).map_err(|_| MapError::Io)?;
     let meta = f.metadata().map_err(|_| MapError::Io)?;
     let h = f.as_raw_handle();
@@ -89,7 +89,7 @@ impl TempMapped {
     pub(crate) unsafe fn from_open_file(file: &std::fs::File, len: usize) -> Result<TempMapped, MapError> {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::Memory::{CreateFileMappingW, MapViewOfFile, FILE_MAP_READ, PAGE_READONLY};
+        use windows_sys::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_READ, MapViewOfFile, PAGE_READONLY};
         if len == 0 {
             return Err(MapError::Empty);
         }
@@ -184,7 +184,7 @@ impl StagedMapped {
     /// The file must not be truncated or rewritten in place while the mapping (or the `Mapped` produced by `seal()`) is alive.
     pub(crate) unsafe fn open_bounded(path: &Path, max: Option<u64>) -> Result<StagedMapped, MapError> {
         use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::System::Memory::{CreateFileMappingW, MapViewOfFile, FILE_MAP_READ, PAGE_READONLY};
+        use windows_sys::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_READ, MapViewOfFile, PAGE_READONLY};
         let (f, len) = open_regular_file(path, max)?;
         let len64 = len as u64;
         let h = f.as_raw_handle();
@@ -215,7 +215,7 @@ impl StagedMapped {
     /// while the descriptor/section handle is still closed.
     pub(crate) fn seal(self) -> Mapped {
         use windows_sys::Win32::System::Memory::{
-            MapViewOfFile, UnmapViewOfFile, FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS,
+            FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, UnmapViewOfFile,
         };
         let me = ManuallyDrop::new(self);
         let old_ptr = me.ptr;
@@ -390,7 +390,7 @@ pub(crate) mod test_util {
         }
 
         #[link(name = "kernel32")]
-        extern "system" {
+        unsafe extern "system" {
             fn K32QueryWorkingSetEx(hprocess: HANDLE, pv: *mut c_void, cb: u32) -> i32;
         }
 

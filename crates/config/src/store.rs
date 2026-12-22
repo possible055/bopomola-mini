@@ -1,7 +1,7 @@
 //! `SettingsStore` trait, error type, watch handle, and in-memory test store.
 
 use crate::schema::{
-    self, sanitize_app_profile_name, AppProfiles, ProfileMode, SettingKey, Settings, APP_PROFILES_MAX,
+    self, APP_PROFILES_MAX, AppProfiles, ProfileMode, SettingKey, Settings, sanitize_app_profile_name,
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};

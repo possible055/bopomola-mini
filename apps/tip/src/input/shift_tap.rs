@@ -95,10 +95,10 @@ impl ShiftTap {
         };
         let bad_env = env.other_mods || env.mouse_down || other_down;
         if is_repeat {
-            if let Some(p) = &mut self.press {
-                if bad_env {
-                    p.spoiled = true;
-                }
+            if let Some(p) = &mut self.press
+                && bad_env
+            {
+                p.spoiled = true;
             }
             return;
         }
@@ -178,9 +178,9 @@ pub fn scancode_from_lparam(lparam: isize) -> u32 {
 }
 
 mod win {
-    use super::{scancode_from_lparam, ShiftEnv, ShiftSide};
+    use super::{ShiftEnv, ShiftSide, scancode_from_lparam};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, MapVirtualKeyW, MAPVK_VSC_TO_VK_EX, VK_CONTROL, VK_LBUTTON, VK_LSHIFT, VK_LWIN, VK_MBUTTON,
+        GetKeyState, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW, VK_CONTROL, VK_LBUTTON, VK_LSHIFT, VK_LWIN, VK_MBUTTON,
         VK_MENU, VK_RBUTTON, VK_RSHIFT, VK_RWIN, VK_SHIFT,
     };
 

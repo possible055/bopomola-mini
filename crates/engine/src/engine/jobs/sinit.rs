@@ -1,8 +1,8 @@
+use crate::ManualSet;
 use crate::colloquial::Colloquial;
 use crate::engine::jobs::rerank::JobWord;
-use crate::lm::{fuzzy_path, pool_order, DecodedWord, RecurGrams, Scored, SinitLayer};
-use crate::tinylm::{manual_mask, RerankLevel, TinyLm};
-use crate::ManualSet;
+use crate::lm::{DecodedWord, RecurGrams, Scored, SinitLayer, fuzzy_path, pool_order};
+use crate::tinylm::{RerankLevel, TinyLm, manual_mask};
 
 /// docs/spec/learning.md §7.4: `b` of a path, the weight of the learned sentence-start character it starts with (the literal first character of its
 /// text, whatever words the path cuts it into); 0 when it starts with none.
@@ -271,8 +271,8 @@ pub(in crate::engine) fn stretch_is_confident_noop(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tinylm::tests::fixtures::{random_file_with_vocab, Store};
     use crate::WordBuf;
+    use crate::tinylm::tests::fixtures::{Store, random_file_with_vocab};
 
     #[test]
     fn stretch_is_confident_noop_returns_false_when_shown_is_nonzero() {

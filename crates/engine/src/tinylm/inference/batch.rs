@@ -1,9 +1,9 @@
 use crate::tinylm::cancel;
 use crate::tinylm::compute::kernel::exp_into;
-use crate::tinylm::inference::{ensure_len, mul_checked, Scratch, ScratchLoan};
+use crate::tinylm::inference::{Scratch, ScratchLoan, ensure_len, mul_checked};
 use crate::tinylm::load::TinyLm;
 use crate::tinylm::trace;
-use crate::tinylm::{Backend, TinyLmError, BATCH, BOS, LN10, PAD, SEP_CHAR, UNK};
+use crate::tinylm::{BATCH, BOS, Backend, LN10, PAD, SEP_CHAR, TinyLmError, UNK};
 
 impl TinyLm {
     /// LL of each (k, c): the sum over the characters of c of log10 P(c_i | [BOS] + k + c_<i), as `tinylm.ll_many`

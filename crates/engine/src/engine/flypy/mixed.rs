@@ -1,8 +1,8 @@
 use super::state::{FlypyConfirmed, FlypyDecodedWord, FlypyRunMixedRow};
-use crate::engine::composition::{Pred, EN_WORD_KEY};
+use crate::engine::composition::{EN_WORD_KEY, Pred};
 use crate::engine::english::{english_table, english_writing};
-use crate::engine::{Engine, EngineError, Output, ENGLISH_RUN_MAX, PREDICT_MAX};
-use crate::learn::{Learner, EN_PREFIX};
+use crate::engine::{ENGLISH_RUN_MAX, Engine, EngineError, Output, PREDICT_MAX};
+use crate::learn::{EN_PREFIX, Learner};
 use crate::mixed::MixedTable;
 use std::collections::HashSet;
 
@@ -159,10 +159,10 @@ impl Engine {
     }
 
     pub(in crate::engine) fn flypy_restore_last_en_own(&mut self) {
-        if let Some(last) = self.flypy.confirmed.last_mut() {
-            if let Some(own) = last.en_own.take() {
-                last.word = own;
-            }
+        if let Some(last) = self.flypy.confirmed.last_mut()
+            && let Some(own) = last.en_own.take()
+        {
+            last.word = own;
         }
     }
 
@@ -191,10 +191,10 @@ impl Engine {
         let Some(table) = mixed else { return };
         let Some(last) = confirmed.last_mut().filter(|c| c.is_english) else { return };
         let Some(full) = table.get(&last.word, reading) else { return };
-        if let Some(han) = expected_han {
-            if full.get(last.word.len()..) != Some(han) {
-                return;
-            }
+        if let Some(han) = expected_han
+            && full.get(last.word.len()..) != Some(han)
+        {
+            return;
         }
         let Some(prefix) = full.get(..last.word.len()) else { return };
         if prefix != last.word {

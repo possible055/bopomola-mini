@@ -73,13 +73,13 @@ impl SimplifiedConverter {
             if let Some(lengths) = self.phrase_lengths.get(&scalar) {
                 let avail = scalars.len() - pos;
                 for &len in lengths {
-                    if len <= avail {
-                        if let Some(phrase) = self.phrases.get(&scalars[pos..pos + len]) {
-                            output.push_str(phrase);
-                            pos += len;
-                            matched = true;
-                            break;
-                        }
+                    if len <= avail
+                        && let Some(phrase) = self.phrases.get(&scalars[pos..pos + len])
+                    {
+                        output.push_str(phrase);
+                        pos += len;
+                        matched = true;
+                        break;
                     }
                 }
             }

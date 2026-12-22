@@ -1,8 +1,8 @@
 mod scoring;
 mod search;
 
-use crate::learn::{context_key, record_key, Learner, NEWWORD_MAX};
-use crate::lm::decode::{toneless_span_items, TonelessScoreCfg, TonelessScoreEnv};
+use crate::learn::{Learner, NEWWORD_MAX, context_key, record_key};
+use crate::lm::decode::{TonelessScoreCfg, TonelessScoreEnv, toneless_span_items};
 use crate::lm::{CappedLexicon, Lm, Profile};
 use crate::trigram::TriMemo;
 use scoring::FlypyCompEnv;

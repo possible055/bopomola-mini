@@ -1,6 +1,6 @@
 use super::{
-    be64_prefix, bit, key_at, key_hash, le32, le64, reading_at, search, search_range, Core, Ent, KeyIds, Lexicon,
-    Reading, WordBuf,
+    Core, Ent, KeyIds, Lexicon, Reading, WordBuf, be64_prefix, bit, key_at, key_hash, le32, le64, reading_at, search,
+    search_range,
 };
 use std::collections::HashSet;
 
@@ -269,11 +269,7 @@ impl<'a> LexStartupView<'a> {
     #[inline]
     pub(crate) fn ent(&self, p: usize) -> Ent {
         let n = self.lex.core.n_ents();
-        if p < n {
-            self.core.ent(p)
-        } else {
-            self.lex.layer.as_ref().expect("a layer entry position").ents[p - n]
-        }
+        if p < n { self.core.ent(p) } else { self.lex.layer.as_ref().expect("a layer entry position").ents[p - n] }
     }
     #[inline]
     pub(crate) fn str_at(&self, off: u32, len: u32) -> WordBuf<'_> {
@@ -377,12 +373,11 @@ impl<'a> LexStartupView<'a> {
     pub(crate) fn winner(&self, w: &str) -> Option<usize> {
         match self.core.word_index(w) {
             Ok(i) => {
-                if let Some(l) = &self.lex.layer {
-                    if bit(&l.over_words, i) {
-                        if let Ok(j) = l.by_word.binary_search_by(|&p| self.word(p as usize).as_str().cmp(w)) {
-                            return Some(l.by_word[j] as usize);
-                        }
-                    }
+                if let Some(l) = &self.lex.layer
+                    && bit(&l.over_words, i)
+                    && let Ok(j) = l.by_word.binary_search_by(|&p| self.word(p as usize).as_str().cmp(w))
+                {
+                    return Some(l.by_word[j] as usize);
                 }
                 Some(self.core.by_word_at(i) as usize)
             }
@@ -423,19 +418,19 @@ impl<'a> LexStartupView<'a> {
             }
             for r in c.n_readings()..self.lex.n_readings() {
                 let k = self.key_of(r);
-                if k.len() == 1 {
-                    if let Some(s) = k.first() {
-                        out.push((s, self.range(r)));
-                    }
+                if k.len() == 1
+                    && let Some(s) = k.first()
+                {
+                    out.push((s, self.range(r)));
                 }
             }
         } else {
             for r in 0..self.lex.n_readings() {
                 let k = self.key_of(r);
-                if k.len() == 1 {
-                    if let Some(s) = k.first() {
-                        out.push((s, self.range(r)));
-                    }
+                if k.len() == 1
+                    && let Some(s) = k.first()
+                {
+                    out.push((s, self.range(r)));
                 }
             }
         }

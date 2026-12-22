@@ -1,4 +1,4 @@
-use crate::ui::candidate::layout::{rect_usable, Rect};
+use crate::ui::candidate::layout::{Rect, rect_usable};
 
 /// Maximum `OnLayoutChange` -> `ASYNC_READ` anchor retry attempts per fallback presentation.
 pub const MAX_LAYOUT_RETRY_ATTEMPTS: u8 = 3;
@@ -38,11 +38,7 @@ pub fn plan_preedit_edit(
 /// Upgrades any partial `DocEditPlan` to `DocEditPlan::ALL` whenever `doc::apply` started or recreated
 /// a composition (e.g. stale range fallback after Excel's Ready->Edit bounce).
 pub const fn effective_preedit_plan(plan: DocEditPlan, fresh_or_recreated_comp: bool) -> DocEditPlan {
-    if fresh_or_recreated_comp {
-        DocEditPlan::ALL
-    } else {
-        plan
-    }
+    if fresh_or_recreated_comp { DocEditPlan::ALL } else { plan }
 }
 
 /// Cached last-known usable screen anchor rectangle for a single open composition.

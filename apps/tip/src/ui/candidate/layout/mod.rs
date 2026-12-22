@@ -11,8 +11,8 @@ pub use grid::{
     layout_vertical_expand,
 };
 pub use metrics::{
-    clamp_frame_dim, effective_dpi, sane_dpi, scale, CandLayout, ControlsLayout, GridCell, HorizCell, Metrics, Rect,
-    ScrollDotsLayout, CANDIDATE_SIZE_SCALE_PCT, MAX_FRAME_DIM, WHEEL_DELTA,
+    CANDIDATE_SIZE_SCALE_PCT, CandLayout, ControlsLayout, GridCell, HorizCell, MAX_FRAME_DIM, Metrics, Rect,
+    ScrollDotsLayout, WHEEL_DELTA, clamp_frame_dim, effective_dpi, sane_dpi, scale,
 };
 
 /// Pure visual mode determined strictly from `(candidate_vertical, candidate_columns, candidate_selected)` (WIN-W2 §1.3, WIN-W8 §1.2).

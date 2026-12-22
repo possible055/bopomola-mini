@@ -1,6 +1,6 @@
 use super::*;
-use crate::language::zhuyin::fuzzy;
 use crate::Lexicon;
+use crate::language::zhuyin::fuzzy;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 

@@ -217,7 +217,7 @@ fn decode_segment_pattern_rejects_mismatched_index_and_keeps_undemoted_reading()
         true,
     )
     .unwrap();
-    assert_eq!(out[0].0 .1[0].0, "為");
+    assert_eq!(out[0].0.1[0].0, "為");
     assert_eq!(out[0].2, vec![vec!["ㄨㄟˋ".to_string()]], "undemoted reading must win and be preserved");
     // Cached path must produce the exact same winner and toned reading.
     let mut cache = PatternDecodeCache::default();
@@ -234,7 +234,7 @@ fn decode_segment_pattern_rejects_mismatched_index_and_keeps_undemoted_reading()
         &mut cache,
     )
     .unwrap();
-    assert_eq!(out_c[0].0 .1[0].0, "為");
+    assert_eq!(out_c[0].0.1[0].0, "為");
     assert_eq!(out_c[0].2, vec![vec!["ㄨㄟˋ".to_string()]]);
 }
 

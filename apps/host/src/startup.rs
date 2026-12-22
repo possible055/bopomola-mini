@@ -2,10 +2,10 @@ use bopomola_protocol::{ClientConfig, MenuAction};
 use std::time::{Duration, Instant};
 
 pub fn report_failure(event_id: u32, stage: &'static str, kind: &'static str) {
-    use windows::core::{w, HSTRING, PCWSTR};
     use windows::Win32::System::EventLog::{
-        DeregisterEventSource, RegisterEventSourceW, ReportEventW, EVENTLOG_ERROR_TYPE,
+        DeregisterEventSource, EVENTLOG_ERROR_TYPE, RegisterEventSourceW, ReportEventW,
     };
+    use windows::core::{HSTRING, PCWSTR, w};
 
     let stage = HSTRING::from(stage);
     let kind = HSTRING::from(kind);
@@ -114,11 +114,7 @@ pub const fn host_settings_launch_flags() -> u32 {
 }
 
 pub const fn host_settings_launch_fallback_flags(last_err: u32) -> Option<u32> {
-    if last_err == HOST_WIN32_ERROR_ACCESS_DENIED {
-        Some(HOST_FLAG_CREATE_UNICODE_ENVIRONMENT)
-    } else {
-        None
-    }
+    if last_err == HOST_WIN32_ERROR_ACCESS_DENIED { Some(HOST_FLAG_CREATE_UNICODE_ENVIRONMENT) } else { None }
 }
 
 /// Allowed modifier bits from a TSF client (WIN-W4 §1.2, F2): `MOD_SHIFT (1) | MOD_CONTROL (2) | MOD_CAPS (16)`.

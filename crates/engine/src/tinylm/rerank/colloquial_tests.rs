@@ -1,6 +1,6 @@
 use super::colloquial::*;
 use crate::lm::Lm;
-use crate::tinylm::{pick, pick_masked, RerankLevel};
+use crate::tinylm::{RerankLevel, pick, pick_masked};
 use std::sync::Arc;
 
 fn close(a: f64, b: f64) {
@@ -302,58 +302,25 @@ fn fused_and_guarded_pick_penalized_apply_gamma_split_including_non_finite_fallb
 }
 
 #[test]
-fn colloquial_table_v2_parity_and_u64_max_no_overflow() {
+fn colloquial_table_u64_max_counts_stay_finite() {
     let words = ["<s>", "</s>", "你", "好"];
-    let uni = [0u64, 0, 6, 4];
     let ctxs: &[(u32, u64, &[(u32, u32)])] = &[(0, 5, &[(2, 3), (3, 2)]), (2, 4, &[(1, 2), (3, 2)])];
-    let v1_bytes = crate::lm::tests::lm_bytes(&words, &uni, ctxs);
-    let v2_bytes = crate::lm::tests::lm_v2_bytes(&words, &uni, ctxs);
+    let mut model = crate::lm::tests::lm_bytes(&words, &[0, 0, u64::MAX, 4], ctxs);
+    model[12..20].copy_from_slice(&u64::MAX.to_le_bytes());
 
-    let dir = std::env::temp_dir().join(format!("shanjie-colloquial-v2-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("shanjie-colloquial-max-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let p1 = dir.join("colloq-v1.sjlm");
-    let p2 = dir.join("colloq-v2.sjlm");
-    std::fs::write(&p1, &v1_bytes).unwrap();
-    std::fs::write(&p2, &v2_bytes).unwrap();
+    let path = dir.join("colloq-max.sjlm");
+    std::fs::write(&path, &model).unwrap();
 
-    let t1 = Arc::new(ColloquialTable::load(&p1).unwrap());
-    let t2 = Arc::new(ColloquialTable::load(&p2).unwrap());
-    assert!(t2.is_mapped());
-    assert_eq!(t2.lm().index_source(), "mmap");
-    assert_eq!(t2.lm().index_bytes(), ([("voff", 0), ("ctx_back", 0)], 0));
-    assert_eq!(t2.n1.to_bits(), t1.n1.to_bits());
-
+    let table = Arc::new(ColloquialTable::load(&path).unwrap());
+    assert!(table.n1.is_finite() && table.n1 > 0.0);
     let base_lex = "ㄋㄧˇ 你 -1.0\nㄏㄠˇ 好 -2.0\n";
-    let mut c1 = Colloquial::with_table(t1, base_lex, std::io::empty(), None).unwrap();
-    let mut c2 = Colloquial::with_table(t2, base_lex, std::io::empty(), None).unwrap();
-    for (fu, usu) in [(false, false), (true, false), (false, true)] {
-        c1.set_first_unigram(fu);
-        c2.set_first_unigram(fu);
-        c1.set_unseen_start_unigram(usu);
-        c2.set_unseen_start_unigram(usu);
-        for split in [&["你", "好"][..], &["好", "你"][..], &["未知", "好"][..]] {
-            assert_eq!(c2.lc(split).to_bits(), c1.lc(split).to_bits(), "lc mismatch fu={fu} usu={usu} split={split:?}");
-            assert_eq!(
-                c2.col(split).to_bits(),
-                c1.col(split).to_bits(),
-                "col mismatch fu={fu} usu={usu} split={split:?}"
-            );
-        }
-    }
+    let colloquial = Colloquial::with_table(table, base_lex, std::io::empty(), None).unwrap();
+    let lc = colloquial.lc(&["你", "好"]);
+    assert!(lc.is_finite(), "lc with u64::MAX N and count must stay finite, got {lc}");
 
-    // SEC-SJLM2-10: u64::MAX total N and u64::MAX unigram count must never overflow u64 addition.
-    let max_v2 = crate::lm::tests::lm_v2_bytes_full(&words, &[0, 0, u64::MAX, 4], u64::MAX, 10, 0.75, ctxs);
-    let p_max = dir.join("colloq-max.sjlm");
-    std::fs::write(&p_max, &max_v2).unwrap();
-    let t_max = Arc::new(ColloquialTable::load(&p_max).unwrap());
-    assert!(t_max.n1.is_finite() && t_max.n1 > 0.0);
-    let c_max = Colloquial::with_table(t_max, base_lex, std::io::empty(), None).unwrap();
-    let lc_val = c_max.lc(&["你", "好"]);
-    assert!(lc_val.is_finite(), "lc with u64::MAX N and count must stay finite, got {lc_val}");
-
-    drop(c1);
-    drop(c2);
-    drop(c_max);
+    drop(colloquial);
     std::fs::remove_dir_all(&dir).unwrap();
 }

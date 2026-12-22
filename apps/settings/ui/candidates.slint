@@ -1,11 +1,13 @@
-import { ComboBox, LineEdit } from "std-widgets.slint";
+import { LineEdit } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import {
     PageScroll,
     PageHeader,
     SectionCard,
     RowDivider,
+    SubGroup,
     SettingRow,
+    ComboBox,
     M3Switch,
     FilterChip,
     ActionButton,
@@ -85,33 +87,31 @@ export component CandidatesPage inherits PageScroll {
             }
         }
 
-        RowDivider { indented: true; }
-
-        SettingRow {
-            title: "瀏覽器首音節隱藏預測列";
-            subtitle: "限注音排列且未開簡碼";
-            indented: true;
-            enabled: (root.layout-idx == 0 || root.layout-idx == 1) && root.prediction && !root.abbreviation;
-
-            M3Switch {
+        SubGroup {
+            SettingRow {
+                title: "瀏覽器首音節隱藏預測列";
+                subtitle: "限注音排列且未開簡碼";
                 enabled: (root.layout-idx == 0 || root.layout-idx == 1) && root.prediction && !root.abbreviation;
-                checked <=> root.browser-first-syllable;
-                toggled => { root.set-bool("browser_first_syllable", root.browser-first-syllable); }
+
+                M3Switch {
+                    enabled: (root.layout-idx == 0 || root.layout-idx == 1) && root.prediction && !root.abbreviation;
+                    checked <=> root.browser-first-syllable;
+                    toggled => { root.set-bool("browser_first_syllable", root.browser-first-syllable); }
+                }
             }
-        }
 
-        RowDivider { indented: true; }
+            RowDivider {}
 
-        SettingRow {
-            title: "簡碼輸入";
-            subtitle: "限注音排列";
-            indented: true;
-            enabled: (root.layout-idx == 0 || root.layout-idx == 1) && root.prediction;
-
-            M3Switch {
+            SettingRow {
+                title: "簡碼輸入";
+                subtitle: "限注音排列";
                 enabled: (root.layout-idx == 0 || root.layout-idx == 1) && root.prediction;
-                checked <=> root.abbreviation;
-                toggled => { root.set-bool("abbreviation", root.abbreviation); }
+
+                M3Switch {
+                    enabled: (root.layout-idx == 0 || root.layout-idx == 1) && root.prediction;
+                    checked <=> root.abbreviation;
+                    toggled => { root.set-bool("abbreviation", root.abbreviation); }
+                }
             }
         }
 
@@ -140,19 +140,18 @@ export component CandidatesPage inherits PageScroll {
             }
         }
 
-        RowDivider { indented: true; }
-
-        SettingRow {
-            title: "重排強度";
-            indented: true;
-            enabled: root.demote-sensitive && root.rerank;
-
-            ComboBox {
-                width: Theme.combo-width;
+        SubGroup {
+            SettingRow {
+                title: "重排強度";
                 enabled: root.demote-sensitive && root.rerank;
-                model: ["保守", "標準", "積極"];
-                current-index <=> root.rerank-level-idx;
-                selected(_) => { root.set-int("rerank_level", root.rerank-level-idx); }
+
+                ComboBox {
+                    width: Theme.combo-width;
+                    enabled: root.demote-sensitive && root.rerank;
+                    model: ["保守", "標準", "積極"];
+                    current-index <=> root.rerank-level-idx;
+                    selected(_) => { root.set-int("rerank_level", root.rerank-level-idx); }
+                }
             }
         }
     }
@@ -274,7 +273,7 @@ export component CandidatesPage inherits PageScroll {
             Text {
                 text: "個別應用程式規則";
                 color: Theme.on-surface;
-                font-size: 13.5px;
+                font-size: 14px;
             }
 
             HorizontalLayout {
@@ -311,7 +310,7 @@ export component CandidatesPage inherits PageScroll {
                 Text {
                     text: "尚無規則";
                     color: Theme.on-surface-variant;
-                    font-size: 12.5px;
+                    font-size: 12px;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
@@ -340,7 +339,7 @@ export component CandidatesPage inherits PageScroll {
                                 min-width: 0px;
                                 text: entry.exe;
                                 color: Theme.on-surface;
-                                font-size: 13px;
+                                font-size: 14px;
                                 vertical-alignment: center;
                                 overflow: elide;
                             }

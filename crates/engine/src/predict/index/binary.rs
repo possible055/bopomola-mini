@@ -1,10 +1,10 @@
-use crate::lm::{capped_ent_from_le, CappedCore, CappedEnts, Demote, Lm, CAPPED_ENT_BYTES};
+use crate::lm::{CAPPED_ENT_BYTES, CappedCore, CappedEnts, Demote, Lm, capped_ent_from_le};
 use crate::predict::{
-    ent_order, Ent, Ents, EntsView, IndexCore, LpzCore, Prefixes, PrefixesView, Syl, SylTables, U32View, U32s,
-    ENT_BYTES,
+    ENT_BYTES, Ent, Ents, EntsView, IndexCore, LpzCore, Prefixes, PrefixesView, Syl, SylTables, U32View, U32s,
+    ent_order,
 };
 use crate::storage::sha256::{sha256, sha256_zeroed};
-use crate::{le32, le64, Lexicon};
+use crate::{Lexicon, le32, le64};
 use std::cmp::Ordering;
 use std::path::Path;
 use std::sync::Arc;

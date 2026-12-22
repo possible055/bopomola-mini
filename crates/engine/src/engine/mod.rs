@@ -15,17 +15,18 @@ mod zhuyin;
 pub use crate::assets::*;
 #[allow(unused_imports)]
 pub(crate) use crate::assets::{load_lexicon_core_text, stream_capping_word_bits};
-pub use crate::language::layout::{effective_fuzzy_for, Layout};
+pub use crate::language::layout::{Layout, effective_fuzzy_for};
 pub(crate) use crate::language::pattern::{PatternPath, PatternWord};
 pub use crate::storage::backing::AssetMode;
 pub(crate) use english::EnIndex;
-pub use english::{english_writing, AutoEvent};
+pub use english::{AutoEvent, english_writing};
 pub use jobs::{
     PredJob, PredResult, PredTrace, RerankJob, RerankOutcome, RerankResult, RerankTrace, SinitStats, StretchTrace,
 };
 pub use pinyin::{PINYIN_K, PINYIN_MAX_LETTERS, PINYIN_SENTENCES, PINYIN_WORDS};
 pub use zhuyin::{HALF_PUNCT_ALL_MASK, HALF_PUNCT_DEFAULT_MASK};
 
+use crate::Lexicon;
 use crate::colloquial::{Colloquial, ColloquialTable};
 use crate::digits::DigitTable;
 use crate::english_auto::{AutoTable, Params as AutoParams};
@@ -35,7 +36,6 @@ use crate::learn_store::LearnStore;
 use crate::lm::{Lm, Profile, RecurGrams, TonelessDecodeCache, WordBoost, ZhuyinDecodeCache};
 use crate::mixed::MixedTable;
 use crate::tinylm::{RerankLevel, TinyLm};
-use crate::Lexicon;
 use candidates::Cands;
 use composition::{CapSnap, EnWords, Fixed, LmState, PathWord, Pred, Shadow, UpRun};
 use flypy::FlypyState;

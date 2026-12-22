@@ -1,6 +1,6 @@
 use super::rerank::{Owner, Slots};
 use crate::debug_trace::sysinfo::sample_process_resources;
-use crate::debug_trace::{sample_cpu, DebugTracer, JobTraceMeta};
+use crate::debug_trace::{DebugTracer, JobTraceMeta, sample_cpu};
 use bopomola_engine::api::{BackgroundJob, JobResult, PredTrace, RerankOutcome, RerankTrace};
 use bopomola_winutil::guard;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -92,98 +92,101 @@ impl BackgroundWorker {
         let t_worker = Arc::clone(&tracer);
         let active = std::thread::Builder::new()
             .name(name.to_owned())
-            .spawn(move || loop {
-                let (token, tj) = {
-                    let (mu, cv) = &*s2;
-                    let mut g = mu.lock().unwrap_or_else(PoisonError::into_inner);
-                    loop {
-                        if g.stop {
-                            return;
-                        }
-                        if let Some((t, j)) = g.slots.start() {
-                            g.cancel_requested = None;
-                            break (t, j);
-                        }
-                        g = cv.wait(g).unwrap_or_else(PoisonError::into_inner);
-                    }
-                };
-                let trace_on = t_worker.is_enabled();
-                let started_at_us = if trace_on { t_worker.now_us() } else { 0 };
-                let t0 = trace_on.then(Instant::now);
-                let cpu0 = trace_on.then(sample_cpu);
-                let res0 = trace_on.then(sample_process_resources);
-                let job_id = tj.job_id;
-                let generation = tj.generation;
-                let owner = tj.owner;
-                let queued_at_us = tj.queued_at_us;
-                let is_rerank = tj.is_rerank;
-
-                let outcome = guard::run(None, || Some(run(tj.job, Arc::clone(&live_worker), token)));
-                let (result, cancelled, captured) = match outcome {
-                    Some(WorkerOutcome::Completed(res)) => {
-                        let cap = if trace_on {
-                            match &res {
-                                JobResult::Rerank(r) => CapturedTrace::Rerank(r.trace().cloned().map(Box::new)),
-                                JobResult::Predict(p) => CapturedTrace::Pred(p.trace().cloned().map(Box::new)),
+            .spawn(move || {
+                loop {
+                    let (token, tj) = {
+                        let (mu, cv) = &*s2;
+                        let mut g = mu.lock().unwrap_or_else(PoisonError::into_inner);
+                        loop {
+                            if g.stop {
+                                return;
                             }
+                            if let Some((t, j)) = g.slots.start() {
+                                g.cancel_requested = None;
+                                break (t, j);
+                            }
+                            g = cv.wait(g).unwrap_or_else(PoisonError::into_inner);
+                        }
+                    };
+                    let trace_on = t_worker.is_enabled();
+                    let started_at_us = if trace_on { t_worker.now_us() } else { 0 };
+                    let t0 = trace_on.then(Instant::now);
+                    let cpu0 = trace_on.then(sample_cpu);
+                    let res0 = trace_on.then(sample_process_resources);
+                    let job_id = tj.job_id;
+                    let generation = tj.generation;
+                    let owner = tj.owner;
+                    let queued_at_us = tj.queued_at_us;
+                    let is_rerank = tj.is_rerank;
+
+                    let outcome = guard::run(None, || Some(run(tj.job, Arc::clone(&live_worker), token)));
+                    let (result, cancelled, captured) = match outcome {
+                        Some(WorkerOutcome::Completed(res)) => {
+                            let cap = if trace_on {
+                                match &res {
+                                    JobResult::Rerank(r) => CapturedTrace::Rerank(r.trace().cloned().map(Box::new)),
+                                    JobResult::Predict(p) => CapturedTrace::Pred(p.trace().cloned().map(Box::new)),
+                                }
+                            } else {
+                                CapturedTrace::None
+                            };
+                            (Some(res), false, cap)
+                        }
+                        Some(WorkerOutcome::Cancelled(t)) => {
+                            let cap = if trace_on { CapturedTrace::Rerank(t) } else { CapturedTrace::None };
+                            (None, true, cap)
+                        }
+                        None => (None, false, CapturedTrace::None),
+                    };
+                    let ran_ok = result.is_some();
+
+                    let (dropped, kept, cancel_latency_us) = {
+                        let (mu, cv) = &*s2;
+                        let mut g = mu.lock().unwrap_or_else(PoisonError::into_inner);
+                        let (dropped, kept) = g.slots.finish_tracked(token, result);
+                        let latency =
+                            g.cancel_requested.take().filter(|_| cancelled).map(|t| t.elapsed().as_micros() as u64);
+                        cv.notify_all();
+                        (dropped, kept, latency)
+                    };
+                    drop(dropped);
+
+                    if trace_on {
+                        let dur_us = t0.map_or(0, |t| t.elapsed().as_micros() as u64);
+                        let cpu_us = cpu0.map_or(0, |c0| sample_cpu().delta_total_us(c0));
+                        let res1 = sample_process_resources();
+                        let io_read_bytes_delta =
+                            res0.map_or(0, |r0| res1.io_read_bytes.saturating_sub(r0.io_read_bytes));
+                        let page_faults_delta = res0.map_or(0, |r0| res1.page_faults.saturating_sub(r0.page_faults));
+                        let outcome_str = if cancelled {
+                            "cancelled"
+                        } else if !ran_ok {
+                            "panicked"
+                        } else if kept {
+                            "done_kept"
                         } else {
-                            CapturedTrace::None
+                            "done_stale_dropped"
                         };
-                        (Some(res), false, cap)
-                    }
-                    Some(WorkerOutcome::Cancelled(t)) => {
-                        let cap = if trace_on { CapturedTrace::Rerank(t) } else { CapturedTrace::None };
-                        (None, true, cap)
-                    }
-                    None => (None, false, CapturedTrace::None),
-                };
-                let ran_ok = result.is_some();
-
-                let (dropped, kept, cancel_latency_us) = {
-                    let (mu, cv) = &*s2;
-                    let mut g = mu.lock().unwrap_or_else(PoisonError::into_inner);
-                    let (dropped, kept) = g.slots.finish_tracked(token, result);
-                    let latency =
-                        g.cancel_requested.take().filter(|_| cancelled).map(|t| t.elapsed().as_micros() as u64);
-                    cv.notify_all();
-                    (dropped, kept, latency)
-                };
-                drop(dropped);
-
-                if trace_on {
-                    let dur_us = t0.map_or(0, |t| t.elapsed().as_micros() as u64);
-                    let cpu_us = cpu0.map_or(0, |c0| sample_cpu().delta_total_us(c0));
-                    let res1 = sample_process_resources();
-                    let io_read_bytes_delta = res0.map_or(0, |r0| res1.io_read_bytes.saturating_sub(r0.io_read_bytes));
-                    let page_faults_delta = res0.map_or(0, |r0| res1.page_faults.saturating_sub(r0.page_faults));
-                    let outcome_str = if cancelled {
-                        "cancelled"
-                    } else if !ran_ok {
-                        "panicked"
-                    } else if kept {
-                        "done_kept"
-                    } else {
-                        "done_stale_dropped"
-                    };
-                    let meta = JobTraceMeta {
-                        job_id,
-                        owner_conn: owner.conn,
-                        owner_ctx: owner.ctx,
-                        generation,
-                        queued_at_us,
-                        started_at_us,
-                        dur_us,
-                        cancel_latency_us,
-                        cpu_us,
-                        io_read_bytes_delta,
-                        page_faults_delta,
-                        outcome: outcome_str,
-                    };
-                    match captured {
-                        CapturedTrace::Rerank(t) => t_worker.record_rerank_job(&meta, t.as_deref()),
-                        CapturedTrace::Pred(t) => t_worker.record_pred_job(&meta, t.as_deref()),
-                        CapturedTrace::None if is_rerank => t_worker.record_rerank_job(&meta, None),
-                        CapturedTrace::None => t_worker.record_pred_job(&meta, None),
+                        let meta = JobTraceMeta {
+                            job_id,
+                            owner_conn: owner.conn,
+                            owner_ctx: owner.ctx,
+                            generation,
+                            queued_at_us,
+                            started_at_us,
+                            dur_us,
+                            cancel_latency_us,
+                            cpu_us,
+                            io_read_bytes_delta,
+                            page_faults_delta,
+                            outcome: outcome_str,
+                        };
+                        match captured {
+                            CapturedTrace::Rerank(t) => t_worker.record_rerank_job(&meta, t.as_deref()),
+                            CapturedTrace::Pred(t) => t_worker.record_pred_job(&meta, t.as_deref()),
+                            CapturedTrace::None if is_rerank => t_worker.record_rerank_job(&meta, None),
+                            CapturedTrace::None => t_worker.record_pred_job(&meta, None),
+                        }
                     }
                 }
             })

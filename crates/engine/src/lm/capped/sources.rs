@@ -1,9 +1,9 @@
 use super::lexicon::CappedLexicon;
 use super::mask::desc;
-use crate::lm::decode::{Learn, Source, DELTA_ABBR, PATTERN_READINGS, PATTERN_WORDS, PATTERN_WORDS_PENALIZED};
-use crate::lm::{pow10, Lm, Scoring};
-use crate::trigram::TriMemo;
 use crate::PER_KEY;
+use crate::lm::decode::{DELTA_ABBR, Learn, PATTERN_READINGS, PATTERN_WORDS, PATTERN_WORDS_PENALIZED, Source};
+use crate::lm::{Lm, Scoring, pow10};
+use crate::trigram::TriMemo;
 use std::collections::{HashMap, HashSet};
 
 impl CappedLexicon {
@@ -184,10 +184,10 @@ impl CappedLexicon {
                 let lp0 = e.score;
                 let mut offset = -rpen;
                 offset -= dl.iter().find(|&&(q, _)| q == p).map_or(0.0, |x| x.1);
-                if let Some((pos, v)) = boost {
-                    if pos.binary_search(&p).is_ok() {
-                        offset += v;
-                    }
+                if let Some((pos, v)) = boost
+                    && pos.binary_search(&p).is_ok()
+                {
+                    offset += v;
                 }
                 if let (Some(rd), Some(syl)) = (reading, first_syl) {
                     offset += rd.term(base, syl, &w);

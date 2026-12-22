@@ -1,6 +1,6 @@
 use super::actions::capture_action;
-use crate::com::service::keyboard::pending::{process_pending_timer_reap, RealPendingKeyPort, TimerReapOutcome};
-use crate::com::service::{ctx_id, TextService_Impl};
+use crate::com::service::keyboard::pending::{RealPendingKeyPort, TimerReapOutcome, process_pending_timer_reap};
+use crate::com::service::{TextService_Impl, ctx_id};
 use crate::com::timers;
 use crate::document::doc;
 use crate::input::cjk_spacing::LastCharKind;
@@ -144,10 +144,10 @@ impl TextService_Impl {
                             svc.pending_key_session(ec, req, expected_ui_gen);
                             Ok(())
                         });
-                        if asked.is_err() {
-                            if let Ok(mut p) = self.poller.try_borrow_mut() {
-                                p.refused();
-                            }
+                        if asked.is_err()
+                            && let Ok(mut p) = self.poller.try_borrow_mut()
+                        {
+                            p.refused();
                         }
                     }
                     self.poll_sync();
@@ -171,10 +171,10 @@ impl TextService_Impl {
                 svc.poll_session(ec, req, expected_ui_gen);
                 Ok(())
             });
-            if asked.is_err() {
-                if let Ok(mut p) = self.poller.try_borrow_mut() {
-                    p.refused();
-                }
+            if asked.is_err()
+                && let Ok(mut p) = self.poller.try_borrow_mut()
+            {
+                p.refused();
             }
         }
         self.poll_sync();

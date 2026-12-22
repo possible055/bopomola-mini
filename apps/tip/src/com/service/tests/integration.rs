@@ -1,12 +1,12 @@
 use super::mocks::{
-    cand_out, create_test_edit_hwnd, pump_thread_timers_until, AsyncReadMode, CountingLangBarSink, DualCom,
-    MockComposition, MockContext, MockContextView, MockDocMgr, MockInputScope, MockPollPort, MockRange,
-    MockReadOnlyProp,
+    AsyncReadMode, CountingLangBarSink, DualCom, MockComposition, MockContext, MockContextView, MockDocMgr,
+    MockInputScope, MockPollPort, MockRange, MockReadOnlyProp, cand_out, create_test_edit_hwnd,
+    pump_thread_timers_until,
 };
 use crate::com::service::candidates::PollSession;
 use crate::com::service::keyboard::pending::TimerReapOutcome;
 use crate::com::service::mode::{GUID_PRESERVEDKEY_SIMPLIFIED, GUID_PRESERVEDKEY_SIMPLIFIED_UP};
-use crate::com::service::{TextService, TextService_Impl, TEST_MODS};
+use crate::com::service::{TEST_MODS, TextService, TextService_Impl};
 use crate::document::doc::Comp;
 use crate::document::layout_retry::CompAnchorCache;
 use crate::input::cjk_spacing::LastCharKind;
@@ -23,12 +23,13 @@ use std::rc::Rc;
 use windows::Win32::Foundation::{FALSE, HWND, LPARAM, POINT, RECT, TRUE, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::TextServices::{
-    ITfComposition, ITfContext, ITfDocumentMgr, ITfFnConfigure, ITfFunction, ITfInputScope, ITfKeyEventSink_Impl,
-    ITfLangBarItemButton, ITfLangBarItemSink, ITfRange, ITfReadOnlyProperty, ITfSource, ITfThreadMgrEventSink_Impl,
-    IS_PASSWORD, TF_LBI_CLK_LEFT, TF_LBI_ICON, TF_LBI_STATUS, TF_LBI_TOOLTIP, TF_LC_CHANGE, TF_LC_DESTROY,
+    IS_PASSWORD, ITfComposition, ITfContext, ITfDocumentMgr, ITfFnConfigure, ITfFunction, ITfInputScope,
+    ITfKeyEventSink_Impl, ITfLangBarItemButton, ITfLangBarItemSink, ITfRange, ITfReadOnlyProperty, ITfSource,
+    ITfThreadMgrEventSink_Impl, TF_LBI_CLK_LEFT, TF_LBI_ICON, TF_LBI_STATUS, TF_LBI_TOOLTIP, TF_LC_CHANGE,
+    TF_LC_DESTROY,
 };
 use windows::Win32::UI::WindowsAndMessaging::GUITHREADINFO;
-use windows_core::{ComObject, IUnknown, Interface, Ref, Result, GUID};
+use windows_core::{ComObject, GUID, IUnknown, Interface, Ref, Result};
 
 #[test]
 fn com_identity_compares_canonical_iunknown() {
@@ -306,7 +307,7 @@ fn password_and_pin_blocks_anchor_cache_gui_caret_layout_retry_and_async_read() 
     let svc = ComObject::new(TextService::new());
     svc.active.set(true);
     *svc.comp.borrow_mut() = Some(Comp { composition: comp.clone(), ctx: ctx.clone() });
-    svc.last_anchor.borrow_mut().record(comp_key, ctx_key, cached_rect, normal_edit.0 .0 as usize);
+    svc.last_anchor.borrow_mut().record(comp_key, ctx_key, cached_rect, normal_edit.0.0 as usize);
     let show = cand::capture(1, &ctx, &comp, &out, &cfg, false, &mut svc.last_anchor.borrow_mut())
         .expect("fallback from CompAnchorCache succeeds on non-password context");
     assert!(show.needs_layout_retry);
@@ -492,7 +493,7 @@ fn layout_sink_lifecycle_reentrancy_rollback_and_zero_leak() {
         assert!(svc.layout_retry.borrow().is_none(), "LayoutRetry taken on successful ASYNC_READ");
         assert_eq!(
             svc.last_anchor.borrow().get(com_identity_key(&comp), com_identity_key(&ctx)),
-            Some((Rect { left: 300, top: 420, right: 316, bottom: 444 }, normal_edit.0 .0 as usize))
+            Some((Rect { left: 300, top: 420, right: 316, bottom: 444 }, normal_edit.0.0 as usize))
         );
 
         svc.flush_presentation();

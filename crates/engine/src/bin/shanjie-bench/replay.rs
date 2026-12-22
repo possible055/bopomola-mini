@@ -1,16 +1,16 @@
-use crate::cpu::{configure_process, sample_mem, AffinitySpec, HostInfo};
+use crate::cpu::{AffinitySpec, HostInfo, configure_process, sample_mem};
 use crate::json::{JsonArr, JsonObj};
 use crate::{
-    asset_mode_str, cv_pct, default_data_root, default_dll_path, file_sha256_opt, median_f64, parse_asset_mode,
-    parse_isa, parse_threads, percentile_f64, percentile_u64, threads_count, write_json_output, BackendKind,
-    SCHEMA_VERSION,
+    BackendKind, SCHEMA_VERSION, asset_mode_str, cv_pct, default_data_root, default_dll_path, file_sha256_opt,
+    median_f64, parse_asset_mode, parse_isa, parse_threads, percentile_f64, percentile_u64, threads_count,
+    write_json_output,
 };
 use bopomola_engine::api::{
-    set_debug_trace_enabled, Assets, BuildConfig, CandidateConfig, EnglishConfig, KeyConfig, LiveConfig, PunctConfig,
-    RerankTrace, ToleranceConfig,
+    Assets, BuildConfig, CandidateConfig, EnglishConfig, KeyConfig, LiveConfig, PunctConfig, RerankTrace,
+    ToleranceConfig, set_debug_trace_enabled,
 };
 use bopomola_engine::engine::{
-    AssetMode, Engine, Key, KeyKind, Layout, Output, ResetMode, PACK_ACG, PACK_ALL, PACK_BEAUTY, PACK_IT, PACK_MEME,
+    AssetMode, Engine, Key, KeyKind, Layout, Output, PACK_ACG, PACK_ALL, PACK_BEAUTY, PACK_IT, PACK_MEME, ResetMode,
 };
 use bopomola_engine::eval::{sha256, sha256_hex};
 use bopomola_engine::flypy::ShuangpinScheme;
@@ -362,37 +362,37 @@ fn run_one_round(
                 append_output(&mut out_buf, b'K', &o);
             }
             commit.push_str(&o.commit);
-            if pred_mode == PredMode::Model {
-                if let Some(job) = eng.take_rerank_job() {
-                    let tr0 = Instant::now();
-                    let res = job.run();
-                    rerank_us.push(tr0.elapsed().as_micros() as u64);
-                    if let Some(tr) = res.trace() {
-                        trace_agg.absorb(tr);
-                        last_trace = Some(tr.clone());
+            if pred_mode == PredMode::Model
+                && let Some(job) = eng.take_rerank_job()
+            {
+                let tr0 = Instant::now();
+                let res = job.run();
+                rerank_us.push(tr0.elapsed().as_micros() as u64);
+                if let Some(tr) = res.trace() {
+                    trace_agg.absorb(tr);
+                    last_trace = Some(tr.clone());
+                }
+                if let Some(ro) = eng.apply_rerank(res).map_err(|e| format!("apply_rerank: {e:?}"))? {
+                    if capture_ref {
+                        append_output(&mut out_buf, b'R', &ro);
                     }
-                    if let Some(ro) = eng.apply_rerank(res).map_err(|e| format!("apply_rerank: {e:?}"))? {
-                        if capture_ref {
-                            append_output(&mut out_buf, b'R', &ro);
-                        }
-                        commit.push_str(&ro.commit);
-                    }
+                    commit.push_str(&ro.commit);
                 }
             }
-            if pred_mode != PredMode::Off {
-                if let Some(pjob) = eng.take_pred_job() {
-                    let tp = Instant::now();
-                    let pres = pjob.run();
-                    pred_us.push(tp.elapsed().as_micros() as u64);
-                    if pres.model_scored() {
-                        pred_model_scored += 1;
+            if pred_mode != PredMode::Off
+                && let Some(pjob) = eng.take_pred_job()
+            {
+                let tp = Instant::now();
+                let pres = pjob.run();
+                pred_us.push(tp.elapsed().as_micros() as u64);
+                if pres.model_scored() {
+                    pred_model_scored += 1;
+                }
+                if let Some(po) = eng.apply_pred_job(pres).map_err(|e| format!("apply_pred: {e:?}"))? {
+                    if capture_ref {
+                        append_output(&mut out_buf, b'P', &po);
                     }
-                    if let Some(po) = eng.apply_pred_job(pres).map_err(|e| format!("apply_pred: {e:?}"))? {
-                        if capture_ref {
-                            append_output(&mut out_buf, b'P', &po);
-                        }
-                        commit.push_str(&po.commit);
-                    }
+                    commit.push_str(&po.commit);
                 }
             }
             Ok(())
@@ -426,20 +426,20 @@ fn run_one_round(
                 commit.push_str(&ro.commit);
             }
         }
-        if pred_mode != PredMode::Off {
-            if let Some(pjob) = eng.take_pred_job() {
-                let tp = Instant::now();
-                let pres = pjob.run();
-                pred_us.push(tp.elapsed().as_micros() as u64);
-                if pres.model_scored() {
-                    pred_model_scored += 1;
+        if pred_mode != PredMode::Off
+            && let Some(pjob) = eng.take_pred_job()
+        {
+            let tp = Instant::now();
+            let pres = pjob.run();
+            pred_us.push(tp.elapsed().as_micros() as u64);
+            if pres.model_scored() {
+                pred_model_scored += 1;
+            }
+            if let Some(po) = eng.apply_pred_job(pres).map_err(|e| format!("apply_pred: {e:?}"))? {
+                if capture_ref {
+                    append_output(&mut out_buf, b'P', &po);
                 }
-                if let Some(po) = eng.apply_pred_job(pres).map_err(|e| format!("apply_pred: {e:?}"))? {
-                    if capture_ref {
-                        append_output(&mut out_buf, b'P', &po);
-                    }
-                    commit.push_str(&po.commit);
-                }
+                commit.push_str(&po.commit);
             }
         }
 
@@ -682,10 +682,10 @@ pub(crate) fn run_replay(args: &[String]) -> Result<(), String> {
 
     let snap = first_snap.expect("runs >= 1");
     if let Some(dump_p) = &dump_ll_path {
-        if let Some(parent) = dump_p.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent).map_err(|e| format!("create dir {}: {e}", parent.display()))?;
-            }
+        if let Some(parent) = dump_p.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|e| format!("create dir {}: {e}", parent.display()))?;
         }
         fs::write(dump_p, snap.encode()).map_err(|e| format!("write {}: {e}", dump_p.display()))?;
     }

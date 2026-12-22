@@ -1,4 +1,4 @@
-use crate::tinylm::compute::kernel::{selected_kernel, Kernel};
+use crate::tinylm::compute::kernel::{Kernel, selected_kernel};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;

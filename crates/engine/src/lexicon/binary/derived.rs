@@ -1,8 +1,8 @@
 use super::{LexbinError, R};
-use crate::language::zhuyin::reading::{base_char_mass, BaseMass};
-use crate::lexicon::{le32, le64, Core, CoreBytes, CoreParts, Tab};
-use crate::lm::CapMask;
 use crate::Lexicon;
+use crate::language::zhuyin::reading::{BaseMass, base_char_mass};
+use crate::lexicon::{Core, CoreBytes, CoreParts, Tab, le32, le64};
+use crate::lm::CapMask;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;

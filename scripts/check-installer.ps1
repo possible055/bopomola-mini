@@ -47,6 +47,9 @@ function Assert-Installed([switch]$CheckRerank) {
     if (-not $displayVersion -or $displayVersion -eq '0.0.0') {
         throw "Invalid DisplayVersion: '$displayVersion'"
     }
+    if ($env:SHANJIE_VERSION -and $displayVersion -ne $env:SHANJIE_VERSION) {
+        throw "DisplayVersion mismatch: expected '$env:SHANJIE_VERSION', got '$displayVersion'"
+    }
     foreach ($unexpected in @(
             'opencc\SHA256SUMS',
             'lexicon\tw-conv.tsv',

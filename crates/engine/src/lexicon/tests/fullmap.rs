@@ -1,5 +1,5 @@
-use crate::block_cache::{self, BlockFile, LocalBlocks, BLOCK_SIZE};
-use crate::engine::{AssetMode, Engine, Key, Layout, LEXICON_BIN_FILE, PREDIDX_BIN_FILE};
+use crate::block_cache::{self, BLOCK_SIZE, BlockFile, LocalBlocks};
+use crate::engine::{AssetMode, Engine, Key, LEXICON_BIN_FILE, Layout, PREDIDX_BIN_FILE};
 use crate::lm::Profile;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -153,18 +153,16 @@ fn binary_searches_agree_on_both_backings() {
     let keys: Vec<u64> = (0..n as u64).map(|i| i * 7 + 3).collect();
     let mut u24 = Vec::new();
     let mut u32s = Vec::new();
-    let mut low24 = Vec::new();
     let mut u64s = Vec::new();
-    for (i, &k) in keys.iter().enumerate() {
+    for &k in &keys {
         u24.extend_from_slice(&(k as u32).to_le_bytes()[..3]);
         u32s.extend_from_slice(&(k as u32).to_le_bytes());
-        low24.extend_from_slice(&((k as u32) | ((i as u32 % 251) << 24)).to_le_bytes());
         u64s.extend_from_slice(&(k << 20).to_le_bytes());
     }
     let pad = 11usize; // the tables do not start on a block edge
     let mut targets: Vec<u64> = vec![0, 1, 2, 3, 4, 10, keys[n - 1], keys[n - 1] + 1, keys[n - 1] + 100];
     targets.extend(keys.iter().step_by(97).flat_map(|&k| [k, k + 1, k.saturating_sub(1)]));
-    for (name, table) in [("u24", &u24), ("u32", &u32s), ("low24", &low24), ("u64", &u64s)] {
+    for (name, table) in [("u24", &u24), ("u32", &u32s), ("u64", &u64s)] {
         let path = dir.join(format!("{name}.bin"));
         let mut bytes = vec![0xA5u8; pad];
         bytes.extend_from_slice(table);
@@ -181,11 +179,6 @@ fn binary_searches_agree_on_both_backings() {
                     "u32" => assert_eq!(
                         c.binary_search_u32_le(pad, cnt, t as u32),
                         m.binary_search_u32_le(pad, cnt, t as u32),
-                        "{name} {t} {cnt}"
-                    ),
-                    "low24" => assert_eq!(
-                        c.binary_search_u32_low24_le(pad, cnt, t as u32),
-                        m.binary_search_u32_low24_le(pad, cnt, t as u32),
                         "{name} {t} {cnt}"
                     ),
                     _ => assert_eq!(

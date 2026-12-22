@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
+use crate::ManualSet;
 use crate::tinylm::rerank::colloquial::Colloquial;
 use crate::tinylm::{HEADER_V6, MAGIC, MAGIC_V6, VERSION, VERSION_V6};
-use crate::ManualSet;
 
 /// Uniform in +-s from a fixed LCG.
 pub(super) fn rnd(state: &mut u64, s: f32) -> f32 {

@@ -1,5 +1,5 @@
 use super::digits::{DRun, Late, LateEvent};
-use crate::digits::{is_alphabet, CompCtx, MAX_BUF};
+use crate::digits::{CompCtx, MAX_BUF, is_alphabet};
 use crate::engine::{Engine, EngineError, Key, KeyKind, Layout, Output};
 use crate::language::layout::{TONE_KEYS_STANDARD, TONE_MARKS};
 use crate::learn::digit_of;

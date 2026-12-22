@@ -1,6 +1,6 @@
 use crate::engine::composition::EN_WORD_KEY;
 use crate::engine::{Engine, EngineError, Layout};
-use crate::learn::{context_key, digit_of, english_of, EN_PREFIX, NEWWORD_MIN};
+use crate::learn::{EN_PREFIX, NEWWORD_MIN, context_key, digit_of, english_of};
 use std::collections::HashMap;
 
 impl Engine {
@@ -60,19 +60,20 @@ impl Engine {
             self.refresh()?;
             self.cap_freeze()?; // before the rows are built from the decode
             let Some(mut c) = self.cands.take() else { return Ok(()) };
-            if is_en_mixed && self.cursor > 0 {
-                if let Some(raw) = english_of(&self.syls[self.cursor - 1]).map(str::to_string) {
-                    let touching = self.cursor - 1;
-                    let new_rows = self.run_row_for(&raw, touching);
-                    if let Some((list, zh)) = self.english_run_cand_list(touching, &new_rows) {
-                        c.rows = new_rows;
-                        c.list = list;
-                        c.zh = zh;
-                        c.sel = c.list.iter().position(|(w, _)| *w == word).unwrap_or(0);
-                        self.cands = Some(c.reclamped());
-                    }
-                    return Ok(());
+            if is_en_mixed
+                && self.cursor > 0
+                && let Some(raw) = english_of(&self.syls[self.cursor - 1]).map(str::to_string)
+            {
+                let touching = self.cursor - 1;
+                let new_rows = self.run_row_for(&raw, touching);
+                if let Some((list, zh)) = self.english_run_cand_list(touching, &new_rows) {
+                    c.rows = new_rows;
+                    c.list = list;
+                    c.zh = zh;
+                    c.sel = c.list.iter().position(|(w, _)| *w == word).unwrap_or(0);
+                    self.cands = Some(c.reclamped());
                 }
+                return Ok(());
             }
             // docs/spec/english-mixed.md §7.7: the items the window had behind the row that are not the lexicon's (the other reading of the digit keys,
             // and after digit tokens the digit and its full-width form) stay its last items; `dalt` still says what the last one is.

@@ -184,7 +184,9 @@ fn overlay_only_of_colloquial_rows() {
     let base = "a 甲 -1.0\nb 乙 -1.0\n";
     // 甲 is in the base (not counted); 新 is also an overlay row (counted once through it); 兩字 has one character for one syllable
     // fewer than its reading says, so the lexicon drops the colloquial row (counted from the extra list); 名單 comes from names (not counted)
-    let ovl = format!("a\t甲\t-1.0\t{colloq}\na\t新\t-1.0\t0\na\t新\t-2.0\t{colloq}\na-b\t兩字\t-1.0\t0\nc\t兩字\t-1.0\t{colloq}\na-b\t孤立\t-1.0\t{colloq}\n");
+    let ovl = format!(
+        "a\t甲\t-1.0\t{colloq}\na\t新\t-1.0\t0\na\t新\t-2.0\t{colloq}\na-b\t兩字\t-1.0\t0\nc\t兩字\t-1.0\t{colloq}\na-b\t孤立\t-1.0\t{colloq}\n"
+    );
     let names = format!("a\t名單\t-1.0\t{colloq}\n");
     let l = layered(base, &[(&ovl, OverlayLayer::Overlay), (&names, OverlayLayer::Names)]).unwrap();
     let ok = |w: &str| l.is_overlay_only(w);

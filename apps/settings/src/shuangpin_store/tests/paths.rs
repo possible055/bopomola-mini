@@ -1,4 +1,4 @@
-use crate::shuangpin_store::{source_basename, validate_source_path, PATH_MAX_UNITS};
+use crate::shuangpin_store::{PATH_MAX_UNITS, source_basename, validate_source_path};
 
 fn w(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()

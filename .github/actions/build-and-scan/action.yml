@@ -9,15 +9,20 @@ runs:
   using: composite
   steps:
     - name: Install Rust toolchain
-      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-      with:
-        toolchain: stable
-        targets: i686-pc-windows-msvc
+      shell: pwsh
+      run: rustup toolchain install
 
     - name: Rust cache
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         shared-key: release-scan
+
+    - name: Build release binaries
+      shell: pwsh
+      env:
+        CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+        PACKAGE: ${{ inputs.package }}
+      run: ./scripts/build.ps1 -BinariesOnly:($env:PACKAGE -ne 'true')
 
     - name: Install BinSkim
       shell: pwsh
@@ -32,13 +37,6 @@ runs:
         }
         [IO.Compression.ZipFile]::ExtractToDirectory($package, $toolDir)
         & (Join-Path $toolDir 'tools\win-x64\BinSkim.exe') --version
-
-    - name: Build release binaries
-      shell: pwsh
-      env:
-        CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
-        PACKAGE: ${{ inputs.package }}
-      run: ./scripts/build.ps1 -BinariesOnly:($env:PACKAGE -ne 'true')
 
     - name: Microsoft Defender scan (advisory)
       shell: pwsh

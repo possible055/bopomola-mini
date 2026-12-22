@@ -1,5 +1,5 @@
 use super::mocks::{LastConfigGuard, MockClosedThreadMgr, MockContext, MockDocMgr, ModeRig};
-use crate::com::service::{TextService, TEST_KEYBOARD_ELSEWHERE};
+use crate::com::service::{TEST_KEYBOARD_ELSEWHERE, TextService};
 use crate::link::client;
 use bopomola_protocol::ClientConfig;
 use windows::Win32::Foundation::{FALSE, LPARAM, WPARAM};

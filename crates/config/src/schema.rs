@@ -15,9 +15,9 @@ impl ProfileMode {
 }
 
 pub use bopomola_protocol::{
-    sanitize_app_profile_name, APP_PROFILE_NAME_MAX, CANDIDATE_SIZE_MAX, HALF_PUNCT_ALL_MASK, HALF_PUNCT_DEFAULT_MASK,
-    PACK_ACG, PACK_ACGMEME, PACK_ASTRO, PACK_BEAUTY, PACK_IT, PACK_LEGAL, PACK_MEDICAL, PACK_MEME, PACK_QUOTES,
-    SPACE_BEHAVIOR_MAX,
+    APP_PROFILE_NAME_MAX, CANDIDATE_SIZE_MAX, HALF_PUNCT_ALL_MASK, HALF_PUNCT_DEFAULT_MASK, PACK_ACG, PACK_ACGMEME,
+    PACK_ASTRO, PACK_BEAUTY, PACK_IT, PACK_LEGAL, PACK_MEDICAL, PACK_MEME, PACK_QUOTES, SPACE_BEHAVIOR_MAX,
+    sanitize_app_profile_name,
 };
 
 pub const SUBKEY_APP_PROFILES: &str = "AppProfiles";
@@ -335,11 +335,7 @@ impl Settings {
     }
 
     pub fn effective_half_punct_mask(&self) -> u32 {
-        if self.half_punct {
-            self.half_punct_mask & HALF_PUNCT_ALL_MASK
-        } else {
-            0
-        }
+        if self.half_punct { self.half_punct_mask & HALF_PUNCT_ALL_MASK } else { 0 }
     }
 }
 

@@ -85,14 +85,14 @@ pub enum ApplyEffect<S> {
 
 /// Generation-guarded UI presentation queue + 100 ms inertia state machine (pure, cross-platform).
 pub struct Presentation<S> {
-    gen: u64,
+    generation: u64,
     pending: Option<(u64, RowAction<S>)>,
     inertia_until_ms: Option<u64>,
 }
 
 impl<S> Default for Presentation<S> {
     fn default() -> Self {
-        Self { gen: 0, pending: None, inertia_until_ms: None }
+        Self { generation: 0, pending: None, inertia_until_ms: None }
     }
 }
 
@@ -109,12 +109,12 @@ pub enum InertiaCheck {
 
 impl<S> Presentation<S> {
     pub fn generation(&self) -> u64 {
-        self.gen
+        self.generation
     }
 
     /// Advances the generation and drops any queued deferred poll presentation.
     pub fn invalidate(&mut self) {
-        self.gen = self.gen.wrapping_add(1);
+        self.generation = self.generation.wrapping_add(1);
         self.pending = None;
     }
 
@@ -128,7 +128,7 @@ impl<S> Presentation<S> {
 
     /// Queues a deferred presentation from `PollSession` only if `expected_gen` is still current.
     pub fn schedule(&mut self, expected_gen: u64, action: RowAction<S>) -> bool {
-        if expected_gen != self.gen {
+        if expected_gen != self.generation {
             return false;
         }
         self.pending = Some((expected_gen, action));
@@ -138,7 +138,7 @@ impl<S> Presentation<S> {
     /// Takes the queued deferred presentation on the UI timer tick iff its generation is still current.
     pub fn take_due(&mut self) -> Option<RowAction<S>> {
         let (g, action) = self.pending.take()?;
-        (g == self.gen).then_some(action)
+        (g == self.generation).then_some(action)
     }
 
     /// Resolves a `RowAction` against `passive_shown` and updates the 100 ms inertia deadline.

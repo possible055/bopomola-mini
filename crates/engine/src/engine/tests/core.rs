@@ -1,12 +1,12 @@
+use crate::Lexicon;
 use crate::engine::composition::Pred;
-use crate::engine::english::{english_table, english_table_of, EnIndex, ENGLISH_FILES};
-use crate::engine::jobs::{assemble_chain_row, sinit_b, sinit_swap, PCall, PGroup, PHit, PQuery, Swap};
+use crate::engine::english::{ENGLISH_FILES, EnIndex, english_table, english_table_of};
+use crate::engine::jobs::{PCall, PGroup, PHit, PQuery, Swap, assemble_chain_row, sinit_b, sinit_swap};
 use crate::engine::*;
 use crate::english_auto::AutoTable;
 use crate::learn::context_key;
-use crate::lm::{history, Scored};
+use crate::lm::{Scored, history};
 use crate::predict::{Mode, Unit};
-use crate::Lexicon;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;

@@ -1,22 +1,22 @@
-use crate::schema::{self, AppProfiles, ProfileMode, SettingKey, Settings, APP_PROFILES_MAX};
+use crate::schema::{self, APP_PROFILES_MAX, AppProfiles, ProfileMode, SettingKey, Settings};
 use crate::store::{SettingsStore, StoreError, WatchHandle};
 use std::sync::Arc;
 use std::time::Duration;
-use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_KEY_DELETED, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS,
     ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, ERROR_UNSUPPORTED_TYPE, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows::Win32::System::Registry::{
+    HKEY, KEY_CREATE_SUB_KEY, KEY_NOTIFY, KEY_QUERY_VALUE, KEY_READ, KEY_SET_VALUE, KEY_WRITE,
+    REG_CREATE_KEY_DISPOSITION, REG_DWORD, REG_LINK, REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME,
+    REG_OPENED_EXISTING_KEY, REG_OPTION_NON_VOLATILE, REG_OPTION_OPEN_LINK, REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE,
     RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegEnumValueW, RegNotifyChangeKeyValue, RegOpenCurrentUser,
-    RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, KEY_CREATE_SUB_KEY, KEY_NOTIFY, KEY_QUERY_VALUE, KEY_READ,
-    KEY_SET_VALUE, KEY_WRITE, REG_CREATE_KEY_DISPOSITION, REG_DWORD, REG_LINK, REG_NOTIFY_CHANGE_LAST_SET,
-    REG_NOTIFY_CHANGE_NAME, REG_OPENED_EXISTING_KEY, REG_OPTION_NON_VOLATILE, REG_OPTION_OPEN_LINK, REG_SAM_FLAGS,
-    REG_SZ, REG_VALUE_TYPE,
+    RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows::Win32::System::Threading::{
-    CreateEventW, ResetEvent, SetEvent, WaitForMultipleObjects, WaitForSingleObject, INFINITE,
+    CreateEventW, INFINITE, ResetEvent, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
 };
+use windows::core::{PCWSTR, PWSTR, w};
 
 pub const DEBOUNCE: Duration = Duration::from_millis(200);
 const ERROR_BACKOFF: Duration = Duration::from_millis(500);
@@ -111,11 +111,7 @@ pub fn open_hkcu(sam: REG_SAM_FLAGS) -> Result<RegKey, u32> {
     let mut h = HKEY::default();
     // SAFETY: valid out pointer; closed by `RegKey`.
     let rc = unsafe { RegOpenCurrentUser(sam.0, &mut h) };
-    if rc == ERROR_SUCCESS {
-        Ok(RegKey(h))
-    } else {
-        Err(rc.0)
-    }
+    if rc == ERROR_SUCCESS { Ok(RegKey(h)) } else { Err(rc.0) }
 }
 
 pub fn is_symlink(h: HKEY) -> bool {
@@ -271,11 +267,7 @@ pub fn write_dword_under(root: HKEY, subkey_path: &str, name: &str, value: u32) 
     let bytes = value.to_le_bytes();
     // SAFETY: NUL-terminated name and 4-byte DWORD slice.
     let rc = unsafe { RegSetValueExW(key.0, PCWSTR(wname.as_ptr()), None, REG_DWORD, Some(&bytes)) };
-    if rc == ERROR_SUCCESS {
-        Ok(())
-    } else {
-        Err(rc.0)
-    }
+    if rc == ERROR_SUCCESS { Ok(()) } else { Err(rc.0) }
 }
 
 pub fn write_sz_under(root: HKEY, subkey_path: &str, name: &str, value: &str) -> Result<(), u32> {
@@ -287,11 +279,7 @@ pub fn write_sz_under(root: HKEY, subkey_path: &str, name: &str, value: &str) ->
     let bytes: Vec<u8> = wide_nul(value).into_iter().flat_map(u16::to_le_bytes).collect();
     // SAFETY: NUL-terminated name and UTF-16LE NUL-terminated string bytes.
     let rc = unsafe { RegSetValueExW(key.0, PCWSTR(wname.as_ptr()), None, REG_SZ, Some(&bytes)) };
-    if rc == ERROR_SUCCESS {
-        Ok(())
-    } else {
-        Err(rc.0)
-    }
+    if rc == ERROR_SUCCESS { Ok(()) } else { Err(rc.0) }
 }
 
 pub fn delete_value_under(root: HKEY, subkey_path: &str, name: &str) -> Result<(), u32> {
@@ -300,11 +288,7 @@ pub fn delete_value_under(root: HKEY, subkey_path: &str, name: &str) -> Result<(
             let wname = wide_nul(name);
             // SAFETY: `key.0` is an opened non-link key handle; `wname` is NUL-terminated.
             let rc = unsafe { RegDeleteValueW(key.0, PCWSTR(wname.as_ptr())) };
-            if rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND {
-                Ok(())
-            } else {
-                Err(rc.0)
-            }
+            if rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND { Ok(()) } else { Err(rc.0) }
         }
         Err(rc) if rc == ERROR_FILE_NOT_FOUND.0 || rc == ERROR_PATH_NOT_FOUND.0 => Ok(()),
         Err(rc) => Err(rc),
@@ -420,11 +404,7 @@ fn open_deepest_ancestor(root: HKEY, subkey_path: &str) -> Result<(Option<RegKey
 }
 
 fn map_win32_err(rc: u32) -> StoreError {
-    if rc == ERROR_ACCESS_DENIED.0 {
-        StoreError::AccessDenied
-    } else {
-        StoreError::Os(rc)
-    }
+    if rc == ERROR_ACCESS_DENIED.0 { StoreError::AccessDenied } else { StoreError::Os(rc) }
 }
 
 /// Anti-symlink `HKCU\<subkey>` implementation of `SettingsStore`.
@@ -614,7 +594,7 @@ impl SettingsStore for RegistryStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::System::Registry::{RegDeleteTreeW, REG_OPTION_VOLATILE};
+    use windows::Win32::System::Registry::{REG_OPTION_VOLATILE, RegDeleteTreeW};
 
     #[test]
     fn read_settings_distinguishes_missing_keys_from_corrupt_types() {

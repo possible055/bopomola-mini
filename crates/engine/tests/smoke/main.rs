@@ -1,16 +1,16 @@
 mod mini_behaviors;
 
-use bopomola_engine::api::{CandidateConfig, EnglishConfig, KeyConfig, LiveConfig, PunctConfig, ToleranceConfig};
-use bopomola_engine::engine::{Engine, Key, KeyKind, Layout, Output, ResetMode, MOD_CONTROL, MOD_SHIFT, PACK_ALL};
-use bopomola_engine::flypy::ShuangpinScheme;
-use bopomola_engine::learn::{Learner, Record, NEWWORD};
-use bopomola_engine::learn_store::{LearnStore, Opened, StoreError, FILE, HEADER, MAX_BYTES, TMP};
-use bopomola_engine::lm::Profile;
 use bopomola_engine::Lexicon;
+use bopomola_engine::api::{CandidateConfig, EnglishConfig, KeyConfig, LiveConfig, PunctConfig, ToleranceConfig};
+use bopomola_engine::engine::{Engine, Key, KeyKind, Layout, MOD_CONTROL, MOD_SHIFT, Output, PACK_ALL, ResetMode};
+use bopomola_engine::flypy::ShuangpinScheme;
+use bopomola_engine::learn::{Learner, NEWWORD, Record};
+use bopomola_engine::learn_store::{FILE, HEADER, LearnStore, MAX_BYTES, Opened, StoreError, TMP};
+use bopomola_engine::lm::Profile;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn lex_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/lexicon")

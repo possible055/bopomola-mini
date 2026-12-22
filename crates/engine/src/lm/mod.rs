@@ -8,33 +8,33 @@ pub(crate) mod tests;
 
 #[cfg(test)]
 pub(in crate::lm) use capped::fmt_g;
-pub(crate) use capped::{cap_bits_bytes, capped_ent_from_le, CappedEnts, PredExcl, CAPPED_ENT_BYTES, DEMOTE_EDGE};
+pub(crate) use capped::{CAPPED_ENT_BYTES, CappedEnts, DEMOTE_EDGE, PredExcl, cap_bits_bytes, capped_ent_from_le};
 pub use capped::{
-    CapMask, CappedCore, CappedLexicon, Demote, WordBoost, WordBoostRow, GENERATED_OVERLAY_TAGS, PACK_OOV_TAG,
-    REFILL_PRED_TAG, REFILL_TAG, WORD_BOOST,
+    CapMask, CappedCore, CappedLexicon, Demote, GENERATED_OVERLAY_TAGS, PACK_OOV_TAG, REFILL_PRED_TAG, REFILL_TAG,
+    WORD_BOOST, WordBoost, WordBoostRow,
 };
 
 pub use decode::{
-    decode, decode_from, decode_from_fuzzy_scored, decode_segment, decode_segment_fuzzy, decode_segment_learned,
-    decode_segment_pattern, decode_segment_toneless, fuzzy_path, history, pool_order, rerank_pool, toneless_to_scored,
-    DecodedTonelessWord, DecodedWord, End, Learn, MixedEdges, RecurGrams, Scored, ScoredToneless, Sinit, SinitLayer,
-    TonelessMixedEdges, DELTA_ABBR, EPS_SINIT_COARSE, EPS_SINIT_FINE, EPS_SINIT_MID, LEARN_EPS, LEARN_EPS_GLOBAL,
-    MIXED_BONUS, PATTERN_READINGS, PATTERN_WORDS, PATTERN_WORDS_PENALIZED, POOL_RECUR_GAMMA, POOL_RECUR_MIN_CHARS,
-    RECUR_BETA, RECUR_CHARS,
+    DELTA_ABBR, DecodedTonelessWord, DecodedWord, EPS_SINIT_COARSE, EPS_SINIT_FINE, EPS_SINIT_MID, End, LEARN_EPS,
+    LEARN_EPS_GLOBAL, Learn, MIXED_BONUS, MixedEdges, PATTERN_READINGS, PATTERN_WORDS, PATTERN_WORDS_PENALIZED,
+    POOL_RECUR_GAMMA, POOL_RECUR_MIN_CHARS, RECUR_BETA, RECUR_CHARS, RecurGrams, Scored, ScoredToneless, Sinit,
+    SinitLayer, TonelessMixedEdges, decode, decode_from, decode_from_fuzzy_scored, decode_segment,
+    decode_segment_fuzzy, decode_segment_learned, decode_segment_pattern, decode_segment_toneless, fuzzy_path, history,
+    pool_order, rerank_pool, toneless_to_scored,
 };
 pub(crate) use decode::{
-    decode_segment_fuzzy_cached, decode_segment_pattern_cached, decode_segment_pattern_flagged,
-    decode_segment_toneless_cached, flypy_sstart_layer, PatternDecodeCache, TonelessDecodeCache, ZhuyinDecodeCache,
+    PatternDecodeCache, TonelessDecodeCache, ZhuyinDecodeCache, decode_segment_fuzzy_cached,
+    decode_segment_pattern_cached, decode_segment_pattern_flagged, decode_segment_toneless_cached, flypy_sstart_layer,
 };
 
+pub use model::{Lm, Successors};
 #[cfg(test)]
 pub(crate) use model::{test_classes, test_tri};
-pub use model::{Lm, Successors};
 
-#[cfg(test)]
-pub(crate) use scoring::take_pred_ctx_calls_for_test;
 pub use scoring::Ctx;
 pub(crate) use scoring::PredCtx;
+#[cfg(test)]
+pub(crate) use scoring::take_pred_ctx_calls_for_test;
 pub(crate) use scoring::{LmStartupView, PlainCtx};
 
 use crate::lmidx::LmIdxError;
@@ -113,11 +113,7 @@ pub(in crate::lm) fn beside(model: &Path, name: &str) -> Result<Option<std::path
 
 /// The Kneser-Ney beta a scoring with `profile` applies: formal `FORMAL_KN_BETA`; chat and a bare lambda the side file's own.
 pub(in crate::lm) fn kn_beta(kn: &Kn, profile: Option<Profile>) -> f64 {
-    if profile == Some(Profile::Formal) {
-        FORMAL_KN_BETA
-    } else {
-        kn.beta
-    }
+    if profile == Some(Profile::Formal) { FORMAL_KN_BETA } else { kn.beta }
 }
 
 /// Opens `path` once and maps it temporarily for load-time validation, turning a 0-byte regular file into an empty `Mem`

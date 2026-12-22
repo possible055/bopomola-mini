@@ -1,4 +1,4 @@
-use bopomola_engine::engine::{load_capped_core, load_lexicon, AssetMode};
+use bopomola_engine::engine::{AssetMode, load_capped_core, load_lexicon};
 use bopomola_engine::lm::Lm;
 use std::fs;
 use std::path::{Path, PathBuf};

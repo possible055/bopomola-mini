@@ -1,16 +1,16 @@
 use super::rerank::next_generation;
 use crate::digits::DigitTable;
-use crate::engine::composition::{EnWords, LmState, Pred, EN_WORD_KEY};
+use crate::engine::composition::{EN_WORD_KEY, EnWords, LmState, Pred};
 use crate::engine::zhuyin::DigitCache;
 use crate::engine::{Engine, EngineError, Output, PREDICT_LONG_CAP, PREDICT_MAX};
 use crate::english_next::EnglishTable;
 use crate::learn::EN_PREFIX;
 use crate::lm::{PredCtx, Scoring};
 use crate::predict::{
-    predict_capped_in, predict_digits_capped, predict_english_capped_in, predict_next_word, Mode, Unit,
+    Mode, Unit, predict_capped_in, predict_digits_capped, predict_english_capped_in, predict_next_word,
 };
-use crate::tinylm::trace::{self as tl_trace, TinyLmTraceStats};
 use crate::tinylm::TinyLm;
+use crate::tinylm::trace::{self as tl_trace, TinyLmTraceStats};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
@@ -87,10 +87,10 @@ pub(in crate::engine) fn assemble_row(
             // docs/spec/prediction.md §6: the abbreviation's cuts merge, a word kept once, a successor-class hit before a plain one, then by score.
             PGroup::Cut => {
                 for (i, h) in hits.iter().enumerate() {
-                    if let Some(p) = weigh(q, i, h).filter(|p| !p.word.is_empty()) {
-                        if cuts.get(&h.word).is_none_or(|o| cut_better(h, o.1)) {
-                            cuts.insert(h.word.clone(), (p, h));
-                        }
+                    if let Some(p) = weigh(q, i, h).filter(|p| !p.word.is_empty())
+                        && cuts.get(&h.word).is_none_or(|o| cut_better(h, o.1))
+                    {
+                        cuts.insert(h.word.clone(), (p, h));
                     }
                 }
             }
@@ -608,15 +608,15 @@ impl PredJob {
                     }
                 }
             }
-            if let Some((long_q, long_hits)) = self.plan.qs.iter().zip(hits).find(|(q, _)| q.group == PGroup::Long) {
-                if let Some(lw) = &long_q.weights {
-                    for h in long_hits {
-                        if !h.word.is_empty()
-                            && h.word != long_q.shown
-                            && lw.iter().any(|(r, w, wt)| *wt > 0.0 && *r == h.reading && *w == h.word)
-                        {
-                            learned_words.insert(h.word.as_str());
-                        }
+            if let Some((long_q, long_hits)) = self.plan.qs.iter().zip(hits).find(|(q, _)| q.group == PGroup::Long)
+                && let Some(lw) = &long_q.weights
+            {
+                for h in long_hits {
+                    if !h.word.is_empty()
+                        && h.word != long_q.shown
+                        && lw.iter().any(|(r, w, wt)| *wt > 0.0 && *r == h.reading && *w == h.word)
+                    {
+                        learned_words.insert(h.word.as_str());
                     }
                 }
             }

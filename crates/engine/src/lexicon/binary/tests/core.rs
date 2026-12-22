@@ -1,5 +1,5 @@
 use super::*;
-use crate::lexicon::{le64, Ent, Error, VariantRow};
+use crate::lexicon::{Ent, Error, VariantRow, le64};
 use crate::storage::sha256::{sha256, sha256_zeroed};
 use std::sync::Arc;
 

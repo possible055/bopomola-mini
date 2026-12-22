@@ -1,8 +1,8 @@
 use super::index::{english_table, english_writing};
-use crate::engine::composition::{Pred, EN_WORD_KEY};
-use crate::engine::{Engine, EngineError, Key, KeyKind, Layout, Output, ENGLISH_RUN_MAX, MOD_SHIFT, PREDICT_MAX};
+use crate::engine::composition::{EN_WORD_KEY, Pred};
+use crate::engine::{ENGLISH_RUN_MAX, Engine, EngineError, Key, KeyKind, Layout, MOD_SHIFT, Output, PREDICT_MAX};
 use crate::language::layout::{TONE_KEYS_STANDARD, TONE_MARKS};
-use crate::learn::{english_of, Learner, EN_PREFIX, PUNCT_PREFIX};
+use crate::learn::{EN_PREFIX, Learner, PUNCT_PREFIX, english_of};
 
 pub(in crate::engine) fn truncate_previous_ascii_word(run: &mut String) {
     let separator = |c: char| !c.is_ascii_alphanumeric() && c != '_';
@@ -94,11 +94,11 @@ impl Engine {
         let writing = english_writing(&u);
         let mut commit = self.put_english(format!("{PUNCT_PREFIX}{u}"), writing, None)?;
         commit.push_str(&self.insert_token(syl.clone(), None, None)?.commit);
-        if word && self.cursor >= 2 {
-            if let Some(f) = self.fixed.iter_mut().find(|f| f.end == self.cursor - 1 && f.start + 1 == self.cursor - 1)
-            {
-                f.whole = Some((keys, syl));
-            }
+        if word
+            && self.cursor >= 2
+            && let Some(f) = self.fixed.iter_mut().find(|f| f.end == self.cursor - 1 && f.start + 1 == self.cursor - 1)
+        {
+            f.whole = Some((keys, syl));
         }
         Ok(self.view(true, commit))
     }
@@ -264,10 +264,12 @@ impl Engine {
     /// other key ends it and is then handled as it would be. Esc on a run a revert opened puts the Zhuyin replay of its characters in its place.
     pub(in crate::engine) fn run_key(&mut self, k: Key, old: Vec<Pred>) -> Result<Output, EngineError> {
         let m = k.modifiers;
-        if self.english_reversal_guard && k.kind == KeyKind::Char && m == 0 {
-            if let Some(o) = self.tone_early(k.ch)? {
-                return Ok(o);
-            }
+        if self.english_reversal_guard
+            && k.kind == KeyKind::Char
+            && m == 0
+            && let Some(o) = self.tone_early(k.ch)?
+        {
+            return Ok(o);
         }
         // docs/spec/english-mixed.md §4.3: Space or a tone key that closes a syllable of the mixed-word table behind upper-case letters splits the run.
         let closing = match k.kind {
@@ -325,10 +327,10 @@ impl Engine {
             }
             KeyKind::Space => {
                 // docs/spec/keys-and-composition.md §4.1.4: with the Space preference set, one press ends the run and types the space (or commits).
-                if m == 0 {
-                    if let Some(r) = self.pref_space_after_run() {
-                        return r;
-                    }
+                if m == 0
+                    && let Some(r) = self.pref_space_after_run()
+                {
+                    return r;
                 }
                 let commit = self.end_run()?;
                 Ok(self.view(true, commit))

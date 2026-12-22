@@ -1,7 +1,7 @@
 //! A pinyin line in, candidates out, through an engine's own lexicon and models (`Engine::decode_pattern`, `pattern_words`,
 //! `rerank_pattern`). Adapted from `alstonhsiao/BopoMola-pinyin` by Alston Hsiao (Apache-2.0).
 use super::abbr::abbr_symbols;
-use super::segment::{segmentations_tail, MAX_SYLLABLE};
+use super::segment::{MAX_SYLLABLE, segmentations_tail};
 use super::tolerant::{completions, typo_variants};
 use super::zhuyin::{syllables, to_zhuyin};
 use crate::language::pattern::{PatternIndex, PatternWord, Unit};

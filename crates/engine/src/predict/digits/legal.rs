@@ -3,7 +3,7 @@ use crate::learn::is_han;
 use crate::lexicon::binary::digits::{DigitTable, SEC_P_INNER, SEC_W, TONE_CHARS};
 use crate::predict::digits::words::DigitWords;
 use crate::predict::index::Index;
-use crate::predict::{units_of, Unit};
+use crate::predict::{Unit, units_of};
 use std::borrow::Borrow;
 use std::collections::HashSet;
 

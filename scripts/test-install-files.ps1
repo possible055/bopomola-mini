@@ -26,6 +26,20 @@ try {
         throw 'Expected -DistDir without -FilesOnly to be rejected before creating InstallDir.'
     }
 
+    $installDirRejected = $false
+    try {
+        & $script -InstallDir $installDir
+    } catch {
+        if ($_.Exception.Message -match '-InstallDir requires -FilesOnly') {
+            $installDirRejected = $true
+        } else {
+            throw
+        }
+    }
+    if (-not $installDirRejected -or (Test-Path -LiteralPath $installDir)) {
+        throw 'Expected -InstallDir without -FilesOnly to be rejected before creating InstallDir.'
+    }
+
     function Initialize-StubDist([string]$Dir, [bool]$IncludeDll) {
         New-Item -ItemType Directory -Path (Join-Path $Dir 'data'), (Join-Path $Dir 'LICENSES') -Force | Out-Null
         foreach ($rel in @(
@@ -78,6 +92,26 @@ try {
     & $script -DistDir $withoutDll -InstallDir $installDir -FilesOnly
     if ((Test-Path -LiteralPath $installedDll) -or (Test-Path -LiteralPath $leftoverOld)) {
         throw 'Subsequent upgrade must clean up unlocked dnnl.dll.old-*.'
+    }
+
+    $junctionTarget = Join-Path $base 'junction-target'
+    $junctionDir = Join-Path $base 'junction-install'
+    New-Item -ItemType Directory -Path $junctionTarget -Force | Out-Null
+    New-Item -ItemType Junction -Path $junctionDir -Target $junctionTarget | Out-Null
+    foreach ($candidate in @($junctionDir, "$junctionDir\", "$junctionDir\\")) {
+        $junctionRejected = $false
+        try {
+            & $script -DistDir $withoutDll -InstallDir $candidate -FilesOnly
+        } catch {
+            if ($_.Exception.Message -match 'reparse point') {
+                $junctionRejected = $true
+            } else {
+                throw
+            }
+        }
+        if (-not $junctionRejected -or (Get-ChildItem -LiteralPath $junctionTarget -Force).Count -ne 0) {
+            throw "Expected reparse-point InstallDir '$candidate' to be rejected before writing files."
+        }
     }
 
     Write-Host 'OK: install.ps1 file-replacement and stale dnnl.dll checks passed.'

@@ -1,18 +1,18 @@
 use super::layout::Mode;
 use super::uielem::{
-    clear_cache_now, end_active, has_active, schedule_hide_later, update_or_begin, CandUIElement, Decision,
-    DESCRIPTION, TF_INVALID_UIELEMENTID,
+    CandUIElement, DESCRIPTION, Decision, TF_INVALID_UIELEMENTID, clear_cache_now, end_active, has_active,
+    schedule_hide_later, update_or_begin,
 };
-use super::{present_ui, Show};
+use super::{Show, present_ui};
 use crate::guids::UI_ELEMENT_CAND;
 use std::cell::{Cell, RefCell};
-use windows::core::BOOL;
 use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_NOTIMPL, E_POINTER, FALSE, HWND, S_OK};
 use windows::Win32::UI::TextServices::{
     IEnumTfUIElements, ITfCandidateListUIElement, ITfUIElement, ITfUIElementMgr, ITfUIElementMgr_Impl,
 };
-use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, MSG, PM_REMOVE, WM_TIMER};
-use windows_core::{implement, ComObject, Error, Interface, Ref, Result};
+use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, WM_TIMER};
+use windows::core::BOOL;
+use windows_core::{ComObject, Error, Interface, Ref, Result, implement};
 
 fn w(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
@@ -116,10 +116,10 @@ impl ITfUIElementMgr_Impl for MockMgr_Impl {
             MockBehavior::LeaveBShowUnchanged => {
                 let id = self.next_id.get();
                 self.next_id.set(id + 1);
-                if let Ok(elem) = pelement.ok() {
-                    if let Ok(cand) = elem.cast::<ITfCandidateListUIElement>() {
-                        *self.retained.borrow_mut() = Some(cand);
-                    }
+                if let Ok(elem) = pelement.ok()
+                    && let Ok(cand) = elem.cast::<ITfCandidateListUIElement>()
+                {
+                    *self.retained.borrow_mut() = Some(cand);
                 }
                 // SAFETY: valid test out pointer.
                 unsafe { *pdwuielementid = id };

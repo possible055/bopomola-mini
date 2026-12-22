@@ -1,6 +1,6 @@
 use crate::learn::{
-    context_key, is_han, is_single, single_key_ok, Record, EN_PREFIX, FINE_SEP, GLOBAL, NEWWORD, NEWWORD_MAX,
-    NEWWORD_MIN, NEXT_PREFIX, PUNCT_PREFIX, SENTINEL,
+    EN_PREFIX, FINE_SEP, GLOBAL, NEWWORD, NEWWORD_MAX, NEWWORD_MIN, NEXT_PREFIX, PUNCT_PREFIX, Record, SENTINEL,
+    context_key, is_han, is_single, single_key_ok,
 };
 use std::fmt::Write as _;
 

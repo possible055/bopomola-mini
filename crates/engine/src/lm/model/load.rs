@@ -1,10 +1,10 @@
 use super::parse::Rd;
-use super::{Classes, Kn, Lm, TriSlot, CLASS_MAGIC, KN_MAGIC, KN_N, MAGIC_V2, NO_CLASS};
+use super::{CLASS_MAGIC, Classes, KN_MAGIC, KN_N, Kn, Lm, NO_CLASS, TriSlot};
 use crate::lm::capped::fmt_g;
 use crate::lm::{
-    beside, kn_beta, le_f64, le_u16, le_u32, staged_or_empty, tri_file, LmError, LmIdxFrom, Profile, Scoring,
+    LmError, LmIdxFrom, Profile, Scoring, beside, kn_beta, le_f64, le_u16, le_u32, staged_or_empty, tri_file,
 };
-use crate::lmidx::{self, LmIdxError};
+use crate::lmidx;
 use crate::storage::backing::{AssetMode, StagedBytes};
 use crate::storage::sha256::sha256;
 use crate::trigram::Tri;
@@ -74,31 +74,19 @@ impl Lm {
         mode: AssetMode,
     ) -> Result<Lm, LmError> {
         let model = staged_or_empty(path, mode)?;
-        // SEC-SJLM2-05: detect SJLM0002 before touching any `.sjli` file.
-        // Beside ignores `.sjli` (zero stat/open); explicit File/Image rejects with UnsupportedModel.
-        let is_v2 = model.starts_with(MAGIC_V2);
-        let idx = if is_v2 {
-            match idx {
-                None | Some(LmIdxFrom::Beside) => None,
-                Some(LmIdxFrom::File(_) | LmIdxFrom::Image(_)) => {
-                    return Err(LmError::Index(LmIdxError::UnsupportedModel))
-                }
-            }
-        } else {
-            match idx {
-                None => None,
-                Some(LmIdxFrom::Image(b)) => Some(StagedBytes::Mem(b)),
-                Some(LmIdxFrom::File(f)) => Some(lmidx::open(f, model.len() as u64, mode).map_err(LmError::Index)?),
-                Some(LmIdxFrom::Beside) => {
-                    let side = path.with_extension(lmidx::EXT);
-                    if side == path {
-                        None
-                    } else {
-                        // `symlink_metadata`: only no entry at all means the heap tables (as for the lexicon file).
-                        match std::fs::symlink_metadata(&side) {
-                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                            _ => Some(lmidx::open(&side, model.len() as u64, mode).map_err(LmError::Index)?),
-                        }
+        let idx = match idx {
+            None => None,
+            Some(LmIdxFrom::Image(b)) => Some(StagedBytes::Mem(b)),
+            Some(LmIdxFrom::File(f)) => Some(lmidx::open(f, model.len() as u64, mode).map_err(LmError::Index)?),
+            Some(LmIdxFrom::Beside) => {
+                let side = path.with_extension(lmidx::EXT);
+                if side == path {
+                    None
+                } else {
+                    // `symlink_metadata`: only no entry at all means the heap tables (as for the lexicon file).
+                    match std::fs::symlink_metadata(&side) {
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                        _ => Some(lmidx::open(&side, model.len() as u64, mode).map_err(LmError::Index)?),
                     }
                 }
             }
@@ -115,13 +103,10 @@ impl Lm {
         } else {
             lm_res?
         };
-        if kn {
-            if let Some(side) = beside(path, "kn.sjkn").map_err(|_| LmError::KnSide)? {
-                // SAFETY: same read-only staging contract as the model and trigram tables; tools/kn_cont.py and install paths replace by rename.
-                let staged =
-                    unsafe { StagedBytes::open_staged_mode(&side, None, mode) }.map_err(|_| LmError::KnSide)?;
-                lm.add_kn_staged(staged)?;
-            }
+        if kn && let Some(side) = beside(path, "kn.sjkn").map_err(|_| LmError::KnSide)? {
+            // SAFETY: same read-only staging contract as the model and trigram tables; tools/kn_cont.py and install paths replace by rename.
+            let staged = unsafe { StagedBytes::open_staged_mode(&side, None, mode) }.map_err(|_| LmError::KnSide)?;
+            lm.add_kn_staged(staged)?;
         }
         for &profile in tri {
             // Validated via TempMapped then switched to BlockFile + BlockCache (docs/spec/decoder.md §3.5), or speed first kept mapped. The same "exists" test as `beside`.

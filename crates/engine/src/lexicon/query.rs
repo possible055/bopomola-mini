@@ -1,7 +1,7 @@
 use super::binary::digits;
 use super::{
-    bit, key_hash, partition, search, Ent, KeyIds, Keys, Layer, LexStartupView, Lexicon, ManualSet, Reading, Syls,
-    VariantRow, WordBuf,
+    Ent, KeyIds, Keys, Layer, LexStartupView, Lexicon, ManualSet, Reading, Syls, VariantRow, WordBuf, bit, key_hash,
+    partition, search,
 };
 use crate::{flypy, learn};
 use std::sync::Arc;
@@ -73,22 +73,14 @@ impl Lexicon {
     /// `ROW_*` bits of that word. A copied core entry gets them only when a layer row has its string.
     pub(crate) fn layer_cap_class(&self, i: usize, word: &str) -> (bool, u8) {
         let l = self.layer.as_ref().expect("a layer");
-        if l.src[i] == u32::MAX {
-            (true, l.flags[i])
-        } else {
-            l.hit.get(word).map_or((false, 0), |&f| (true, f))
-        }
+        if l.src[i] == u32::MAX { (true, l.flags[i]) } else { l.hit.get(word).map_or((false, 0), |&f| (true, f)) }
     }
     /// The words of the layer's rows (one per row).
     pub fn layer_row_words(&self) -> impl Iterator<Item = &str> + '_ {
         let cw = self.core.pool_len() as u32;
         self.layer.iter().flat_map(move |l| {
-            l.ents.iter().zip(&l.src).filter(|(_, &s)| s == u32::MAX).map(move |(e, _)| {
-                if e.len == 0 {
-                    ""
-                } else {
-                    &l.words[(e.off - cw) as usize..(e.off - cw + e.len) as usize]
-                }
+            l.ents.iter().zip(&l.src).filter(|&(_, &s)| s == u32::MAX).map(move |(e, _)| {
+                if e.len == 0 { "" } else { &l.words[(e.off - cw) as usize..(e.off - cw + e.len) as usize] }
             })
         })
     }
@@ -107,11 +99,7 @@ impl Lexicon {
     }
     /// Where this lexicon's core came from: `mmap` (a mapped `lexicon-core.sjlx`) or `text` (built from the text files).
     pub fn core_source(&self) -> &'static str {
-        if self.core.is_mapped() {
-            "mmap"
-        } else {
-            "text"
-        }
+        if self.core.is_mapped() { "mmap" } else { "text" }
     }
     /// The digit table of a core mapped from a `lexicon-core.sjlx` (docs/spec/lexicon-binary.md §5): `Some(table)` read in place from the file
     /// (`Some(None)`: the file holds no table, so the digit feature is off), `None` for a core built from the text (the caller reads
@@ -144,11 +132,7 @@ impl Lexicon {
     }
     pub(crate) fn ent(&self, p: usize) -> Ent {
         let n = self.core.n_ents();
-        if p < n {
-            self.core.ent(p)
-        } else {
-            self.layer.as_ref().expect("a layer entry position").ents[p - n]
-        }
+        if p < n { self.core.ent(p) } else { self.layer.as_ref().expect("a layer entry position").ents[p - n] }
     }
     /// The string at a pool offset: the core's pool, or the layer's past its end.
     pub(crate) fn str_at(&self, off: u32, len: u32) -> WordBuf<'_> {
@@ -258,27 +242,19 @@ impl Lexicon {
     }
     #[inline]
     pub(crate) fn source_range(&self, sid: flypy::TonelessSourceId) -> std::ops::Range<usize> {
-        if sid.is_colloq() {
-            self.core.colloq_range_of(sid.id())
-        } else {
-            self.range(sid.id())
-        }
+        if sid.is_colloq() { self.core.colloq_range_of(sid.id()) } else { self.range(sid.id()) }
     }
     #[inline]
     pub(crate) fn source_reading(&self, sid: flypy::TonelessSourceId) -> Vec<String> {
-        if sid.is_colloq() {
-            self.colloq_entry(sid.id()).0
-        } else {
-            self.reading_key_names(sid.id())
-        }
+        if sid.is_colloq() { self.colloq_entry(sid.id()).0 } else { self.reading_key_names(sid.id()) }
     }
     /// Whether `w` came in through overlay-add.tsv or an enabled pack and mcbpmf-data.txt lacks it: the words the colloquial term's k counts
     /// (`colloquial::Colloquial::k`). Sandhi, names and `--extra-overlay` rows do not count. The layer's own table first, then the core's.
     pub fn is_overlay_only(&self, w: &str) -> bool {
-        if let Some(l) = &self.layer {
-            if let Ok(j) = l.by_word.binary_search_by(|&p| self.word(p as usize).as_str().cmp(w)) {
-                return bit(&l.overlay_bits, j);
-            }
+        if let Some(l) = &self.layer
+            && let Ok(j) = l.by_word.binary_search_by(|&p| self.word(p as usize).as_str().cmp(w))
+        {
+            return bit(&l.overlay_bits, j);
         }
         self.core.is_overlay_only(w)
     }

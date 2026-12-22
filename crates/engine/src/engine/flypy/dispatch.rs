@@ -1,13 +1,13 @@
 use super::state::FlypyConfirmed;
-use crate::engine::composition::{Pred, EN_WORD_KEY};
+use crate::engine::composition::{EN_WORD_KEY, Pred};
 use crate::engine::english::{english_table, english_writing, truncate_previous_ascii_word};
 use crate::engine::zhuyin::{
-    ms_ctrl_punct_of, option_char, PunctPopup, PLAIN_PUNCT, PLAIN_PUNCT_1, PLAIN_PUNCT_3, SHIFT_PUNCT, SHIFT_PUNCT_1,
-    SHIFT_PUNCT_3,
+    PLAIN_PUNCT, PLAIN_PUNCT_1, PLAIN_PUNCT_3, PunctPopup, SHIFT_PUNCT, SHIFT_PUNCT_1, SHIFT_PUNCT_3, ms_ctrl_punct_of,
+    option_char,
 };
 use crate::engine::{
-    Engine, EngineError, Key, KeyKind, Layout, Output, MAX_SYLLABLES, MOD_CAPSLOCK, MOD_COMMAND, MOD_CONTROL,
-    MOD_OPTION, MOD_SHIFT, MS_MAX_SYLLABLES,
+    Engine, EngineError, Key, KeyKind, Layout, MAX_SYLLABLES, MOD_CAPSLOCK, MOD_COMMAND, MOD_CONTROL, MOD_OPTION,
+    MOD_SHIFT, MS_MAX_SYLLABLES, Output,
 };
 use std::borrow::Cow;
 
@@ -64,26 +64,24 @@ impl Engine {
                         english_table().contains_key(&lower) || self.auto_table.as_ref().is_some_and(|t| t.has(&lower));
                     if !is_known_en {
                         let (up_len, mixed_matches) = self.flypy_en_run_mixed_rows(&u, false);
-                        if up_len >= 2 {
-                            if let Some(rm) = mixed_matches.into_iter().next() {
-                                if let (Some(en_part), Some(han_part)) = (rm.word.get(..up_len), rm.word.get(up_len..))
-                                {
-                                    let orig_prefix = &u[..up_len];
-                                    let tail = &u[up_len..];
-                                    self.flypy.en_run.clear();
-                                    self.flypy.en_run_ascii = false;
-                                    self.clear_pred();
-                                    self.flypy_push_mixed_split(
-                                        orig_prefix.to_string(),
-                                        en_part,
-                                        han_part,
-                                        rm.reading,
-                                        tail.to_string(),
-                                        None,
-                                    );
-                                    return self.handled();
-                                }
-                            }
+                        if up_len >= 2
+                            && let Some(rm) = mixed_matches.into_iter().next()
+                            && let (Some(en_part), Some(han_part)) = (rm.word.get(..up_len), rm.word.get(up_len..))
+                        {
+                            let orig_prefix = &u[..up_len];
+                            let tail = &u[up_len..];
+                            self.flypy.en_run.clear();
+                            self.flypy.en_run_ascii = false;
+                            self.clear_pred();
+                            self.flypy_push_mixed_split(
+                                orig_prefix.to_string(),
+                                en_part,
+                                han_part,
+                                rm.reading,
+                                tail.to_string(),
+                                None,
+                            );
+                            return self.handled();
                         }
                     }
                 }
@@ -113,11 +111,7 @@ impl Engine {
                 }
                 let punct = if is_char {
                     self.flypy_punct(k.ch, m, ms, ctrl_bs).or_else(|| {
-                        if ms {
-                            self.ms_punct_of(k.ch, m, true).map(|c| Cow::Owned(c.to_string()))
-                        } else {
-                            None
-                        }
+                        if ms { self.ms_punct_of(k.ch, m, true).map(|c| Cow::Owned(c.to_string())) } else { None }
                     })
                 } else {
                     None
@@ -149,11 +143,7 @@ impl Engine {
             let raw_len = self.flypy.raw_buf.len();
             let keep = if let Some((_, end)) = self.flypy.promoted_mixed.as_ref() {
                 // The promoted mixed word is shown as one unit, optionally followed by raw keys.
-                if *end < raw_len {
-                    *end
-                } else {
-                    0
-                }
+                if *end < raw_len { *end } else { 0 }
             } else if !self.flypy.trailing_raw.is_empty() {
                 raw_len - self.flypy.trailing_raw.len()
             } else {
@@ -291,30 +281,35 @@ impl Engine {
 
         // Key scheme 1 rule 1m: Ctrl+<symbol> and Ctrl+Shift+<symbol> full-width punctuation; under key scheme 0 with `ctrl_punct` too.
         // Not in the ASCII state or with an open English run, as in `dispatch_key` and pinyin mode: the keys pass on.
-        if (ms || self.ctrl_punct) && is_char && self.flypy.en_run.is_empty() && !self.ascii {
-            if let Some(p) = ms_ctrl_punct_of(k.ch, m) {
-                if self.flypy.is_empty() {
-                    self.clear_left();
-                    return Ok(self.view(true, p.to_string()));
-                }
-                let mut commit = self.shown().0;
-                commit.push(p);
-                self.learn_flypy_commit();
-                self.clear_all();
-                return Ok(self.view(true, commit));
-            }
-        }
-
-        // Rule 1o: Option / Option+Shift full-width characters outside the ASCII state.
-        if !self.ascii && is_char && m & !MOD_SHIFT == MOD_OPTION {
-            if let Some(p) = option_char(k.ch, m & MOD_SHIFT != 0) {
-                if !self.flypy.is_empty() {
-                    self.eaten = true;
-                    return self.handled();
-                }
+        if (ms || self.ctrl_punct)
+            && is_char
+            && self.flypy.en_run.is_empty()
+            && !self.ascii
+            && let Some(p) = ms_ctrl_punct_of(k.ch, m)
+        {
+            if self.flypy.is_empty() {
                 self.clear_left();
                 return Ok(self.view(true, p.to_string()));
             }
+            let mut commit = self.shown().0;
+            commit.push(p);
+            self.learn_flypy_commit();
+            self.clear_all();
+            return Ok(self.view(true, commit));
+        }
+
+        // Rule 1o: Option / Option+Shift full-width characters outside the ASCII state.
+        if !self.ascii
+            && is_char
+            && m & !MOD_SHIFT == MOD_OPTION
+            && let Some(p) = option_char(k.ch, m & MOD_SHIFT != 0)
+        {
+            if !self.flypy.is_empty() {
+                self.eaten = true;
+                return self.handled();
+            }
+            self.clear_left();
+            return Ok(self.view(true, p.to_string()));
         }
 
         if self.key_scheme == 0 && !ms && k.kind == KeyKind::Backspace && m == MOD_OPTION && !self.flypy.is_empty() {
@@ -455,11 +450,9 @@ impl Engine {
                 self.punct_popup = Some(PunctPopup::Leader { ms });
                 return self.handled();
             }
-            if is_char {
-                if let Some(p) = self.flypy_punct(k.ch, m, ms, ctrl_bs) {
-                    self.clear_left();
-                    return Ok(self.view(true, p.into_owned()));
-                }
+            if is_char && let Some(p) = self.flypy_punct(k.ch, m, ms, ctrl_bs) {
+                self.clear_left();
+                return Ok(self.view(true, p.into_owned()));
             }
             return self.passthrough(String::new());
         }
@@ -569,36 +562,36 @@ impl Engine {
 
         // 7. Backspace edits unconfirmed buffer, reopens an English token when mixing/ASCII is on, drops a symbol unit, or pops the last confirmed Chinese prefix back to raw keys.
         if k.kind == KeyKind::Backspace && m == 0 {
-            if self.flypy.raw_buf.pop().is_none() {
-                if let Some(last) = self.flypy.confirmed.pop() {
-                    if last.is_english {
-                        if self.english || self.ascii {
-                            let by_table =
-                                !last.en_verbatim && (last.word == english_writing(&last.raw) || last.en_own.is_some());
-                            let mut letters = if by_table { last.raw } else { last.word };
-                            letters.pop();
-                            self.flypy.en_run = letters;
-                            self.flypy.en_run_ascii = (self.ascii || !by_table) && !self.flypy.en_run.is_empty();
-                            if !self.flypy.en_run.is_empty() {
-                                self.pred_dirty = true;
-                            } else if self.flypy.is_empty() {
-                                self.clear_all();
-                            }
-                            return self.handled();
-                        }
-                        if self.flypy.is_empty() {
+            if self.flypy.raw_buf.pop().is_none()
+                && let Some(last) = self.flypy.confirmed.pop()
+            {
+                if last.is_english {
+                    if self.english || self.ascii {
+                        let by_table =
+                            !last.en_verbatim && (last.word == english_writing(&last.raw) || last.en_own.is_some());
+                        let mut letters = if by_table { last.raw } else { last.word };
+                        letters.pop();
+                        self.flypy.en_run = letters;
+                        self.flypy.en_run_ascii = (self.ascii || !by_table) && !self.flypy.en_run.is_empty();
+                        if !self.flypy.en_run.is_empty() {
+                            self.pred_dirty = true;
+                        } else if self.flypy.is_empty() {
                             self.clear_all();
                         }
                         return self.handled();
                     }
-                    if last.is_ascii_symbol {
-                        if self.flypy.is_empty() {
-                            self.clear_all();
-                        }
-                        return self.handled();
+                    if self.flypy.is_empty() {
+                        self.clear_all();
                     }
-                    self.flypy.raw_buf = last.raw;
+                    return self.handled();
                 }
+                if last.is_ascii_symbol {
+                    if self.flypy.is_empty() {
+                        self.clear_all();
+                    }
+                    return self.handled();
+                }
+                self.flypy.raw_buf = last.raw;
             }
             if self.flypy.is_empty() {
                 self.clear_all();
@@ -620,13 +613,8 @@ impl Engine {
             return self.handled();
         }
         let punct = if is_char {
-            self.flypy_punct(k.ch, m, ms, ctrl_bs).or_else(|| {
-                if ms {
-                    self.ms_punct_of(k.ch, m, true).map(|c| Cow::Owned(c.to_string()))
-                } else {
-                    None
-                }
-            })
+            self.flypy_punct(k.ch, m, ms, ctrl_bs)
+                .or_else(|| if ms { self.ms_punct_of(k.ch, m, true).map(|c| Cow::Owned(c.to_string())) } else { None })
         } else {
             None
         };

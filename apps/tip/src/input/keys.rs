@@ -6,9 +6,9 @@ pub const MOD_CONTROL: u32 = 2;
 pub const MOD_CAPS: u32 = 16;
 
 use bopomola_protocol::ClientConfig;
+use bopomola_protocol::HALF_PUNCT_ALL_MASK;
 /// The `ShanjieKey` the host gets (docs/spec/windows-tip.md §5.3).
 pub use bopomola_protocol::Key;
-use bopomola_protocol::HALF_PUNCT_ALL_MASK;
 
 /// Modifier state read by the sink with `GetKeyState`.
 #[derive(Clone, Copy, Default)]
@@ -227,10 +227,10 @@ pub fn may_eat(cfg: &ClientConfig, composing: bool, window: bool, k: Key) -> boo
             if ms {
                 return false;
             }
-            if let Some(&(_, bit)) = HALF_PUNCT_SHIFT.iter().find(|(c, _)| *c == ch) {
-                if (cfg.half_punct_mask >> u32::from(bit)) & 1 == 1 || (flypy_or_pinyin && cfg.punct_layout == 3) {
-                    return true;
-                }
+            if let Some(&(_, bit)) = HALF_PUNCT_SHIFT.iter().find(|(c, _)| *c == ch)
+                && ((cfg.half_punct_mask >> u32::from(bit)) & 1 == 1 || (flypy_or_pinyin && cfg.punct_layout == 3))
+            {
+                return true;
             }
             SHIFT_PUNCT.contains(&ch) || (cfg.punct_layout == 1 && ('2'..='8').contains(&ch))
         }
@@ -324,10 +324,10 @@ pub fn translate_ascii_composing(k: Key) -> Key {
     if k.modifiers == 0 && (0x21..=0x7E).contains(&k.ch) {
         return k;
     }
-    if k.modifiers == MOD_SHIFT {
-        if let Some(shifted) = char::from_u32(k.ch).and_then(shift_ascii_char) {
-            return Key { kind: KIND_CHAR, ch: u32::from(shifted), modifiers: 0 };
-        }
+    if k.modifiers == MOD_SHIFT
+        && let Some(shifted) = char::from_u32(k.ch).and_then(shift_ascii_char)
+    {
+        return Key { kind: KIND_CHAR, ch: u32::from(shifted), modifiers: 0 };
     }
     k
 }

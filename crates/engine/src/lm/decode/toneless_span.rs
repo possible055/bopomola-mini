@@ -1,9 +1,9 @@
 use super::history::history;
-use super::{DecodedWord, Scored, SinitLayer, LEARN_EPS};
-use crate::learn::{is_single, newword_score, Learner, Level, NEWWORD_MAX, NEWWORD_MIN};
-use crate::lm::{pow10, word_term, CappedLexicon, Ctx, Lm, Scoring};
-use crate::trigram::{TriCtx, TriMemo};
+use super::{DecodedWord, LEARN_EPS, Scored, SinitLayer};
 use crate::PER_KEY;
+use crate::learn::{Learner, Level, NEWWORD_MAX, NEWWORD_MIN, is_single, newword_score};
+use crate::lm::{CappedLexicon, Ctx, Lm, Scoring, pow10, word_term};
+use crate::trigram::{TriCtx, TriMemo};
 use std::collections::{HashMap, HashSet};
 
 /// One word of a decoded toneless Flypy path: standard `DecodedWord<'a>` metadata paired with
@@ -199,7 +199,7 @@ where
             }
         }
         let mut fuzzy_list: Vec<_> = f_best.into_iter().collect();
-        fuzzy_list.sort_by(|a, b| b.1 .1.total_cmp(&a.1 .1).then_with(|| a.0.cmp(&b.0)));
+        fuzzy_list.sort_by(|a, b| b.1.1.total_cmp(&a.1.1).then_with(|| a.0.cmp(&b.0)));
         if let Some(cap) = cap_exact {
             fuzzy_list.truncate(cap);
         }

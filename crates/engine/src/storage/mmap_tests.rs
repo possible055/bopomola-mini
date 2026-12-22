@@ -1,7 +1,7 @@
 use super::backing::AssetMode;
 use super::block_cache;
 use super::mmap::{
-    checked_len, open_regular_file, test_util, AnonBuf, MapError, Mapped, StagedMapped, TempMapped, INJECT_REMAP_FAIL,
+    AnonBuf, INJECT_REMAP_FAIL, MapError, Mapped, StagedMapped, TempMapped, checked_len, open_regular_file, test_util,
 };
 use super::sha256::sha256;
 use std::path::Path;
@@ -352,7 +352,7 @@ fn synth_sjtl_v4(model_sha: &[u8; 32], kn: &[u8]) -> Vec<u8> {
         b.extend_from_slice(&x.to_le_bytes());
     }
     b.extend_from_slice(model_sha); // ng_sha at 68..100
-                                    // chat_delta, formal_delta at 100..116
+    // chat_delta, formal_delta at 100..116
     b.extend_from_slice(&0.0f64.to_le_bytes());
     b.extend_from_slice(&0.0f64.to_le_bytes());
     // 4 triples (chat_cons, chat_agg, formal_cons, formal_agg) at 116..212

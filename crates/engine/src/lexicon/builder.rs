@@ -1,4 +1,4 @@
-use super::{Core, CoreParts, Error, Lexicon, ManualSet, VariantOrder, VariantRow, VARIANT_GAP};
+use super::{Core, CoreParts, Error, Lexicon, ManualSet, VARIANT_GAP, VariantOrder, VariantRow};
 use crate::tone3;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;

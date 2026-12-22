@@ -1,5 +1,5 @@
-use crate::storage::sha256::sha256_hex;
 use crate::Lexicon;
+use crate::storage::sha256::sha256_hex;
 use std::collections::{HashMap, HashSet};
 
 /// Python `f"{x:g}"` for a number in [0, 1] (6 significant digits, no trailing zeros): `1`, `0.5`, `0.123457`, `1e-05`.
@@ -8,17 +8,9 @@ pub(in crate::lm) fn fmt_g(x: f64) -> String {
     let (m, exp) = e.split_once('e').unwrap_or((&e, "0"));
     let exp: i32 = exp.parse().unwrap_or(0);
     let trim = |s: &str| {
-        if s.contains('.') {
-            s.trim_end_matches('0').trim_end_matches('.').to_string()
-        } else {
-            s.to_string()
-        }
+        if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s.to_string() }
     };
-    if exp < -4 {
-        format!("{}e-{:02}", trim(m), -exp)
-    } else {
-        trim(&format!("{:.*}", (5 - exp) as usize, x))
-    }
+    if exp < -4 { format!("{}e-{:02}", trim(m), -exp) } else { trim(&format!("{:.*}", (5 - exp) as usize, x)) }
 }
 
 /// Demotion table (docs/spec/decoder.md §2.4): `reading<TAB>word<TAB>delta<TAB>

@@ -31,9 +31,9 @@ pub fn parse_version(s: &str) -> Result<(u16, u16, u16), &'static str> {
     Ok((major, minor, patch))
 }
 
-/// Reads and strictly validates `SHANJIE_VERSION` from the build environment (defaults to `"0.0.0"`).
+/// Reads and strictly validates `SHANJIE_VERSION` from the build environment (defaults to `CARGO_PKG_VERSION`).
 pub fn env_version() -> (String, (u16, u16, u16)) {
-    let raw = std::env::var("SHANJIE_VERSION").unwrap_or_else(|_| "0.0.0".to_owned());
+    let raw = std::env::var("SHANJIE_VERSION").unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_owned());
     let parsed = parse_version(&raw).unwrap_or_else(|e| panic!("invalid SHANJIE_VERSION '{raw}': {e}"));
     (raw, parsed)
 }

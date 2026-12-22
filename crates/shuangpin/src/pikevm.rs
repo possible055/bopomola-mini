@@ -22,7 +22,7 @@ pub(crate) struct PikeVmScratch {
     nlist: Vec<Thread>,
     stack: Vec<(usize, [u16; MAX_SLOTS])>,
     visited: [u32; MAX_INSTS],
-    gen: u32,
+    generation: u32,
 }
 
 impl PikeVmScratch {
@@ -32,18 +32,18 @@ impl PikeVmScratch {
             nlist: Vec::with_capacity(32),
             stack: Vec::with_capacity(32),
             visited: [0; MAX_INSTS],
-            gen: 0,
+            generation: 0,
         }
     }
 
     #[inline]
     fn next_gen(&mut self) -> u32 {
-        self.gen = self.gen.wrapping_add(1);
-        if self.gen == 0 {
+        self.generation = self.generation.wrapping_add(1);
+        if self.generation == 0 {
             self.visited.fill(0);
-            self.gen = 1;
+            self.generation = 1;
         }
-        self.gen
+        self.generation
     }
 }
 
@@ -117,11 +117,7 @@ impl Parser {
             self.pos += 1;
             branches.push(self.parse_branch()?);
         }
-        if branches.len() == 1 {
-            Ok(branches.pop().unwrap())
-        } else {
-            Ok(Ast::Alt(branches))
-        }
+        if branches.len() == 1 { Ok(branches.pop().unwrap()) } else { Ok(Ast::Alt(branches)) }
     }
 
     fn parse_branch(&mut self) -> Result<Ast, SchemeError> {
@@ -135,11 +131,7 @@ impl Parser {
         if pieces.is_empty() {
             return Err(SchemeError::Invalid); // reject empty pattern / empty branch
         }
-        if pieces.len() == 1 {
-            Ok(pieces.pop().unwrap())
-        } else {
-            Ok(Ast::Concat(pieces))
-        }
+        if pieces.len() == 1 { Ok(pieces.pop().unwrap()) } else { Ok(Ast::Concat(pieces)) }
     }
 
     fn parse_piece(&mut self) -> Result<Ast, SchemeError> {
@@ -461,17 +453,17 @@ impl PikeRegex {
         pos: u16,
         input_len: u16,
         visited: &mut [u32; MAX_INSTS],
-        gen: u32,
+        generation: u32,
         steps: &mut usize,
         max_steps: usize,
     ) -> Result<(), SchemeError> {
         stack.clear();
         stack.push((pc, slots));
         while let Some((cur_pc, cur_slots)) = stack.pop() {
-            if visited[cur_pc] == gen {
+            if visited[cur_pc] == generation {
                 continue;
             }
-            visited[cur_pc] = gen;
+            visited[cur_pc] = generation;
             *steps += 1;
             if *steps > max_steps {
                 return Err(SchemeError::Invalid);
@@ -526,7 +518,7 @@ impl PikeRegex {
         }
         scratch.clist.clear();
         scratch.nlist.clear();
-        let mut gen = scratch.next_gen();
+        let mut generation = scratch.next_gen();
         let init_slots = [NONE_SLOT; MAX_SLOTS];
 
         self.add_thread(
@@ -537,7 +529,7 @@ impl PikeRegex {
             start_byte as u16,
             input_len,
             &mut scratch.visited,
-            gen,
+            generation,
             steps,
             max_steps,
         )?;
@@ -548,7 +540,7 @@ impl PikeRegex {
 
         loop {
             let cur_char_opt = char_iter.next().map(|(rel, ch)| (ch, (start_byte + rel + ch.len_utf8()) as u16));
-            gen = scratch.next_gen();
+            generation = scratch.next_gen();
             scratch.nlist.clear();
 
             for idx in 0..scratch.clist.len() {
@@ -561,21 +553,21 @@ impl PikeRegex {
                         break;
                     }
                     Inst::Char(expected) => {
-                        if let Some((ch, next_pos)) = cur_char_opt {
-                            if ch == *expected {
-                                self.add_thread(
-                                    &mut scratch.nlist,
-                                    &mut scratch.stack,
-                                    th.pc + 1,
-                                    th.slots,
-                                    next_pos,
-                                    input_len,
-                                    &mut scratch.visited,
-                                    gen,
-                                    steps,
-                                    max_steps,
-                                )?;
-                            }
+                        if let Some((ch, next_pos)) = cur_char_opt
+                            && ch == *expected
+                        {
+                            self.add_thread(
+                                &mut scratch.nlist,
+                                &mut scratch.stack,
+                                th.pc + 1,
+                                th.slots,
+                                next_pos,
+                                input_len,
+                                &mut scratch.visited,
+                                generation,
+                                steps,
+                                max_steps,
+                            )?;
                         }
                     }
                     Inst::Any => {
@@ -588,7 +580,7 @@ impl PikeRegex {
                                 next_pos,
                                 input_len,
                                 &mut scratch.visited,
-                                gen,
+                                generation,
                                 steps,
                                 max_steps,
                             )?;
@@ -606,7 +598,7 @@ impl PikeRegex {
                                     next_pos,
                                     input_len,
                                     &mut scratch.visited,
-                                    gen,
+                                    generation,
                                     steps,
                                     max_steps,
                                 )?;

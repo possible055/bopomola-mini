@@ -1,6 +1,6 @@
-pub(crate) use super::sharded_words::ShardedWords;
 use super::LexbinError;
-use crate::lexicon::{le32, le64, read_word_buf_from_block_file, Core, CoreBytes, WordBuf};
+pub(crate) use super::sharded_words::ShardedWords;
+use crate::lexicon::{Core, CoreBytes, WordBuf, le32, le64, read_word_buf_from_block_file};
 use std::borrow::Cow;
 use std::collections::HashSet;
 

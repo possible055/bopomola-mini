@@ -19,7 +19,7 @@ pub enum RerankThreads {
 pub use inference::RerankPending;
 pub use load::TinyLm;
 pub(crate) use rerank::fused_scores_and_eligible;
-pub use rerank::{broken_curated_counts, manual_mask, pick, pick_masked, pick_masked_penalized, Learning, GAMMA_SPLIT};
+pub use rerank::{GAMMA_SPLIT, Learning, broken_curated_counts, manual_mask, pick, pick_masked, pick_masked_penalized};
 pub use trace::TinyLmTraceStats;
 
 use std::fmt;

@@ -100,11 +100,7 @@ impl HostInfo {
             }
         }
         let trimmed = slug.trim_matches('-');
-        if trimmed.is_empty() {
-            "unknown-cpu".to_string()
-        } else {
-            trimmed.to_string()
-        }
+        if trimmed.is_empty() { "unknown-cpu".to_string() } else { trimmed.to_string() }
     }
 
     pub(crate) fn to_json(&self) -> JsonObj {
@@ -195,8 +191,8 @@ struct Topology {
 #[cfg(windows)]
 fn detect_topology() -> Topology {
     use windows_sys::Win32::System::SystemInformation::{
-        CacheData, CacheUnified, GetLogicalProcessorInformationEx, GlobalMemoryStatusEx, RelationCache,
-        RelationProcessorCore, MEMORYSTATUSEX, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
+        CacheData, CacheUnified, GetLogicalProcessorInformationEx, GlobalMemoryStatusEx, MEMORYSTATUSEX, RelationCache,
+        RelationProcessorCore, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
     };
 
     const ENTRY_ALIGN: usize = core::mem::align_of::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>();
@@ -355,9 +351,9 @@ pub(crate) fn configure_process(
     threads: usize,
 ) -> Result<AppliedAffinity, String> {
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, ProcessPowerThrottling, SetPriorityClass, SetProcessAffinityMask, SetProcessInformation,
-        HIGH_PRIORITY_CLASS, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-        PROCESS_POWER_THROTTLING_STATE,
+        GetCurrentProcess, HIGH_PRIORITY_CLASS, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling,
+        SetPriorityClass, SetProcessAffinityMask, SetProcessInformation,
     };
 
     let proc = unsafe { GetCurrentProcess() };
@@ -460,7 +456,7 @@ pub(crate) fn sample_mem() -> ProcMem {
         private_usage: usize,
     }
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn GetCurrentProcess() -> *mut core::ffi::c_void;
         fn K32GetProcessMemoryInfo(
             process: *mut core::ffi::c_void,

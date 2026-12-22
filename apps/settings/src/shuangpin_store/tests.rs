@@ -1,15 +1,14 @@
 mod paths;
 
 use super::imp::{create, import_in, installed_bytes_in, read_bounded, reset_in, store_in};
-use super::{source_basename, ImportError, ResetOutcome, CUSTOM_FILE_NAME, MAX_BYTES, TMP_FILE_NAME};
-use bopomola_config::registry as reg;
+use super::{CUSTOM_FILE_NAME, ImportError, MAX_BYTES, ResetOutcome, TMP_FILE_NAME, source_basename};
 use bopomola_config::RegistryStore;
+use bopomola_config::registry as reg;
 use bopomola_winutil::fs::{self, OwnedSd};
 use bopomola_winutil::token;
 use std::path::PathBuf;
 use std::process::Command;
-use windows::core::PCWSTR;
-use windows::Win32::Foundation::{LocalFree, ERROR_SUCCESS, GENERIC_READ, HLOCAL};
+use windows::Win32::Foundation::{ERROR_SUCCESS, GENERIC_READ, HLOCAL, LocalFree};
 use windows::Win32::Security::Authorization::{
     ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
     GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT,
@@ -22,8 +21,9 @@ use windows::Win32::Storage::FileSystem::{
     WRITE_DAC,
 };
 use windows::Win32::System::Registry::{
-    RegCreateKeyExW, RegDeleteTreeW, HKEY, KEY_READ, KEY_WRITE, REG_OPTION_VOLATILE,
+    HKEY, KEY_READ, KEY_WRITE, REG_OPTION_VOLATILE, RegCreateKeyExW, RegDeleteTreeW,
 };
+use windows::core::PCWSTR;
 
 /// SHUANGPIN-SCHEME-2 test data: one custom mapping in the four supported formats. `q` is the initial ㄅ, so `q;` reads ㄅㄧㄥ (並) where both
 /// built-in schemes read ㄑㄧㄥ. The Shanjie JSON is `core/tests/c/abi_smoke.c` (`run_shuangpin_scheme`); the other three are the Microsoft
@@ -44,7 +44,7 @@ mod fixtures {
     }
 }
 
-use fixtures::{four_formats, SHANJIE_JSON};
+use fixtures::{SHANJIE_JSON, four_formats};
 
 struct Fixture {
     base: PathBuf,
@@ -234,7 +234,7 @@ fn four_formats_import_and_bad_files_never_touch_the_stored_scheme() {
         assert!(f.import(&src).is_ok(), "{name} imports");
         assert_eq!(installed_bytes_in(&f.base, "ShanjieSp").as_deref(), Some(text.as_bytes()), "{name} stored");
     }
-    let gen = f.reg_settings().shuangpin_custom_gen;
+    let generation = f.reg_settings().shuangpin_custom_gen;
     let before = std::fs::read(f.dat()).unwrap();
     for (name, bytes, want) in [
         ("empty.json", Vec::new(), ImportError::Size),
@@ -245,7 +245,7 @@ fn four_formats_import_and_bad_files_never_touch_the_stored_scheme() {
         assert_eq!(f.import(&src), Err(want), "{name}");
     }
     assert_eq!(std::fs::read(f.dat()).unwrap(), before, "refused files leave the stored scheme");
-    assert_eq!(f.reg_settings().shuangpin_custom_gen, gen, "and the generation");
+    assert_eq!(f.reg_settings().shuangpin_custom_gen, generation, "and the generation");
 }
 
 /// SEC-03: UNC, NT device, `\\?\`, ADS, `..`, DOS device and directory sources are refused; so is a symlink source.
@@ -362,7 +362,7 @@ fn reset_deletes_files_and_writes_microsoft_default() {
 /// was published, the registry kept the old name and generation, and the next host start read a file the UI did not show).
 #[test]
 fn read_only_settings_key_refuses_import_before_the_file_is_replaced() {
-    use windows::Win32::System::Registry::{RegSetKeySecurity, REG_SAM_FLAGS};
+    use windows::Win32::System::Registry::{REG_SAM_FLAGS, RegSetKeySecurity};
     let f = Fixture::new("rokey");
     let src = f.src("a.json", SHANJIE_JSON.as_bytes());
     f.import(&src).expect("first import");
@@ -382,7 +382,7 @@ fn read_only_settings_key_refuses_import_before_the_file_is_replaced() {
     let ro = sd_of(format!("D:P(A;;KR;;;{user})"));
     let sa = SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: ro.0 .0,
+        lpSecurityDescriptor: ro.0.0,
         bInheritHandle: false.into(),
     };
     let child = format!(r"{}\ro", f.reg_rel);

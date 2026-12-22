@@ -1,15 +1,14 @@
-use windows::core::PWSTR;
-use windows::Win32::Foundation::{CloseHandle, LocalFree, APPMODEL_ERROR_NO_PACKAGE, HANDLE, HLOCAL};
+use windows::Win32::Foundation::{APPMODEL_ERROR_NO_PACKAGE, CloseHandle, HANDLE, HLOCAL, LocalFree};
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{
-    GetLengthSid, GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsValidSid, IsWellKnownSid,
-    TokenAppContainerSid, TokenElevation, TokenIntegrityLevel, TokenIsAppContainer, TokenRestrictedSids,
-    TokenSessionId, TokenUser, WinLocalServiceSid, WinLocalSystemSid, WinNetworkServiceSid, PSID,
+    GetLengthSid, GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsValidSid, IsWellKnownSid, PSID,
     TOKEN_APPCONTAINER_INFORMATION, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
-    TOKEN_USER,
+    TOKEN_USER, TokenAppContainerSid, TokenElevation, TokenIntegrityLevel, TokenIsAppContainer, TokenRestrictedSids,
+    TokenSessionId, TokenUser, WinLocalServiceSid, WinLocalSystemSid, WinNetworkServiceSid,
 };
 use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::core::PWSTR;
 
 /// SECURITY_MANDATORY_MEDIUM_RID and SECURITY_MANDATORY_SYSTEM_RID.
 pub const MEDIUM_RID: u32 = 0x2000;

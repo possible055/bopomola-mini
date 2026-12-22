@@ -1,6 +1,6 @@
 use super::window::Cands;
 use crate::engine::zhuyin::PunctPopup;
-use crate::engine::{Engine, EngineError, Key, KeyKind, Layout, Output, GRID_ROWS, PAGE_SIZE, WIN_EXPAND_PAGE};
+use crate::engine::{Engine, EngineError, GRID_ROWS, Key, KeyKind, Layout, Output, PAGE_SIZE, WIN_EXPAND_PAGE};
 
 impl Engine {
     /// Advances or rewinds `c`'s page (`delta` = ±1) according to its vertical/horizontal, expanded, and key-scheme flags (`docs/spec/keys-and-composition.md` §4.1, §4.3).
@@ -12,11 +12,7 @@ impl Engine {
         if c.vertical && c.expanded {
             let last_first = (total - 1) / WIN_EXPAND_PAGE * WIN_EXPAND_PAGE;
             c.first = if delta == 1 {
-                if c.first + WIN_EXPAND_PAGE < total {
-                    c.first + WIN_EXPAND_PAGE
-                } else {
-                    0
-                }
+                if c.first + WIN_EXPAND_PAGE < total { c.first + WIN_EXPAND_PAGE } else { 0 }
             } else if c.first >= WIN_EXPAND_PAGE {
                 c.first - WIN_EXPAND_PAGE
             } else {
@@ -27,11 +23,7 @@ impl Engine {
             if c.ms {
                 let last_first = (total - 1) / PAGE_SIZE * PAGE_SIZE;
                 c.first = if delta == 1 {
-                    if c.first + PAGE_SIZE < total {
-                        c.first + PAGE_SIZE
-                    } else {
-                        0
-                    }
+                    if c.first + PAGE_SIZE < total { c.first + PAGE_SIZE } else { 0 }
                 } else if c.first >= PAGE_SIZE {
                     c.first - PAGE_SIZE
                 } else {
@@ -61,11 +53,7 @@ impl Engine {
         } else {
             let cur_first = c.sel / PAGE_SIZE * PAGE_SIZE;
             c.sel = if delta == 1 {
-                if cur_first + PAGE_SIZE < total {
-                    cur_first + PAGE_SIZE
-                } else {
-                    cur_first
-                }
+                if cur_first + PAGE_SIZE < total { cur_first + PAGE_SIZE } else { cur_first }
             } else {
                 cur_first.saturating_sub(PAGE_SIZE)
             };
@@ -155,15 +143,7 @@ impl Engine {
                     c.first = (c.sel / WIN_EXPAND_PAGE) * WIN_EXPAND_PAGE;
                 }
                 KeyKind::Down | KeyKind::Right => {
-                    c.sel = if c.ms {
-                        if sel + 1 < len {
-                            sel + 1
-                        } else {
-                            0
-                        }
-                    } else {
-                        (sel + 1).min(len - 1)
-                    };
+                    c.sel = if c.ms { if sel + 1 < len { sel + 1 } else { 0 } } else { (sel + 1).min(len - 1) };
                     if c.ms {
                         c.first = c.sel / PAGE_SIZE * PAGE_SIZE;
                     } else if c.sel >= first + PAGE_SIZE {
@@ -172,11 +152,7 @@ impl Engine {
                 }
                 KeyKind::Up | KeyKind::Left => {
                     c.sel = if c.ms {
-                        if sel > 0 {
-                            sel - 1
-                        } else {
-                            len.saturating_sub(1)
-                        }
+                        if sel > 0 { sel - 1 } else { len.saturating_sub(1) }
                     } else {
                         sel.saturating_sub(1)
                     };

@@ -1,6 +1,6 @@
-use super::fixtures::{as_pairs, bits, random_file, random_file_dims, shipped_bytes, test_items, Store};
+use super::fixtures::{Store, as_pairs, bits, random_file, random_file_dims, shipped_bytes, test_items};
 use crate::tinylm::inference::prefix::prefix_kv_counter;
-use crate::tinylm::inference::{forget_pred_in, forget_pred_in_with_hook, ScratchBuf, ScratchLoan, WeightScratchLoan};
+use crate::tinylm::inference::{ScratchBuf, ScratchLoan, WeightScratchLoan, forget_pred_in, forget_pred_in_with_hook};
 use crate::tinylm::{Backend, TinyLm};
 
 /// Mode A streaming (`SEC-3B-05`): 6 threads scoring through one Q8 model concurrently while

@@ -1,5 +1,5 @@
-use crate::lm::{Lm, UNSEEN_OVERLAY_PENALTY};
 use crate::Lexicon;
+use crate::lm::{Lm, UNSEEN_OVERLAY_PENALTY};
 use std::collections::HashSet;
 
 /// What `CappedCore::capped` asks of a word (see there).

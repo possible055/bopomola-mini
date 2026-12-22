@@ -4,13 +4,13 @@ use crate::document::layout_retry::{BeginRetry, LayoutRetryGate};
 use crate::link::poll::RowAction;
 use crate::tsf::{com_identity_key, same_com_identity};
 use crate::ui::candidate as cand;
-use crate::ui::candidate::layout::{rect_usable, Rect};
-use windows::core::BOOL;
+use crate::ui::candidate::layout::{Rect, rect_usable};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::TextServices::{
-    ITfContext, ITfContextView, ITfSource, ITfTextLayoutSink, ITfTextLayoutSink_Impl, TfLayoutCode, TF_LC_CHANGE,
-    TF_LC_DESTROY,
+    ITfContext, ITfContextView, ITfSource, ITfTextLayoutSink, ITfTextLayoutSink_Impl, TF_LC_CHANGE, TF_LC_DESTROY,
+    TfLayoutCode,
 };
+use windows::core::BOOL;
 use windows_core::{IUnknown, IUnknownImpl, Interface, Ref, Result};
 
 /// Pending `ITfTextLayoutSink::OnLayoutChange` anchor retry state (R2: omits `Debug`; owns `cand::Show` which zeroes on `Drop`).
@@ -149,12 +149,11 @@ impl TextService_Impl {
         });
         if asked.is_err() {
             let mut retry_slot = self.layout_retry.borrow_mut();
-            if let Some(retry) = retry_slot.as_mut() {
-                if retry.gate.matches_in_flight(ui_gen, comp_key, ctx_key, req_id)
-                    && retry.gate.finish_failed_attempt(req_id)
-                {
-                    let _old = retry_slot.take();
-                }
+            if let Some(retry) = retry_slot.as_mut()
+                && retry.gate.matches_in_flight(ui_gen, comp_key, ctx_key, req_id)
+                && retry.gate.finish_failed_attempt(req_id)
+            {
+                let _old = retry_slot.take();
             }
         }
         Ok(())
@@ -291,12 +290,11 @@ impl TextService_Impl {
             }
         } else {
             let mut retry_slot = self.layout_retry.borrow_mut();
-            if let Some(retry) = retry_slot.as_mut() {
-                if retry.gate.matches_in_flight(ui_gen, comp_key, ctx_key, req_id)
-                    && retry.gate.finish_failed_attempt(req_id)
-                {
-                    let _old = retry_slot.take();
-                }
+            if let Some(retry) = retry_slot.as_mut()
+                && retry.gate.matches_in_flight(ui_gen, comp_key, ctx_key, req_id)
+                && retry.gate.finish_failed_attempt(req_id)
+            {
+                let _old = retry_slot.take();
             }
         }
     }

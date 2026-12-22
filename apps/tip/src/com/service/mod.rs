@@ -28,21 +28,21 @@ use std::cell::{Cell, RefCell};
 #[cfg(test)]
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
-use windows::core::BOOL;
 #[cfg(not(test))]
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::System::Variant::VARIANT;
 #[cfg(not(test))]
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows::Win32::UI::TextServices::{
-    ITfCompartmentEventSink, ITfCompartmentMgr, ITfCompositionSink, ITfContext, ITfDisplayAttributeProvider,
-    ITfDocumentMgr, ITfFnConfigure, ITfFunctionProvider, ITfKeyEventSink, ITfSource, ITfTextInputProcessorEx,
-    ITfTextLayoutSink, ITfThreadFocusSink, ITfThreadMgr, ITfThreadMgrEventSink, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
+    GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, ITfCompartmentEventSink, ITfCompartmentMgr, ITfCompositionSink, ITfContext,
+    ITfDisplayAttributeProvider, ITfDocumentMgr, ITfFnConfigure, ITfFunctionProvider, ITfKeyEventSink, ITfSource,
+    ITfTextInputProcessorEx, ITfTextLayoutSink, ITfThreadFocusSink, ITfThreadMgr, ITfThreadMgrEventSink,
 };
 #[cfg(not(test))]
 use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
 use windows::Win32::UI::WindowsAndMessaging::USER_TIMER_MINIMUM;
-use windows_core::{implement, ComObject, Interface, Result, GUID};
+use windows::core::BOOL;
+use windows_core::{ComObject, GUID, Interface, Result, implement};
 
 pub(in crate::com::service) type PreeditSnap = (Vec<u16>, u32, Option<(u32, u32)>);
 
@@ -326,16 +326,16 @@ impl TextService {
 /// `Drop` runs inside `Release`: it only frees (the COM fields drop by themselves).
 impl Drop for TextService {
     fn drop(&mut self) {
-        if let Ok(mut slot) = self.langbar.try_borrow_mut() {
-            if let Some(btn) = slot.take() {
-                btn.detach();
-            }
+        if let Ok(mut slot) = self.langbar.try_borrow_mut()
+            && let Some(btn) = slot.take()
+        {
+            btn.detach();
         }
         #[cfg(test)]
-        if let Ok(mut f) = self.drop_flag.try_borrow_mut() {
-            if let Some(flag) = f.take() {
-                flag.set(true);
-            }
+        if let Ok(mut f) = self.drop_flag.try_borrow_mut()
+            && let Some(flag) = f.take()
+        {
+            flag.set(true);
         }
         crate::com::dll::OBJECTS.fetch_sub(1, Ordering::AcqRel);
     }
@@ -457,12 +457,11 @@ impl TextService_Impl {
                 self.cand_closed();
             }
         }
-        if granted_ok {
-            if let (Some(ascii), Some(hint_target)) = (mode_hint_ascii, mode_hint) {
-                if mode_hint_enabled(client::last_config()) {
-                    modehint::show(hint_target, ascii);
-                }
-            }
+        if granted_ok
+            && let (Some(ascii), Some(hint_target)) = (mode_hint_ascii, mode_hint)
+            && mode_hint_enabled(client::last_config())
+        {
+            modehint::show(hint_target, ascii);
         }
         if o.ran {
             if !granted_ok {
@@ -574,7 +573,7 @@ pub(in crate::com::service) fn read_mods() -> Mods {
 /// Whether the keyboard is on another thread right now, read from the foreground queue itself.
 #[cfg(not(test))]
 pub(in crate::com::service) fn keyboard_elsewhere_now() -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{GetGUIThreadInfo, GUITHREADINFO};
+    use windows::Win32::UI::WindowsAndMessaging::{GUITHREADINFO, GetGUIThreadInfo};
     let mut gui = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
     // SAFETY: `gui` is a sized out structure; thread id 0 asks for the foreground thread.
     unsafe {

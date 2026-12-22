@@ -1,4 +1,4 @@
-use super::connection::{ClientPort, ConnState, Step, PENDING_KEY_TIMEOUT_MS};
+use super::connection::{ClientPort, ConnState, PENDING_KEY_TIMEOUT_MS, Step};
 use crate::pipeio::{ERR_BAD_DATA, ERR_TIMEOUT};
 use bopomola_protocol::{self as proto, ClientMsg, Key, Out, ServerMsg};
 

@@ -51,20 +51,12 @@ pub struct SealStyle {
 
 /// Returns the UTF-16 code unit for the mode hint glyph (`'英'` when `ascii`, `'中'` otherwise).
 pub const fn mode_hint_glyph(ascii: bool) -> u16 {
-    if ascii {
-        GLYPH_ENGLISH
-    } else {
-        GLYPH_CHINESE
-    }
+    if ascii { GLYPH_ENGLISH } else { GLYPH_CHINESE }
 }
 
 /// Returns the UTF-16 code unit for the Simplified/Traditional output toggle glyph (`'簡'` when `simplified`, `'繁'` otherwise).
 pub const fn simplified_hint_glyph(simplified: bool) -> u16 {
-    if simplified {
-        GLYPH_SIMPLIFIED
-    } else {
-        GLYPH_TRADITIONAL
-    }
+    if simplified { GLYPH_SIMPLIFIED } else { GLYPH_TRADITIONAL }
 }
 
 /// Returns Shanjie's Vermilion Seal style for `(ascii, light)`.
@@ -113,32 +105,32 @@ mod win_impl {
     use crate::input::{appinfo, privacy_gate};
     use crate::tsf::SelGuard;
     use crate::ui::candlayout::{self, Metrics, Rect};
-    use crate::ui::gfx::{self, color, origin, rounded, DpiScope, Frame};
+    use crate::ui::gfx::{self, DpiScope, Frame, color, origin, rounded};
     use crate::ui::langbar;
     use std::cell::RefCell;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Once;
-    use windows::core::{w, BOOL, PCWSTR};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
     use windows::Win32::Graphics::Direct2D::{
-        ID2D1Factory, ID2D1SolidColorBrush, D2D1_DRAW_TEXT_OPTIONS, D2D1_DRAW_TEXT_OPTIONS_CLIP,
-        D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+        D2D1_DRAW_TEXT_OPTIONS, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+        D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, ID2D1Factory, ID2D1SolidColorBrush,
     };
     use windows::Win32::Graphics::DirectWrite::{
-        IDWriteFactory, IDWriteTextFormat, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-        DWRITE_FONT_WEIGHT_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
-        DWRITE_WORD_WRAPPING_NO_WRAP,
+        DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP, IDWriteFactory,
+        IDWriteTextFormat,
     };
-    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect};
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::TextServices::{ITfComposition, ITfContext, TF_DEFAULT_SELECTION};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, KillTimer, RegisterClassExW, SetTimer, SetWindowPos,
-        ShowWindow, HWND_TOPMOST, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER,
-        SWP_SHOWWINDOW, SW_HIDE, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, KillTimer, MA_NOACTIVATE, RegisterClassExW,
+        SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetTimer,
+        SetWindowPos, ShowWindow, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW,
         WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
+    use windows::core::{BOOL, PCWSTR, w};
 
     const CLASS_NAME: PCWSTR = w!("BopoMolaMiniModeHint");
     const HIDE_TIMER: usize = 1;
@@ -211,10 +203,10 @@ mod win_impl {
 
     fn set_shown(shown: bool) {
         STATE.with(|s| {
-            if let Ok(mut g) = s.try_borrow_mut() {
-                if let Some(st) = g.as_mut() {
-                    st.shown = shown;
-                }
+            if let Ok(mut g) = s.try_borrow_mut()
+                && let Some(st) = g.as_mut()
+            {
+                st.shown = shown;
             }
         });
     }
@@ -241,10 +233,10 @@ mod win_impl {
                 WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
                 WM_NCDESTROY => {
                     STATE.with(|s| {
-                        if let Ok(mut g) = s.try_borrow_mut() {
-                            if g.as_ref().is_some_and(|st| st.hwnd == hwnd) {
-                                *g = None;
-                            }
+                        if let Ok(mut g) = s.try_borrow_mut()
+                            && g.as_ref().is_some_and(|st| st.hwnd == hwnd)
+                        {
+                            *g = None;
                         }
                     });
                     // SAFETY: default procedure for this window message.
@@ -343,13 +335,13 @@ mod win_impl {
 
     fn destroy_window() {
         let taken = STATE.with(|s| s.try_borrow_mut().ok().and_then(|mut g| g.take()));
-        if let Some(st) = taken {
-            if gfx::mine(st.hwnd) {
-                // SAFETY: window of this thread.
-                unsafe {
-                    let _ = KillTimer(Some(st.hwnd), HIDE_TIMER);
-                    let _ = DestroyWindow(st.hwnd);
-                }
+        if let Some(st) = taken
+            && gfx::mine(st.hwnd)
+        {
+            // SAFETY: window of this thread.
+            unsafe {
+                let _ = KillTimer(Some(st.hwnd), HIDE_TIMER);
+                let _ = DestroyWindow(st.hwnd);
             }
         }
     }
@@ -407,12 +399,12 @@ mod win_impl {
     }
 
     fn show_inner(target: HintTarget, kind: HintKind) -> bool {
-        if let Some((h, _, _)) = state() {
-            if gfx::mine(h) {
-                // SAFETY: own window timer.
-                unsafe {
-                    let _ = KillTimer(Some(h), HIDE_TIMER);
-                }
+        if let Some((h, _, _)) = state()
+            && gfx::mine(h)
+        {
+            // SAFETY: own window timer.
+            unsafe {
+                let _ = KillTimer(Some(h), HIDE_TIMER);
             }
         }
         let _dpi = DpiScope::enter();
@@ -515,7 +507,7 @@ mod win_impl {
 
 #[cfg(test)]
 pub use win_impl::window_for_test;
-pub use win_impl::{attempted, capture_from_context, destroy, hide, show, show_simplified, HintTarget};
+pub use win_impl::{HintTarget, attempted, capture_from_context, destroy, hide, show, show_simplified};
 
 #[cfg(test)]
 mod tests {

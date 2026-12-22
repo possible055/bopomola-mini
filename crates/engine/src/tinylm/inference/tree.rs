@@ -1,10 +1,10 @@
 use super::dual::Dual;
 use crate::tinylm::cancel;
 use crate::tinylm::compute::kernel::{bias_rows_into, exp_into, layer_norm_into};
-use crate::tinylm::inference::{ensure_len, mul_checked, Scratch};
+use crate::tinylm::inference::{Scratch, ensure_len, mul_checked};
 use crate::tinylm::load::TinyLm;
 use crate::tinylm::trace;
-use crate::tinylm::{Backend, TinyLmError, LN10};
+use crate::tinylm::{Backend, LN10, TinyLmError};
 use std::collections::HashMap;
 
 const AVX2_RERANK_PASSES: usize = 1;

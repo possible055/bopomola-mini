@@ -64,11 +64,7 @@ pub(super) const MAX_SANE_DPI: u32 = 768;
 
 /// A DPI the code will lay out for: Windows reports 96 (100%) to a few hundred; anything else is a failed query.
 pub fn sane_dpi(dpi: u32) -> u32 {
-    if (96..=MAX_SANE_DPI).contains(&dpi) {
-        dpi
-    } else {
-        96
-    }
+    if (96..=MAX_SANE_DPI).contains(&dpi) { dpi } else { 96 }
 }
 
 /// Computes the effective layout DPI for physical monitor `dpi` and user preset `candidate_size`

@@ -1,6 +1,6 @@
-use super::{strip_tone, FirstKeyBodies, FlySeg, MAX_COMBOS};
-use crate::language::zhuyin::fuzzy;
+use super::{FirstKeyBodies, FlySeg, MAX_COMBOS, strip_tone};
 use crate::Lexicon;
+use crate::language::zhuyin::fuzzy;
 use std::collections::{BTreeMap, HashMap};
 
 /// Compact reading reference inside `TonelessIndex`: bit 31 separates colloquial readings
@@ -157,11 +157,7 @@ impl TonelessIndex {
 
     #[inline]
     pub fn max_len(&self, colloq: bool) -> usize {
-        if colloq {
-            self.max_any_len
-        } else {
-            self.max_std_len
-        }
+        if colloq { self.max_any_len } else { self.max_std_len }
     }
 
     #[inline]

@@ -1,7 +1,7 @@
 mod cache;
 
 use self::cache::Cache;
-use crate::tinylm::{cancel, ActiveBackend, BackendFallback, TinyLm, TinyLmError};
+use crate::tinylm::{ActiveBackend, BackendFallback, TinyLm, TinyLmError, cancel};
 use std::arch::x86_64::*;
 use std::path::Path;
 

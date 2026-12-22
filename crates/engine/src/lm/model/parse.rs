@@ -1,5 +1,5 @@
-use super::{IdxTab, Lm, LmLayout, TriSlot, HEADER_V2_LEN, HI_BACK_MIN_DEG, MAGIC_V1, MAGIC_V2, MAX_VOCAB_V2};
-use crate::lm::{le_f64, le_u32, le_u64, LmError};
+use super::{IdxTab, Lm, LmLayout, MAGIC_V1, TriSlot};
+use crate::lm::{LmError, le_u32, le_u64};
 use crate::lmidx::{self, LmIdxError};
 use crate::storage::backing::StagedBytes;
 use crate::storage::sha256::{sha256, sha256_hex};
@@ -59,12 +59,6 @@ impl Lm {
     /// end (`lmidx::check_back`); (4) each weight, by its bits. All validation and hashing run over `TempMapped` before `raw.into_cached()` and
     /// `idx.into_cached()` unmap the temporary mappings and hand the open handles to `BlockFile`.
     pub(super) fn parse_staged_idx(raw: StagedBytes, idx: Option<StagedBytes>) -> Result<Lm, LmError> {
-        if raw.starts_with(MAGIC_V2) {
-            if idx.is_some() {
-                return Err(LmError::Index(LmIdxError::UnsupportedModel));
-            }
-            return Lm::parse_staged_v2(raw);
-        }
         let total_len = raw.len();
         let (
             v,
@@ -117,7 +111,7 @@ impl Lm {
                 let pos = u32::try_from(pos).map_err(|_| LmError::Format)?;
                 match (idx_b, voff_at) {
                     (Some(x), Some(at)) if crate::le32(x, at + 4 * i) != pos => {
-                        return Err(LmError::Index(LmIdxError::Voff))
+                        return Err(LmError::Index(LmIdxError::Voff));
                     }
                     (Some(_), Some(_)) => {}
                     _ => built_voff.push(pos),
@@ -193,7 +187,7 @@ impl Lm {
                 match (idx_b, back_at) {
                     // By the bits: the weight a lookup reads is the one this parse computes, on every platform that builds and reads the file.
                     (Some(x), Some(at)) if crate::le64(x, at + 8 * i) != back.to_bits() => {
-                        return Err(LmError::Index(LmIdxError::CtxBack))
+                        return Err(LmError::Index(LmIdxError::CtxBack));
                     }
                     (Some(_), Some(_)) => {}
                     _ => built_back.push(back),
@@ -240,313 +234,7 @@ impl Lm {
             v,
             c,
             e,
-            layout: LmLayout::V1 { voff, uni_off, ctx_id_off, ctx_tot_off, off_off, nxt_off, cnt_off, ctx_back },
-            classes: None,
-            sha,
-            kn: None,
-            tri_formal: TriSlot::Loaded(None),
-            tri_chat: TriSlot::Loaded(None),
-        })
-    }
-
-    /// Strict zero-allocation parser and validator for Dense `SJLM0002` v2.0 (docs/spec/models.md §3.1).
-    /// Validates the 96-byte header, exact EOF length via checked arithmetic, vocabulary, unigram, dense contexts,
-    /// packed 4-byte edges, overflow tables, and bit-exact `hi_back` (`deg >= 16`) on `&TempMapped` before hashing
-    /// and switching to `BlockFile` + 4 KiB `BlockCache`.
-    fn parse_staged_v2(raw: StagedBytes) -> Result<Lm, LmError> {
-        let (v, c, e_total, n, eos_total, d, layout, sha) = {
-            let b: &[u8] = &raw;
-            if b.len() < HEADER_V2_LEN || &b[..8] != MAGIC_V2 {
-                return Err(LmError::Format);
-            }
-            let v_u32 = le_u32(b, 8);
-            let c_u32 = le_u32(b, 12);
-            let e_u32 = le_u32(b, 16);
-            let flags = le_u32(b, 20);
-            let n = le_u64(b, 24);
-            let eos_total = le_u64(b, 32);
-            let d = le_f64(b, 40);
-            let vocab_bytes_u32 = le_u32(b, 48);
-            let n_ov_uni_u32 = le_u32(b, 52);
-            let n_ov_tot_u32 = le_u32(b, 56);
-            let n_ov_cnt_u32 = le_u32(b, 60);
-            let n_hi_back_u32 = le_u32(b, 64);
-            if flags != 0 || b[68..96].iter().any(|&x| x != 0) {
-                return Err(LmError::Format);
-            }
-            if v_u32 < 2 || (v_u32 as usize) > MAX_VOCAB_V2 {
-                return Err(LmError::Format);
-            }
-            if c_u32 > v_u32
-                || n_ov_uni_u32 > v_u32
-                || n_ov_tot_u32 > c_u32
-                || n_ov_cnt_u32 > e_u32
-                || n_hi_back_u32 > c_u32
-            {
-                return Err(LmError::Format);
-            }
-            if n == 0 || !d.is_finite() || d <= 0.0 {
-                return Err(LmError::Format);
-            }
-
-            // SEC-SJLM2-06: compute exact expected file length in O(1) with checked arithmetic before scanning body or hashing.
-            let add_sec = |acc: u64, count: u64, elem: u64| -> Result<u64, LmError> {
-                count.checked_mul(elem).and_then(|bytes| acc.checked_add(bytes)).ok_or(LmError::Format)
-            };
-            let v64 = v_u32 as u64;
-            let e64 = e_u32 as u64;
-            let vocab_bytes64 = vocab_bytes_u32 as u64;
-            let n_ov_uni64 = n_ov_uni_u32 as u64;
-            let n_ov_tot64 = n_ov_tot_u32 as u64;
-            let n_ov_cnt64 = n_ov_cnt_u32 as u64;
-            let n_hi_back64 = n_hi_back_u32 as u64;
-
-            let mut p = HEADER_V2_LEN as u64;
-            let voff_off64 = p;
-            p = add_sec(p, v64.checked_add(1).ok_or(LmError::Format)?, 4)?;
-            let vocab_off64 = p;
-            p = add_sec(p, vocab_bytes64, 1)?;
-            let uni_low_off64 = p;
-            p = add_sec(p, v64, 1)?;
-            let uni_ov_idx_off64 = p;
-            p = add_sec(p, n_ov_uni64, 4)?;
-            let uni_ov_val_off64 = p;
-            p = add_sec(p, n_ov_uni64, 8)?;
-            let ctx_off_off64 = p;
-            p = add_sec(p, v64.checked_add(1).ok_or(LmError::Format)?, 4)?;
-            let tot_low_off64 = p;
-            p = add_sec(p, v64, 1)?;
-            let tot_ov_idx_off64 = p;
-            p = add_sec(p, n_ov_tot64, 4)?;
-            let tot_ov_val_off64 = p;
-            p = add_sec(p, n_ov_tot64, 8)?;
-            let edges_off64 = p;
-            p = add_sec(p, e64, 4)?;
-            let cnt_ov_idx_off64 = p;
-            p = add_sec(p, n_ov_cnt64, 4)?;
-            let cnt_ov_val_off64 = p;
-            p = add_sec(p, n_ov_cnt64, 4)?;
-            let hi_idx_off64 = p;
-            p = add_sec(p, n_hi_back64, 4)?;
-            let hi_back_off64 = p;
-            p = add_sec(p, n_hi_back64, 8)?;
-
-            if p != b.len() as u64 {
-                return Err(LmError::Format);
-            }
-            let to_usize = |x: u64| usize::try_from(x).map_err(|_| LmError::Format);
-            let v = to_usize(v64)?;
-            let c = to_usize(c_u32 as u64)?;
-            let e_total = to_usize(e64)?;
-            let vocab_bytes = to_usize(vocab_bytes64)?;
-            let n_ov_uni = to_usize(n_ov_uni64)?;
-            let n_ov_tot = to_usize(n_ov_tot64)?;
-            let n_ov_cnt = to_usize(n_ov_cnt64)?;
-            let n_hi_back = to_usize(n_hi_back64)?;
-            let voff_off = to_usize(voff_off64)?;
-            let vocab_off = to_usize(vocab_off64)?;
-            let uni_low_off = to_usize(uni_low_off64)?;
-            let uni_ov_idx_off = to_usize(uni_ov_idx_off64)?;
-            let uni_ov_val_off = to_usize(uni_ov_val_off64)?;
-            let ctx_off_off = to_usize(ctx_off_off64)?;
-            let tot_low_off = to_usize(tot_low_off64)?;
-            let tot_ov_idx_off = to_usize(tot_ov_idx_off64)?;
-            let tot_ov_val_off = to_usize(tot_ov_val_off64)?;
-            let edges_off = to_usize(edges_off64)?;
-            let cnt_ov_idx_off = to_usize(cnt_ov_idx_off64)?;
-            let cnt_ov_val_off = to_usize(cnt_ov_val_off64)?;
-            let hi_idx_off = to_usize(hi_idx_off64)?;
-            let hi_back_off = to_usize(hi_back_off64)?;
-
-            // 1. Vocabulary: voff[0] == 0, voff[V] == vocab_bytes, monotonic bounds before slicing, UTF-8, sentinels, strict order.
-            if le_u32(b, voff_off) != 0 || le_u32(b, voff_off + 4 * v) as usize != vocab_bytes {
-                return Err(LmError::Format);
-            }
-            let mut prev_word: Option<&[u8]> = None;
-            for i in 0..v {
-                let s = le_u32(b, voff_off + 4 * i) as usize;
-                let e = le_u32(b, voff_off + 4 * (i + 1)) as usize;
-                // SEC-SJLM2-01: bounds check before slicing vocab_data.
-                if s > e || e > vocab_bytes {
-                    return Err(LmError::Format);
-                }
-                let wb = &b[vocab_off + s..vocab_off + e];
-                std::str::from_utf8(wb).map_err(|_| LmError::Format)?;
-                match i {
-                    0 => {
-                        if wb != b"<s>" {
-                            return Err(LmError::Format);
-                        }
-                    }
-                    1 => {
-                        if wb != b"</s>" {
-                            return Err(LmError::Format);
-                        }
-                    }
-                    _ => {
-                        // SEC-SJLM2-09: reject duplicate sentinel tokens in vocab[2..].
-                        if wb == b"<s>" || wb == b"</s>" {
-                            return Err(LmError::Format);
-                        }
-                        if let Some(prev) = prev_word {
-                            if wb <= prev {
-                                return Err(LmError::Format);
-                            }
-                        }
-                        prev_word = Some(wb);
-                    }
-                }
-            }
-
-            // 2. Unigram: uni_low[0..2] == 0, exact 1:1 cursor match with uni_ov_idx / uni_ov_val >= 255.
-            if b[uni_low_off] != 0 || b[uni_low_off + 1] != 0 {
-                return Err(LmError::Format);
-            }
-            let mut p_uni = 0usize;
-            for v_id in 0..v {
-                if b[uni_low_off + v_id] == 255 {
-                    if p_uni >= n_ov_uni || le_u32(b, uni_ov_idx_off + 4 * p_uni) as usize != v_id {
-                        return Err(LmError::Format);
-                    }
-                    if le_u64(b, uni_ov_val_off + 8 * p_uni) < 255 {
-                        return Err(LmError::Format);
-                    }
-                    p_uni += 1;
-                }
-            }
-            if p_uni != n_ov_uni {
-                return Err(LmError::Format);
-            }
-
-            // 3. Dense contexts, 4-byte packed edges, overflow tables, and bit-exact hi_back (deg >= 16).
-            if le_u32(b, ctx_off_off) != 0 || le_u32(b, ctx_off_off + 4 * v) as usize != e_total {
-                return Err(LmError::Format);
-            }
-            if le_u32(b, ctx_off_off + 4) != le_u32(b, ctx_off_off + 8) {
-                return Err(LmError::Format);
-            }
-            let mut seen_c = 0usize;
-            let mut p_tot = 0usize;
-            let mut p_cnt = 0usize;
-            let mut p_hi = 0usize;
-            for v_id in 0..v {
-                let lo = le_u32(b, ctx_off_off + 4 * v_id) as usize;
-                let hi = le_u32(b, ctx_off_off + 4 * (v_id + 1)) as usize;
-                // SEC-SJLM2-01: bounds check before indexing edges.
-                if lo > hi || hi > e_total {
-                    return Err(LmError::Format);
-                }
-                let deg = hi - lo;
-                let tl = b[tot_low_off + v_id];
-                if deg == 0 {
-                    if tl != 0 {
-                        return Err(LmError::Format);
-                    }
-                    continue;
-                }
-                seen_c += 1;
-                if tl == 0 {
-                    return Err(LmError::Format);
-                }
-                let tot = if tl == 255 {
-                    if p_tot >= n_ov_tot || le_u32(b, tot_ov_idx_off + 4 * p_tot) as usize != v_id {
-                        return Err(LmError::Format);
-                    }
-                    let val = le_u64(b, tot_ov_val_off + 8 * p_tot);
-                    if val < 255 {
-                        return Err(LmError::Format);
-                    }
-                    p_tot += 1;
-                    val
-                } else {
-                    tl as u64
-                };
-
-                let mut prev_w = 0u32;
-                let mut cnt_sum = 0u64;
-                let mut kept_sum = 0.0f64;
-                for e_idx in lo..hi {
-                    let packed = le_u32(b, edges_off + 4 * e_idx);
-                    let w_id = packed & 0x00FF_FFFF;
-                    let c_low = (packed >> 24) as u8;
-                    if w_id as usize >= v || (e_idx > lo && w_id <= prev_w) || c_low == 0 {
-                        return Err(LmError::Format);
-                    }
-                    prev_w = w_id;
-                    let cnt = if c_low == 255 {
-                        if p_cnt >= n_ov_cnt || le_u32(b, cnt_ov_idx_off + 4 * p_cnt) as usize != e_idx {
-                            return Err(LmError::Format);
-                        }
-                        let val = le_u32(b, cnt_ov_val_off + 4 * p_cnt);
-                        if val < 255 {
-                            return Err(LmError::Format);
-                        }
-                        p_cnt += 1;
-                        val
-                    } else {
-                        c_low as u32
-                    };
-                    // SEC-SJLM2-04: checked_add on cnt_sum and strict left-to-right non-FMA summation.
-                    cnt_sum = cnt_sum.checked_add(cnt as u64).ok_or(LmError::Format)?;
-                    kept_sum += (cnt as f64) - d;
-                }
-                if cnt_sum > tot {
-                    return Err(LmError::Format);
-                }
-                let back = 1.0 - kept_sum / (tot as f64);
-                // SEC-SJLM2-04: require finite backoff for every non-empty context (deg < 16 and deg >= 16).
-                if !back.is_finite() {
-                    return Err(LmError::Format);
-                }
-                if deg >= HI_BACK_MIN_DEG {
-                    if p_hi >= n_hi_back || le_u32(b, hi_idx_off + 4 * p_hi) as usize != v_id {
-                        return Err(LmError::Format);
-                    }
-                    let got_back = le_f64(b, hi_back_off + 8 * p_hi);
-                    if got_back.to_bits() != back.to_bits() {
-                        return Err(LmError::Format);
-                    }
-                    p_hi += 1;
-                }
-            }
-            if seen_c != c || p_tot != n_ov_tot || p_cnt != n_ov_cnt || p_hi != n_hi_back {
-                return Err(LmError::Format);
-            }
-
-            // SEC-SJLM2-06: compute SHA-256 only after all validations pass.
-            let sha = sha256_hex(b);
-            let layout = LmLayout::V2 {
-                voff_off,
-                vocab_off,
-                vocab_bytes,
-                uni_low_off,
-                uni_ov_idx_off,
-                uni_ov_val_off,
-                n_ov_uni,
-                ctx_off_off,
-                tot_low_off,
-                tot_ov_idx_off,
-                tot_ov_val_off,
-                n_ov_tot,
-                edges_off,
-                cnt_ov_idx_off,
-                cnt_ov_val_off,
-                n_ov_cnt,
-                hi_idx_off,
-                hi_back_off,
-                n_hi_back,
-            };
-            (v, c, e_total, n, eos_total, d, layout, sha)
-        };
-        Ok(Lm {
-            raw: raw.into_cached(),
-            n,
-            d,
-            p_eos: eos_total as f64 / n as f64,
-            v,
-            c,
-            e: e_total,
-            layout,
+            layout: LmLayout { voff, uni_off, ctx_id_off, ctx_tot_off, off_off, nxt_off, cnt_off, ctx_back },
             classes: None,
             sha,
             kn: None,

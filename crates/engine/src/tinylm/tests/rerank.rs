@@ -1,11 +1,11 @@
-use super::fixtures::{mia, random_file, random_file_with_vocab, rnd, strs, test_cands, tiny_colloquial, Store, MIA};
+use super::fixtures::{MIA, Store, mia, random_file, random_file_with_vocab, rnd, strs, test_cands, tiny_colloquial};
+use crate::ManualSet;
 use crate::learn::SENTINEL;
 use crate::lm::{Profile, SinitLayer};
 use crate::tinylm::{
-    broken_curated_counts, manual_mask, pick, pick_masked, pick_masked_penalized, Learning, RerankLevel, TinyLm,
-    TinyLmError, MAX_DELTA, TOPK,
+    Learning, MAX_DELTA, RerankLevel, TOPK, TinyLm, TinyLmError, broken_curated_counts, manual_mask, pick, pick_masked,
+    pick_masked_penalized,
 };
-use crate::ManualSet;
 
 /// docs/spec/decoder.md §7, test 1: when the first candidate holds a manual word on its syllables, the candidates that do not hold it
 /// there are masked; a manual word the first candidate does not hold protects nothing; the word on other syllables of the stretch is not "held".
@@ -108,11 +108,7 @@ fn pick_before_sinit(ng: &[f64], ll: &[f64], alpha: f64, tau: f64, delta: f64, m
             (best, best_s) = (i, s);
         }
     }
-    if best_s - s0 >= delta {
-        best
-    } else {
-        0
-    }
+    if best_s - s0 >= delta { best } else { 0 }
 }
 
 /// docs/spec/learning.md §13.4: with `learn` empty, all 0, or any constant (the term is relative to the first candidate), the choice is the one before the term,
@@ -388,27 +384,27 @@ fn rerank_confident_skip_and_with_ll_equivalence() {
 
     let tau = chat.1;
     assert_eq!(m.rerank(&[0.0, -tau, -5.0], &cands[..3], "", chat, &[], &Default::default()).unwrap(), (0, None));
-    assert!(m
-        .rerank(&[0.0, -(tau - 1e-9), -5.0], &cands[..3], "", chat, &[], &Default::default())
-        .unwrap()
-        .1
-        .is_some());
+    assert!(
+        m.rerank(&[0.0, -(tau - 1e-9), -5.0], &cands[..3], "", chat, &[], &Default::default()).unwrap().1.is_some()
+    );
     assert!(m.rerank(&[f64::NAN, -5.0], &cands[..2], "", chat, &[], &Default::default()).unwrap().1.is_some());
     assert!(m.rerank(&[0.0, f64::NAN], &cands[..2], "", chat, &[], &Default::default()).unwrap().1.is_some());
-    assert!(m
-        .rerank(&[0.0, -10.0], &cands[..2], "", (0.7, f64::INFINITY, 0.0), &[], &Default::default())
-        .unwrap()
-        .1
-        .is_some());
+    assert!(
+        m.rerank(&[0.0, -10.0], &cands[..2], "", (0.7, f64::INFINITY, 0.0), &[], &Default::default())
+            .unwrap()
+            .1
+            .is_some()
+    );
     assert_eq!(
         m.rerank(&[0.0, -2.5, -3.0], &cands[..3], "", chat, &[false, true, false], &Default::default()).unwrap(),
         (0, None)
     );
-    assert!(m
-        .rerank(&[0.0, -1.5, -3.0], &cands[..3], "", chat, &[false, true, false], &Default::default())
-        .unwrap()
-        .1
-        .is_some());
+    assert!(
+        m.rerank(&[0.0, -1.5, -3.0], &cands[..3], "", chat, &[false, true, false], &Default::default())
+            .unwrap()
+            .1
+            .is_some()
+    );
 }
 
 #[test]
@@ -502,8 +498,8 @@ fn rerank_colloquial_skip_eff_tau_too_long_sinit_and_with_ll() {
         .unwrap(),
         (0, None)
     );
-    assert!(m
-        .rerank_colloquial(
+    assert!(
+        m.rerank_colloquial(
             &[0.0, -(2.0 - 1e-9)],
             &cands,
             &words_finite,
@@ -515,11 +511,12 @@ fn rerank_colloquial_skip_eff_tau_too_long_sinit_and_with_ll() {
         )
         .unwrap()
         .1
-        .is_some());
+        .is_some()
+    );
 
     // Non-finite col falls back to plain.tau = 4.0.
-    assert!(m
-        .rerank_colloquial(
+    assert!(
+        m.rerank_colloquial(
             &[0.0, -2.5],
             &cands,
             &words_nonfinite,
@@ -531,7 +528,8 @@ fn rerank_colloquial_skip_eff_tau_too_long_sinit_and_with_ll() {
         )
         .unwrap()
         .1
-        .is_some());
+        .is_some()
+    );
     assert_eq!(
         m.rerank_colloquial(
             &[0.0, -4.0],
@@ -594,11 +592,12 @@ fn rerank_colloquial_skip_eff_tau_too_long_sinit_and_with_ll() {
         TinyLmError::TooLong
     );
     let learn = Learning { layer: SinitLayer::Fine, scale: 1.0, b: vec![0.0, 1.0] };
-    assert!(m
-        .rerank_colloquial(&[0.0, -5.0], &cands, &words_finite, "", &co, RerankLevel::Standard, &[], &learn)
-        .unwrap()
-        .1
-        .is_some());
+    assert!(
+        m.rerank_colloquial(&[0.0, -5.0], &cands, &words_finite, "", &co, RerankLevel::Standard, &[], &learn)
+            .unwrap()
+            .1
+            .is_some()
+    );
 }
 
 /// PROP-3AB-RERANK-PRED: `stretch_skips_confident` says "skip" exactly when `rerank` / `rerank_colloquial` return `Ok((0, None))` (no forward pass),

@@ -1,8 +1,8 @@
 use super::packs::{pack_row_site, read_packs_split, stream_packs_into_layer};
 use super::{
-    join_overlays, load_file_name, read_file, stream_lines, EngineError, LoadError, LoadSource, LEXICON_BIN,
-    LEXICON_BIN_FILE, NAMES_FILE, PACK_FILES, PACK_PROTECT_SUFFIX, PREDIDX_BIN, PREDIDX_BIN_FILE, RERANK_PROTECT_FILE,
-    VARIANT_ORDER_FILE,
+    EngineError, LEXICON_BIN, LEXICON_BIN_FILE, LoadError, LoadSource, NAMES_FILE, PACK_FILES, PACK_PROTECT_SUFFIX,
+    PREDIDX_BIN, PREDIDX_BIN_FILE, RERANK_PROTECT_FILE, VARIANT_ORDER_FILE, join_overlays, load_file_name, read_file,
+    stream_lines,
 };
 use crate::lm::{CappedLexicon, Demote, Lm};
 use crate::storage::backing::AssetMode;
@@ -189,14 +189,14 @@ fn load_lexicon_over(
             (&extra_rows, OverlayLayer::Extra),
         ])
         .map_err(|e| {
-            if let (crate::Error::LayerColloqRow { row }, Some((dir, mask))) = (&e, packs) {
-                if let Some((file, k)) = pack_row_site(dir, mask, *row) {
-                    return LoadError::Parse {
-                        source: LoadSource::PackDir,
-                        file: file.into(),
-                        detail: format!("{e} (row {k} of this pack file)"),
-                    };
-                }
+            if let (crate::Error::LayerColloqRow { row }, Some((dir, mask))) = (&e, packs)
+                && let Some((file, k)) = pack_row_site(dir, mask, *row)
+            {
+                return LoadError::Parse {
+                    source: LoadSource::PackDir,
+                    file: file.into(),
+                    detail: format!("{e} (row {k} of this pack file)"),
+                };
             }
             LoadError::Parse { source: LoadSource::DataDirRoot, file: load_file_name(data_dir), detail: e.to_string() }
         })?;
@@ -262,14 +262,14 @@ pub(crate) fn load_lexicon_engine(
         None => Ok(core.core_view()),
     };
     let lex = lex_res.map_err(|e| {
-        if let (crate::Error::LayerColloqRow { row }, Some((dir, mask))) = (&e, packs) {
-            if let Some((file, k)) = pack_row_site(dir, mask, *row) {
-                return LoadError::Parse {
-                    source: LoadSource::PackDir,
-                    file: file.into(),
-                    detail: format!("{e} (row {k} of this pack file)"),
-                };
-            }
+        if let (crate::Error::LayerColloqRow { row }, Some((dir, mask))) = (&e, packs)
+            && let Some((file, k)) = pack_row_site(dir, mask, *row)
+        {
+            return LoadError::Parse {
+                source: LoadSource::PackDir,
+                file: file.into(),
+                detail: format!("{e} (row {k} of this pack file)"),
+            };
         }
         LoadError::Parse { source: LoadSource::DataDirRoot, file: load_file_name(data_dir), detail: e.to_string() }
     })?;

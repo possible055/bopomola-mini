@@ -1,9 +1,9 @@
+use crate::Lexicon;
 use crate::lm::{Lm, LmError, Profile};
 use crate::storage::backing::AssetMode;
 use crate::tinylm::rerank::learning::Learning;
 use crate::tinylm::rerank::selection::pick_masked_penalized;
-use crate::tinylm::{valid_params, RerankLevel, TinyLm, TinyLmError, TOPK};
-use crate::Lexicon;
+use crate::tinylm::{RerankLevel, TOPK, TinyLm, TinyLmError, valid_params};
 use std::collections::HashSet;
 use std::fmt;
 use std::io::BufRead;

@@ -1,8 +1,8 @@
 use crate::com::service::keyboard::pending::{
-    classify_cand_action_pending, process_pending_timer_reap, CandPendingAction, Outcome, PendingKeyMeta,
-    RealPendingKeyPort, TimerReapOutcome,
+    CandPendingAction, Outcome, PendingKeyMeta, RealPendingKeyPort, TimerReapOutcome, classify_cand_action_pending,
+    process_pending_timer_reap,
 };
-use crate::com::service::{ctx_id, TextService_Impl};
+use crate::com::service::{TextService_Impl, ctx_id};
 use crate::com::settings_launch;
 use crate::document::doc::{self, CompSlot};
 use crate::document::layout_retry::CompAnchorCache;
@@ -17,7 +17,7 @@ use bopomola_protocol::Out;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows::Win32::UI::TextServices::{
-    ITfComposition, ITfCompositionSink, ITfCompositionSink_Impl, ITfContext, GUID_PROP_ATTRIBUTE,
+    GUID_PROP_ATTRIBUTE, ITfComposition, ITfCompositionSink, ITfCompositionSink_Impl, ITfContext,
 };
 use windows_core::{IUnknownImpl, Ref, Result};
 
@@ -134,10 +134,10 @@ impl TextService_Impl {
                         CandPendingAction::Proceed => {}
                     }
                 }
-                if let cand::CandAction::Expand { vertical: true } = action {
-                    if client::config().is_none_or(|c| c.key_scheme != 1) {
-                        return;
-                    }
+                if let cand::CandAction::Expand { vertical: true } = action
+                    && client::config().is_none_or(|c| c.key_scheme != 1)
+                {
+                    return;
                 }
                 self.poller.borrow_mut().key();
                 self.invalidate_presentation();
@@ -273,11 +273,7 @@ impl TextService_Impl {
             let Ok(done) = pcomposition.ok() else { return Ok(()) };
             let open = {
                 let mut slot = self.comp.borrow_mut();
-                if slot.as_ref().is_some_and(|c| same_com_identity(&c.composition, done)) {
-                    slot.take()
-                } else {
-                    None
-                }
+                if slot.as_ref().is_some_and(|c| same_com_identity(&c.composition, done)) { slot.take() } else { None }
             };
             if let Some(c) = open {
                 self.clear_null_focus_defer();

@@ -1,4 +1,4 @@
-use super::state::{CapSnap, Fixed, CAP_BUFFER, CAP_EDGE, CAP_WINDOW_NO_MODEL};
+use super::state::{CAP_BUFFER, CAP_EDGE, CAP_WINDOW_NO_MODEL, CapSnap, Fixed};
 use crate::engine::{Engine, EngineError, Output};
 
 impl Engine {

@@ -116,18 +116,18 @@ impl MockPipe {
     }
 
     fn escape(&mut self, slot: &mut Option<ConnState>) {
-        if let Some(core) = slot.as_mut() {
-            if escape_pending_key_conn(core) {
-                *slot = None;
-            }
+        if let Some(core) = slot.as_mut()
+            && escape_pending_key_conn(core)
+        {
+            *slot = None;
         }
     }
 
     fn transfer_to_late(&mut self, slot: &mut Option<ConnState>) {
-        if let Some(core) = slot.as_mut() {
-            if transfer_pending_to_late_conn(core) {
-                *slot = None;
-            }
+        if let Some(core) = slot.as_mut()
+            && transfer_pending_to_late_conn(core)
+        {
+            *slot = None;
         }
     }
 

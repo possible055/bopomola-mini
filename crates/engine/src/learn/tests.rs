@@ -285,14 +285,14 @@ fn reading_index_preserves_syllable_boundaries() {
 fn gen_increments_on_halve_new_and_ignores_miss() {
     let mut l = Learner::default();
     let r = vec!["ㄋㄧˇ".to_string(), "ㄏㄠˋ".to_string()];
-    let g0 = l.gen();
+    let g0 = l.generation();
     assert!(l.halve_new(&r, "你號", 20_000).is_none());
-    assert_eq!(l.gen(), g0);
+    assert_eq!(l.generation(), g0);
     l.learn_new(&r, "你號", 20_000);
-    let g1 = l.gen();
+    let g1 = l.generation();
     assert_ne!(g1, g0);
     assert!(l.halve_new(&r, "你號", 20_000).is_some());
-    let g2 = l.gen();
+    let g2 = l.generation();
     assert_ne!(g2, g1);
 }
 

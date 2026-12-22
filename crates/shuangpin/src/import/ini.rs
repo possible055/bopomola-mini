@@ -11,10 +11,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::pinyin_table::{
-    is_valid_final, lookup_pinyin_syllable, normalize_pinyin_token, pinyin_initial_to_bopo, CANONICAL_SYLLABLES,
-    MANDARIN_INITIALS,
+    CANONICAL_SYLLABLES, MANDARIN_INITIALS, is_valid_final, lookup_pinyin_syllable, normalize_pinyin_token,
+    pinyin_initial_to_bopo,
 };
-use crate::scheme::{check_line_limits, SchemeError, ShuangpinScheme};
+use crate::scheme::{SchemeError, ShuangpinScheme, check_line_limits};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Section {
@@ -53,11 +53,7 @@ fn parse_ini_second_key(raw: &str) -> Result<char, SchemeError> {
         return Err(SchemeError::Invalid);
     }
     let lower = c.to_ascii_lowercase();
-    if lower.is_ascii_lowercase() || lower == ';' {
-        Ok(lower)
-    } else {
-        Err(SchemeError::Invalid)
-    }
+    if lower.is_ascii_lowercase() || lower == ';' { Ok(lower) } else { Err(SchemeError::Invalid) }
 }
 
 fn parse_ini_pair(raw: &str) -> Result<(char, char), SchemeError> {
@@ -155,10 +151,10 @@ pub(crate) fn parse_ini(text: &str) -> Result<ShuangpinScheme, SchemeError> {
                 if py == "y" || py == "w" {
                     zero_starts.insert(key);
                 } else if let Some(bopo) = pinyin_initial_to_bopo(&py) {
-                    if let Some(prev) = key_to_bopo.insert(key, bopo) {
-                        if prev != bopo {
-                            return Err(SchemeError::Invalid);
-                        }
+                    if let Some(prev) = key_to_bopo.insert(key, bopo)
+                        && prev != bopo
+                    {
+                        return Err(SchemeError::Invalid);
                     }
                 } else {
                     return Err(SchemeError::Invalid);
@@ -209,10 +205,10 @@ pub(crate) fn parse_ini(text: &str) -> Result<ShuangpinScheme, SchemeError> {
         if py.len() == 1 && !py_init_to_key.contains_key(py) {
             let key = py.as_bytes()[0] as char;
             py_init_to_key.insert(py.to_string(), key);
-            if let Some(prev) = key_to_bopo.insert(key, bopo) {
-                if prev != bopo {
-                    return Err(SchemeError::Invalid);
-                }
+            if let Some(prev) = key_to_bopo.insert(key, bopo)
+                && prev != bopo
+            {
+                return Err(SchemeError::Invalid);
             }
         }
     }

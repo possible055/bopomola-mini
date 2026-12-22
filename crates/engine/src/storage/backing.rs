@@ -1,6 +1,6 @@
 use crate::storage::block_cache::{BlockFile, IO_PANIC_MSG};
-use crate::storage::mmap::{open_regular_file, StagedMapped};
 pub(crate) use crate::storage::mmap::{MapError, TempMapped};
+use crate::storage::mmap::{StagedMapped, open_regular_file};
 use crate::storage::sha256::sha256_hex;
 use std::cmp::Ordering;
 use std::fs::File;
@@ -279,31 +279,6 @@ impl MappedBytes {
         }
         match self {
             MappedBytes::Cached(bf) => bf.binary_search_u32_le(base_off, n, target),
-            MappedBytes::Mem(_) => unreachable!(),
-        }
-    }
-
-    #[inline]
-    pub(crate) fn binary_search_u32_low24_le(
-        &self,
-        base_off: usize,
-        n: usize,
-        target: u32,
-    ) -> Result<(usize, u8), usize> {
-        if let Some(v) = self.bytes() {
-            let bytes = n.checked_mul(4).unwrap_or_else(|| panic!("{IO_PANIC_MSG}"));
-            let end = base_off.checked_add(bytes).unwrap_or_else(|| panic!("{IO_PANIC_MSG}"));
-            if end > v.len() {
-                panic!("{IO_PANIC_MSG}");
-            }
-            let chunks = v[base_off..end].as_chunks::<4>().0;
-            return match chunks.binary_search_by_key(&target, |&c| u32::from_le_bytes([c[0], c[1], c[2], 0])) {
-                Ok(i) => Ok((i, chunks[i][3])),
-                Err(i) => Err(i),
-            };
-        }
-        match self {
-            MappedBytes::Cached(bf) => bf.binary_search_u32_low24_le(base_off, n, target),
             MappedBytes::Mem(_) => unreachable!(),
         }
     }

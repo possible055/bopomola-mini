@@ -2,15 +2,15 @@ use crate::guard;
 use crate::guids::UI_ELEMENT_CAND;
 use crate::tsf::{com_identity_key, same_com_identity};
 use std::cell::RefCell;
-use windows::core::{BOOL, BSTR, GUID};
 use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_NOTIMPL, E_POINTER, HWND, TRUE};
 use windows::Win32::UI::TextServices::{
-    ITfCandidateListUIElement, ITfCandidateListUIElement_Impl, ITfDocumentMgr, ITfUIElement, ITfUIElementMgr,
-    ITfUIElement_Impl, TF_CLUIE_COUNT, TF_CLUIE_CURRENTPAGE, TF_CLUIE_DOCUMENTMGR, TF_CLUIE_PAGEINDEX,
+    ITfCandidateListUIElement, ITfCandidateListUIElement_Impl, ITfDocumentMgr, ITfUIElement, ITfUIElement_Impl,
+    ITfUIElementMgr, TF_CLUIE_COUNT, TF_CLUIE_CURRENTPAGE, TF_CLUIE_DOCUMENTMGR, TF_CLUIE_PAGEINDEX,
     TF_CLUIE_SELECTION, TF_CLUIE_STRING,
 };
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer, USER_TIMER_MINIMUM};
-use windows_core::{implement, ComObject, Error, Result};
+use windows::core::{BOOL, BSTR, GUID};
+use windows_core::{ComObject, Error, Result, implement};
 
 /// `TF_INVALID_UIELEMENTID` (`msctf.h`, `(DWORD)-1`).
 pub const TF_INVALID_UIELEMENTID: u32 = u32::MAX;
@@ -338,14 +338,14 @@ struct Active {
 
 struct HideLater {
     /// Monotonic generation bumped on every `show` / `BeginUIElement` / `hide_now` / `destroy`.
-    gen: u64,
+    generation: u64,
     /// Active HWND-independent `SetTimer(None, ...)` ID, the generation it was scheduled for, and D2D hide hook.
     pending: Option<(usize, u64, fn())>,
 }
 
 thread_local! {
     static ACTIVE: RefCell<Option<Active>> = const { RefCell::new(None) };
-    static HIDE_LATER: RefCell<HideLater> = const { RefCell::new(HideLater { gen: 0, pending: None }) };
+    static HIDE_LATER: RefCell<HideLater> = const { RefCell::new(HideLater { generation: 0, pending: None }) };
 }
 
 /// Bumps the monotonic `hide_later` generation and cancels any pending `SetTimer(None, ...)`.
@@ -353,7 +353,7 @@ pub fn bump_hide_gen_and_cancel() {
     let old_timer = HIDE_LATER
         .try_with(|cell| {
             cell.try_borrow_mut().ok().and_then(|mut h| {
-                h.gen = h.gen.wrapping_add(1);
+                h.generation = h.generation.wrapping_add(1);
                 h.pending.take().map(|(id, _, _)| id)
             })
         })
@@ -374,11 +374,11 @@ pub fn schedule_hide_later(d2d_hide: fn()) {
     let _ = HIDE_LATER.try_with(|cell| {
         let Ok(mut h) = cell.try_borrow_mut() else { return };
         let existing = h.pending.map_or(0, |(id, _, _)| id);
-        let gen = h.gen;
+        let generation = h.generation;
         // SAFETY: HWND-independent thread timer (`SetTimer(None, ...)`); procedure is wrapped in `guard::run`.
         let id = unsafe { SetTimer(None, existing, USER_TIMER_MINIMUM, Some(hide_later_timer_proc)) };
         if id != 0 {
-            h.pending = Some((id, gen, d2d_hide));
+            h.pending = Some((id, generation, d2d_hide));
         }
     });
 }
@@ -396,7 +396,7 @@ unsafe extern "system" fn hide_later_timer_proc(_hwnd: HWND, _msg: u32, id: usiz
                     cell.try_borrow_mut().ok().and_then(|mut h| match h.pending {
                         Some((tid, scheduled_gen, cb)) if tid == id => {
                             h.pending = None;
-                            (scheduled_gen == h.gen).then_some(cb)
+                            (scheduled_gen == h.generation).then_some(cb)
                         }
                         _ => None,
                     })
@@ -423,10 +423,10 @@ pub fn has_active() -> bool {
 /// (safe to invoke inside an edit session such as `OnCompositionTerminated` or `PollSession::give_up`, W8-04).
 pub fn clear_cache_now() {
     let _ = ACTIVE.try_with(|cell| {
-        if let Ok(g) = cell.try_borrow() {
-            if let Some(active) = g.as_ref() {
-                active.elem.clear_cache();
-            }
+        if let Ok(g) = cell.try_borrow()
+            && let Some(active) = g.as_ref()
+        {
+            active.elem.clear_cache();
         }
     });
 }
@@ -521,11 +521,7 @@ pub fn update_or_begin(
             *g = Some(Active { mgr: mgr.clone(), elem, elem_id, host_hides_d2d });
         }
     });
-    if host_hides_d2d {
-        Decision::HostDraws
-    } else {
-        Decision::DrawD2D
-    }
+    if host_hides_d2d { Decision::HostDraws } else { Decision::DrawD2D }
 }
 
 /// For tests: clones the currently active `ITfCandidateListUIElement` COM reference (if any).

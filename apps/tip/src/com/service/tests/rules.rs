@@ -1,5 +1,5 @@
-use crate::com::service::keyboard::rules::*;
 use crate::com::service::TextService;
+use crate::com::service::keyboard::rules::*;
 use crate::com::timers;
 use crate::input::keys::{self, Mods};
 use crate::input::shift_tap::IdleModeHintTracker;
@@ -156,11 +156,7 @@ impl ToggleDocModePort for MockToggleDocPort {
     }
     fn sync_write_set_ascii(&mut self, new_on: bool) -> std::result::Result<(), ()> {
         self.set_ascii_calls.push(new_on);
-        if self.sync_write_ok {
-            Ok(())
-        } else {
-            Err(())
-        }
+        if self.sync_write_ok { Ok(()) } else { Err(()) }
     }
     fn on_toggle_shown(&mut self) {
         self.toggle_shown_calls += 1;

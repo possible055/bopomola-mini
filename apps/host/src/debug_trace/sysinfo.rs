@@ -81,11 +81,7 @@ pub fn sample_thread_cpu() -> ThreadCpu {
         (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
     // SAFETY: current-thread pseudo handle with POD output structs.
     let ok = unsafe { GetThreadTimes(GetCurrentThread(), &mut cr, &mut ex, &mut kr, &mut us) }.is_ok();
-    if ok {
-        ThreadCpu { user_us: filetime_to_us(us), kernel_us: filetime_to_us(kr) }
-    } else {
-        ThreadCpu::default()
-    }
+    if ok { ThreadCpu { user_us: filetime_to_us(us), kernel_us: filetime_to_us(kr) } } else { ThreadCpu::default() }
 }
 
 pub fn current_tid() -> u32 {

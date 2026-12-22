@@ -152,12 +152,12 @@ pub(crate) fn kill(flags: &ArmedFlags, kind: TimerKind) -> bool {
     }
     mark_touched();
     let _ = TIMERS.try_with(|cell| {
-        if let Ok(mut slots) = cell.try_borrow_mut() {
-            if let Some((id, _)) = slots[kind as usize].take() {
-                // SAFETY: a thread timer set by this thread.
-                unsafe {
-                    let _ = KillTimer(None, id);
-                }
+        if let Ok(mut slots) = cell.try_borrow_mut()
+            && let Some((id, _)) = slots[kind as usize].take()
+        {
+            // SAFETY: a thread timer set by this thread.
+            unsafe {
+                let _ = KillTimer(None, id);
             }
         }
     });

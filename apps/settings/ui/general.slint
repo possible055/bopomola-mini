@@ -1,11 +1,12 @@
-import { ComboBox } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import {
     PageScroll,
     PageHeader,
     SectionCard,
     RowDivider,
+    SubGroup,
     SettingRow,
+    ComboBox,
     M3Switch,
     FilterChip,
     ActionButton,
@@ -257,60 +258,56 @@ export component GeneralPage inherits PageScroll {
             }
         }
 
-        RowDivider { indented: true; }
-
-        SettingRow {
-            title: "未完成音節顯示原始按鍵";
-            subtitle: "限標準注音且未開簡碼";
-            indented: true;
-            enabled: root.layout-idx == 0 && root.english && !root.abbreviation;
-
-            M3Switch {
+        SubGroup {
+            SettingRow {
+                title: "未完成音節顯示原始按鍵";
+                subtitle: "限標準注音且未開簡碼";
                 enabled: root.layout-idx == 0 && root.english && !root.abbreviation;
-                checked <=> root.english-raw-preedit;
-                toggled => { root.set-bool("english_raw_preedit", root.english-raw-preedit); }
+
+                M3Switch {
+                    enabled: root.layout-idx == 0 && root.english && !root.abbreviation;
+                    checked <=> root.english-raw-preedit;
+                    toggled => { root.set-bool("english_raw_preedit", root.english-raw-preedit); }
+                }
             }
-        }
 
-        RowDivider { indented: true; }
+            RowDivider {}
 
-        SettingRow {
-            title: "依按鍵順序判斷英文";
-            indented: true;
-            enabled: root.layout-idx == 0 && root.english && !root.abbreviation;
-
-            M3Switch {
+            SettingRow {
+                title: "依按鍵順序判斷英文";
                 enabled: root.layout-idx == 0 && root.english && !root.abbreviation;
-                checked <=> root.english-key-order;
-                toggled => { root.set-bool("english_key_order", root.english-key-order); }
+
+                M3Switch {
+                    enabled: root.layout-idx == 0 && root.english && !root.abbreviation;
+                    checked <=> root.english-key-order;
+                    toggled => { root.set-bool("english_key_order", root.english-key-order); }
+                }
             }
-        }
 
-        RowDivider { indented: true; }
+            RowDivider {}
 
-        SettingRow {
-            title: "快打時鍵序顛倒不當英文";
-            indented: true;
-            enabled: root.layout-idx == 0 && root.english && !root.abbreviation;
-
-            M3Switch {
+            SettingRow {
+                title: "快打時鍵序顛倒不當英文";
                 enabled: root.layout-idx == 0 && root.english && !root.abbreviation;
-                checked <=> root.english-reversal-guard;
-                toggled => { root.set-bool("english_reversal_guard", root.english-reversal-guard); }
+
+                M3Switch {
+                    enabled: root.layout-idx == 0 && root.english && !root.abbreviation;
+                    checked <=> root.english-reversal-guard;
+                    toggled => { root.set-bool("english_reversal_guard", root.english-reversal-guard); }
+                }
             }
-        }
 
-        RowDivider { indented: true; }
+            RowDivider {}
 
-        SettingRow {
-            title: "重複打同一個位置算英文";
-            indented: true;
-            enabled: root.layout-idx == 0 && root.english && !root.abbreviation;
-
-            M3Switch {
+            SettingRow {
+                title: "重複打同一個位置算英文";
                 enabled: root.layout-idx == 0 && root.english && !root.abbreviation;
-                checked <=> root.english-overwrite;
-                toggled => { root.set-bool("english_overwrite", root.english-overwrite); }
+
+                M3Switch {
+                    enabled: root.layout-idx == 0 && root.english && !root.abbreviation;
+                    checked <=> root.english-overwrite;
+                    toggled => { root.set-bool("english_overwrite", root.english-overwrite); }
+                }
             }
         }
     }
@@ -327,19 +324,18 @@ export component GeneralPage inherits PageScroll {
             }
         }
 
-        RowDivider { indented: true; }
-
-        SettingRow {
-            title: "切換用 Shift 鍵";
-            indented: true;
-            enabled: root.shift-toggle;
-
-            ComboBox {
-                width: Theme.combo-width;
+        SubGroup {
+            SettingRow {
+                title: "切換用 Shift 鍵";
                 enabled: root.shift-toggle;
-                model: ["左右皆可", "僅右 Shift", "僅左 Shift"];
-                current-index <=> root.shift-side-idx;
-                selected(_) => { root.set-int("shift_side", root.shift-side-idx); }
+
+                ComboBox {
+                    width: Theme.combo-width;
+                    enabled: root.shift-toggle;
+                    model: ["左右皆可", "僅右 Shift", "僅左 Shift"];
+                    current-index <=> root.shift-side-idx;
+                    selected(_) => { root.set-int("shift_side", root.shift-side-idx); }
+                }
             }
         }
 

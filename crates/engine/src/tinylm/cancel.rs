@@ -1,7 +1,7 @@
 use crate::tinylm::TinyLmError;
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 thread_local! {
     static ACTIVE: RefCell<Option<(Arc<AtomicU64>, u64)>> = const { RefCell::new(None) };
@@ -45,9 +45,5 @@ pub(crate) fn is_cancelled() -> bool {
 
 #[inline]
 pub(crate) fn check() -> Result<(), TinyLmError> {
-    if is_cancelled() {
-        Err(TinyLmError::Cancelled)
-    } else {
-        Ok(())
-    }
+    if is_cancelled() { Err(TinyLmError::Cancelled) } else { Ok(()) }
 }

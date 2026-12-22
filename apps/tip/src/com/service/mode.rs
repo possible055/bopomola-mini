@@ -1,12 +1,12 @@
 use super::candidates::capture_action;
-use super::keyboard::pending::{should_ignore_langbar_ascii_toggle, Outcome};
+use super::keyboard::pending::{Outcome, should_ignore_langbar_ascii_toggle};
 use super::keyboard::rules::{
-    ascii_on_last_config, decide_simplified_hotkey_key_down, decide_simplified_hotkey_post_privacy,
-    eval_simplified_hotkey_privacy, is_simplified_hotkey_held, mode_hint_enabled, note_deferred_langbar_sync,
-    run_toggle_doc_english_mode, simplified_hotkey_eligible, simplified_state_mismatched, take_deferred_langbar_sync,
-    SimplifiedHotkeyKeyDownAction, SimplifiedHotkeyPostPrivacyAction, ToggleDocModePort,
+    SimplifiedHotkeyKeyDownAction, SimplifiedHotkeyPostPrivacyAction, ToggleDocModePort, ascii_on_last_config,
+    decide_simplified_hotkey_key_down, decide_simplified_hotkey_post_privacy, eval_simplified_hotkey_privacy,
+    is_simplified_hotkey_held, mode_hint_enabled, note_deferred_langbar_sync, run_toggle_doc_english_mode,
+    simplified_hotkey_eligible, simplified_state_mismatched, take_deferred_langbar_sync,
 };
-use super::{ctx_id, read_mods, TextService_Impl};
+use super::{TextService_Impl, ctx_id, read_mods};
 use crate::document::doc;
 use crate::input::appinfo;
 use crate::input::cjk_spacing::{self, LastCharKind};
@@ -22,7 +22,7 @@ use windows::Win32::UI::TextServices::{
     ITfCompositionSink, ITfContext, ITfDocumentMgr, ITfLangBarItem, ITfLangBarItemButton, ITfLangBarItemMgr,
     ITfThreadMgr, TF_MOD_ALT, TF_MOD_CONTROL, TF_MOD_ON_KEYUP, TF_PRESERVEDKEY,
 };
-use windows_core::{ComObject, IUnknownImpl, Interface, Ref, Result, GUID};
+use windows_core::{ComObject, GUID, IUnknownImpl, Interface, Ref, Result};
 
 /// Compile-time `ITfKeystrokeMgr::PreserveKey` GUIDs for `Ctrl+Alt+G` (unique to BopoMola Mini).
 pub(in crate::com::service) const GUID_PRESERVEDKEY_SIMPLIFIED: GUID =
@@ -105,10 +105,10 @@ impl TextService_Impl {
             t2.set(modehint::capture_from_context(ec, &ctx2, None));
             Ok(())
         });
-        if granted.is_ok() {
-            if let Some(hint_target) = target.take() {
-                modehint::show(hint_target, ascii);
-            }
+        if granted.is_ok()
+            && let Some(hint_target) = target.take()
+        {
+            modehint::show(hint_target, ascii);
         }
     }
 
@@ -257,10 +257,11 @@ impl TextService_Impl {
             Some((prev_simplified, cfg)) => {
                 if self.active.get() {
                     self.sync_langbar_icon(true);
-                    if cfg.mode_hint && prev_simplified != cfg.simplified_output {
-                        if let Some(hint_target) = target.take() {
-                            modehint::show_simplified(hint_target, cfg.simplified_output);
-                        }
+                    if cfg.mode_hint
+                        && prev_simplified != cfg.simplified_output
+                        && let Some(hint_target) = target.take()
+                    {
+                        modehint::show_simplified(hint_target, cfg.simplified_output);
                     }
                 }
             }
@@ -433,10 +434,10 @@ impl TextService_Impl {
                     self.svc.poll_sync();
                     self.svc.sync_layout_sink_for_comp();
                 }
-                if let Some(hint_target) = o.mode_hint {
-                    if mode_hint_enabled(client::last_config()) {
-                        modehint::show(hint_target, new_on);
-                    }
+                if let Some(hint_target) = o.mode_hint
+                    && mode_hint_enabled(client::last_config())
+                {
+                    modehint::show(hint_target, new_on);
                 }
                 Ok(())
             }
@@ -461,13 +462,13 @@ impl TextService_Impl {
             let top_ctx = unsafe { dim.GetTop() }.ok();
             let hint_ctx = top_ctx.as_ref().filter(|ctx| Self::context_usable(ctx));
             self.toggle_doc_english_mode(&dim, hint_ctx);
-        } else if self.comp.borrow().is_none() {
-            if let Some(mgr) = self.thread_mgr.borrow().clone() {
-                let want_open = !self.keyboard_open();
-                self.set_open_val(&mgr, self.tid.get(), want_open);
-                self.idle_hint.borrow_mut().on_toggle_shown(client::now_ms());
-                self.sync_langbar_icon(true);
-            }
+        } else if self.comp.borrow().is_none()
+            && let Some(mgr) = self.thread_mgr.borrow().clone()
+        {
+            let want_open = !self.keyboard_open();
+            self.set_open_val(&mgr, self.tid.get(), want_open);
+            self.idle_hint.borrow_mut().on_toggle_shown(client::now_ms());
+            self.sync_langbar_icon(true);
         }
     }
 
@@ -501,11 +502,11 @@ impl TextService_Impl {
                     s2.set(Some(!verdict.allow_learning));
                     Ok(())
                 });
-                if granted.is_ok() {
-                    if let Some(sens) = sampled.get() {
-                        self.last_field_sensitive.set(sens);
-                        field_sensitive = sens;
-                    }
+                if granted.is_ok()
+                    && let Some(sens) = sampled.get()
+                {
+                    self.last_field_sensitive.set(sens);
+                    field_sensitive = sens;
                 }
             }
         }

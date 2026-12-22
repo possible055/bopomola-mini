@@ -1,11 +1,11 @@
 use super::lexicon::main_list_with_view;
 use super::mask::{
-    capped_score_with_count, capping_words, col, desc, forced_words, generated_words, variant_limit, CapMask, PartBits,
-    PredExcl, WordFlags,
+    CapMask, PartBits, PredExcl, WordFlags, capped_score_with_count, capping_words, col, desc, forced_words,
+    generated_words, variant_limit,
 };
 use super::weights::Demote;
-use crate::lm::Lm;
 use crate::Lexicon;
+use crate::lm::Lm;
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
@@ -240,11 +240,7 @@ impl CappedCore {
     /// Where the capped entries came from: `mmap` (the `capped_ents` section of a file-backed `predidx-core.sjpi`,
     /// `engine::load_capped_core`; `"mmap"` label preserved for CLI/eval/test compatibility) or `text` (capped at load time).
     pub fn source(&self) -> &'static str {
-        if matches!(self.ents, CappedEnts::Mapped { .. }) {
-            "mmap"
-        } else {
-            "text"
-        }
+        if matches!(self.ents, CappedEnts::Mapped { .. }) { "mmap" } else { "text" }
     }
 
     #[cfg(test)]
@@ -449,11 +445,7 @@ impl CappedCore {
     #[cfg(test)]
     pub(crate) fn same_as(&self, o: &CappedCore) -> Result<(), String> {
         fn eq<T: PartialEq>(name: &str, a: T, b: T) -> Result<(), String> {
-            if a == b {
-                Ok(())
-            } else {
-                Err(name.to_string())
-            }
+            if a == b { Ok(()) } else { Err(name.to_string()) }
         }
         let bits = |c: &CappedCore| c.deltas.iter().map(|&(p, d)| (p, d.to_bits())).collect::<Vec<_>>();
         eq("ents.len", self.ents.len(), o.ents.len())?;

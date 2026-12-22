@@ -163,11 +163,7 @@ pub(crate) fn partition(n: usize, pred: impl Fn(usize) -> bool) -> usize {
     let (mut lo, mut hi) = (0, n);
     while lo < hi {
         let m = lo + (hi - lo) / 2;
-        if pred(m) {
-            lo = m + 1
-        } else {
-            hi = m
-        }
+        if pred(m) { lo = m + 1 } else { hi = m }
     }
     lo
 }
@@ -184,11 +180,7 @@ pub(crate) fn gallop(lo: usize, n: usize, less: impl Fn(usize) -> bool) -> usize
     b = b.min(n);
     while a < b {
         let m = (a + b) / 2;
-        if less(m) {
-            a = m + 1
-        } else {
-            b = m
-        }
+        if less(m) { a = m + 1 } else { b = m }
     }
     a
 }

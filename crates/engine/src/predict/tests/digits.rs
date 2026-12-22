@@ -1,5 +1,5 @@
 mod flat_tests {
-    use crate::predict::digits::{check, DigitTable, Img, GAMMA, SEC_C};
+    use crate::predict::digits::{DigitTable, GAMMA, Img, SEC_C, check};
     use std::collections::HashSet;
 
     #[test]
@@ -81,9 +81,9 @@ mod flat_tests {
 /// Contract slowkey-1 §3: `lp_z` of a tail that is one unfinished unit (the words the context has seen plus the per-prefix totals) against
 /// `lp_z_whole` (the sum over the bucket word by word), on the shipped lexicon, model and count table.
 mod lpz_tests {
-    use crate::engine::{capping_overlay, load_lexicon_packs, read_packs_detailed, PACK_OOV};
+    use crate::engine::{PACK_OOV, capping_overlay, load_lexicon_packs, read_packs_detailed};
     use crate::lm::{CappedLexicon, Demote, Lm, Profile};
-    use crate::predict::digits::{DigitSums, DigitTable, Found, PlainReuse, Scorer, SEC_P_OUTER, SEC_Q};
+    use crate::predict::digits::{DigitSums, DigitTable, Found, PlainReuse, SEC_P_OUTER, SEC_Q, Scorer};
     use crate::predict::{Index, Unit};
     use std::path::{Path, PathBuf};
     use std::sync::OnceLock;
@@ -251,7 +251,10 @@ mod lpz_tests {
                     check(sc, &e.ctxs[rng.next(e.ctxs.len())], digit, &all[rng.next(all.len())], &mut st);
                 }
             }
-            println!("lp_z split vs whole: mask {mask} {profile:?}: {} pairs, max |diff| {:.3e}, -inf {}, context kinds (plain none/no class/class, digits no Q/Q no P/Q with P) {:?}", st.pairs, st.max_diff, st.neg_inf, st.kinds);
+            println!(
+                "lp_z split vs whole: mask {mask} {profile:?}: {} pairs, max |diff| {:.3e}, -inf {}, context kinds (plain none/no class/class, digits no Q/Q no P/Q with P) {:?}",
+                st.pairs, st.max_diff, st.neg_inf, st.kinds
+            );
             st
         })
     }
@@ -335,7 +338,9 @@ mod lpz_tests {
                     longest = longest.max(r.max_kept);
                     (hits, misses) = (hits + hit as usize, misses + !hit as usize);
                 }
-                println!("kept list: mask {mask} {profile:?}: {hits} walked the list, {misses} did not, longest list {longest}");
+                println!(
+                    "kept list: mask {mask} {profile:?}: {hits} walked the list, {misses} did not, longest list {longest}"
+                );
                 assert!(hits > 100 && longest > 0);
             });
         }

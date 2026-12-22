@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::pikevm::{PikeRegex, PikeVmScratch, ReplPart};
 use crate::pinyin_table::CANONICAL_SYLLABLES;
-use crate::scheme::{check_line_limits, check_text_hygiene, SchemeError, ShuangpinScheme};
+use crate::scheme::{SchemeError, ShuangpinScheme, check_line_limits, check_text_hygiene};
 
 pub(crate) const MAX_RIME_RULES: usize = 128;
 pub(crate) const MAX_RIME_RULE_BYTES: usize = 128;
@@ -182,20 +182,20 @@ pub(crate) fn split_yaml_mapping(trimmed: &str) -> Result<Option<(String, &str)>
     if trimmed.starts_with('\'') {
         let (key, rest) = parse_yaml_single_quoted(trimmed)?;
         let rest_t = rest.trim_start_matches(' ');
-        if let Some(after) = rest_t.strip_prefix(':') {
-            if after.is_empty() || after.starts_with(' ') || after.starts_with('\t') {
-                return Ok(Some((key, after.trim_start_matches([' ', '\t']))));
-            }
+        if let Some(after) = rest_t.strip_prefix(':')
+            && (after.is_empty() || after.starts_with(' ') || after.starts_with('\t'))
+        {
+            return Ok(Some((key, after.trim_start_matches([' ', '\t']))));
         }
         return Ok(None);
     }
     if trimmed.starts_with('"') {
         let (key, rest) = parse_yaml_double_quoted(trimmed)?;
         let rest_t = rest.trim_start_matches(' ');
-        if let Some(after) = rest_t.strip_prefix(':') {
-            if after.is_empty() || after.starts_with(' ') || after.starts_with('\t') {
-                return Ok(Some((key, after.trim_start_matches([' ', '\t']))));
-            }
+        if let Some(after) = rest_t.strip_prefix(':')
+            && (after.is_empty() || after.starts_with(' ') || after.starts_with('\t'))
+        {
+            return Ok(Some((key, after.trim_start_matches([' ', '\t']))));
         }
         return Ok(None);
     }
@@ -376,12 +376,11 @@ fn extract_rime_algebra_rules(text: &str) -> Result<Vec<String>, SchemeError> {
             }
             let item_raw = if trimmed.len() > 1 { &trimmed[1..] } else { "" };
             let item_trimmed = item_raw.trim_start_matches([' ', '\t']);
-            if in_speller {
-                if let Ok(Some((mk, _))) = split_yaml_mapping(item_trimmed) {
-                    if matches!(mk.as_str(), "__include" | "__patch" | "import_preset") {
-                        return Err(SchemeError::Invalid);
-                    }
-                }
+            if in_speller
+                && let Ok(Some((mk, _))) = split_yaml_mapping(item_trimmed)
+                && matches!(mk.as_str(), "__include" | "__patch" | "import_preset")
+            {
+                return Err(SchemeError::Invalid);
             }
             if let Some(alg_ind) = algebra_indent {
                 if lead_spaces >= alg_ind {
@@ -614,10 +613,10 @@ fn eval_rime_syllable(
                 let mut next = Vec::with_capacity(forms.len());
                 for f in forms {
                     if re.is_match(&f, scratch, steps, MAX_ALGEBRA_STEPS)? {
-                        if let Some(pair) = parse_two_key_form(&f) {
-                            if !erased_pairs.contains(&pair) {
-                                erased_pairs.push(pair);
-                            }
+                        if let Some(pair) = parse_two_key_form(&f)
+                            && !erased_pairs.contains(&pair)
+                        {
+                            erased_pairs.push(pair);
                         }
                     } else {
                         next.push(f);
@@ -647,13 +646,13 @@ fn eval_rime_syllable(
                         }
                         next.push(f.clone());
                     }
-                    if let Some(derived) = re.replace_all(&f, repl, MAX_SYL_BYTES, scratch, steps, MAX_ALGEBRA_STEPS)? {
-                        if !next.contains(&derived) {
-                            if next.len() >= MAX_DERIVATIONS_PER_SYL {
-                                return Err(SchemeError::Invalid);
-                            }
-                            next.push(derived);
+                    if let Some(derived) = re.replace_all(&f, repl, MAX_SYL_BYTES, scratch, steps, MAX_ALGEBRA_STEPS)?
+                        && !next.contains(&derived)
+                    {
+                        if next.len() >= MAX_DERIVATIONS_PER_SYL {
+                            return Err(SchemeError::Invalid);
                         }
+                        next.push(derived);
                     }
                 }
                 forms = next;
@@ -689,10 +688,10 @@ fn eval_rime_syllable(
     let erased = forms.is_empty();
     let mut pairs = Vec::new();
     for f in forms {
-        if let Some(pair) = parse_two_key_form(&f) {
-            if !pairs.contains(&pair) {
-                pairs.push(pair);
-            }
+        if let Some(pair) = parse_two_key_form(&f)
+            && !pairs.contains(&pair)
+        {
+            pairs.push(pair);
         }
     }
     Ok(EvalOutcome { pairs, erased, erased_pairs })
@@ -755,10 +754,10 @@ pub(crate) fn parse_rime(text: &str) -> Result<ShuangpinScheme, SchemeError> {
             } else {
                 // Consonant-initial syllable: k1 must uniquely map to a single Mandarin initial
                 // (fuzzy-sound `derive/^zh/z/` conflicts fail closed here).
-                if let Some(prev) = initials.insert(k1, syl.initial_bopo) {
-                    if prev != syl.initial_bopo {
-                        return Err(SchemeError::Invalid);
-                    }
+                if let Some(prev) = initials.insert(k1, syl.initial_bopo)
+                    && prev != syl.initial_bopo
+                {
+                    return Err(SchemeError::Invalid);
                 }
             }
         }

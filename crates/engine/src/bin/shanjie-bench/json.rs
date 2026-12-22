@@ -21,19 +21,11 @@ pub(crate) fn escape_str(s: &str) -> String {
 }
 
 pub(crate) fn fmt_f64(v: f64) -> String {
-    if v.is_finite() {
-        format!("{v:.6}")
-    } else {
-        "null".to_string()
-    }
+    if v.is_finite() { format!("{v:.6}") } else { "null".to_string() }
 }
 
 pub(crate) fn fmt_f64_sci(v: f64) -> String {
-    if v.is_finite() {
-        format!("{v:.6e}")
-    } else {
-        "null".to_string()
-    }
+    if v.is_finite() { format!("{v:.6e}") } else { "null".to_string() }
 }
 
 pub(crate) struct JsonObj {

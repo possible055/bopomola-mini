@@ -278,11 +278,7 @@ impl<'a> Judge2<'a> {
 pub fn pyround(x: f64, k: usize) -> String {
     let r: f64 = format!("{x:.k$}").parse().unwrap();
     let s = format!("{r}");
-    if s.contains('.') {
-        s
-    } else {
-        format!("{s}.0")
-    }
+    if s.contains('.') { s } else { format!("{s}.0") }
 }
 
 pub struct Metrics {
@@ -382,7 +378,9 @@ pub fn s1_extra(lex: &Lexicon, rows: &[Row], oov_words: &[String]) -> Result<(St
             pyround(f(oov_ok, oov_n), 3),
             pyround(f(oov_o64, oov_n), 3)
         ),
-        format!("   counts: oracle@16 {o16}/{n}, oracle@64 {o64}/{n}, oov_sent_acc {oov_ok}/{oov_n}, oov_oracle@64 {oov_o64}/{oov_n}"),
+        format!(
+            "   counts: oracle@16 {o16}/{n}, oracle@64 {o64}/{n}, oov_sent_acc {oov_ok}/{oov_n}, oov_oracle@64 {oov_o64}/{oov_n}"
+        ),
         misses,
     ))
 }

@@ -3,19 +3,19 @@
 use super::super::open;
 use crate::pipeio::{self, Pipe};
 use std::time::{Duration, Instant};
-use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE};
 use windows::Win32::Security::{
-    GetTokenInformation, RevertToSelf, SecurityIdentification, TokenImpersonationLevel, SECURITY_IMPERSONATION_LEVEL,
-    TOKEN_QUERY,
+    GetTokenInformation, RevertToSelf, SECURITY_IMPERSONATION_LEVEL, SecurityIdentification, TOKEN_QUERY,
+    TokenImpersonationLevel,
 };
 use windows::Win32::Storage::FileSystem::{FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX};
+use windows::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, ImpersonateNamedPipeClient, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
     PIPE_TYPE_BYTE, PIPE_WAIT,
 };
 use windows::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
-use windows::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
+use windows::core::PCWSTR;
 
 #[test]
 fn the_host_can_only_identify_the_client() {
@@ -170,7 +170,7 @@ fn link(pipe: Pipe) -> super::super::Link {
 /// dropped in front of the next key's answer, whose composition is then the right one.
 #[test]
 fn a_poll_that_times_out_with_nothing_read_keeps_the_connection_and_its_late_answer_is_dropped() {
-    use super::super::{proto, Asked, ClientMsg, Key, PollResult, ServerMsg};
+    use super::super::{Asked, ClientMsg, Key, PollResult, ServerMsg, proto};
     let _lock = TIMEOUTS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _guard = ResetBreakerGuard;
     let (server, client) = pair("late");
@@ -228,7 +228,7 @@ fn a_poll_that_times_out_with_nothing_read_keeps_the_connection_and_its_late_ans
 
 #[test]
 fn a_poll_whose_answer_is_cut_off_part_way_fails_and_the_connection_is_closed() {
-    use super::super::{proto, Asked, PollResult, ServerMsg, LINK};
+    use super::super::{Asked, LINK, PollResult, ServerMsg, proto};
     for cut in [1usize, 4, 26] {
         let (server, client) = pair(&format!("cut{cut}"));
         let f = proto::encode_server(
@@ -255,7 +255,7 @@ fn a_poll_whose_answer_is_cut_off_part_way_fails_and_the_connection_is_closed() 
 
 #[test]
 fn a_poll_reads_polled_and_nothing_else() {
-    use super::super::{proto, Asked, PollResult, ServerMsg};
+    use super::super::{Asked, PollResult, ServerMsg, proto};
     let (server, client) = pair("types");
     let mut l = link(client);
     for (seq, what) in [
@@ -291,7 +291,7 @@ fn a_poll_reads_polled_and_nothing_else() {
 /// and a 40 ms timeout on `T_GET_CONFIG` keeps the connection without tripping the key breaker.
 #[test]
 fn config_gen_mismatch_refreshes_config_and_timeout_does_not_trip_breaker() {
-    use super::super::{proto, ClientConfig, Key, ServerMsg};
+    use super::super::{ClientConfig, Key, ServerMsg, proto};
     let _lock = TIMEOUTS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _guard = ResetBreakerGuard;
     let (server, client) = pair("cfg");
@@ -321,7 +321,7 @@ fn config_gen_mismatch_refreshes_config_and_timeout_does_not_trip_breaker() {
 /// WIN-W2 §3.1: `client::pick` sends `T_PICK` over the live pipe without reconnecting/retrying on failure.
 #[test]
 fn pick_sends_t_pick_and_does_not_retry_on_failure() {
-    use super::super::{proto, ClientMsg, ServerMsg};
+    use super::super::{ClientMsg, ServerMsg, proto};
     struct ClearLink;
     impl Drop for ClearLink {
         fn drop(&mut self) {
@@ -434,7 +434,7 @@ fn enter_pending_key_on_link(l: &mut super::super::Link, seq_ctx: u64, ch: char)
 
 #[test]
 fn win_peek_named_pipe_partial_vs_full_frame() {
-    use super::super::{proto, ClientPort, PeekFrameStatus, ServerMsg};
+    use super::super::{ClientPort, PeekFrameStatus, ServerMsg, proto};
     let (server, client) = pair("win-peek");
     let mut l = link(client);
     let frame = proto::encode_server(1, &ServerMsg::Out(composition("你好", false))).unwrap();
@@ -463,7 +463,7 @@ fn win_peek_named_pipe_partial_vs_full_frame() {
 /// `PeekNamedPipe` waiting/ready transitions, and `reap_pending_key` recovery on Windows.
 #[test]
 fn win_pending_key_timeout_and_reap_over_named_pipe() {
-    use super::super::{proto, PeekPending, ReapResult, Reply, ServerMsg, LINK};
+    use super::super::{LINK, PeekPending, ReapResult, Reply, ServerMsg, proto};
     let _lock = TIMEOUTS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _guard = ResetBreakerGuard;
     let _clear = ClearWinLink;
@@ -495,7 +495,7 @@ fn win_pending_key_timeout_and_reap_over_named_pipe() {
 
 #[test]
 fn win_handshake_preserves_timeouts_while_server_out_resets_it() {
-    use super::super::{proto, ClientConfig, Key, ServerMsg};
+    use super::super::{ClientConfig, Key, ServerMsg, proto};
     let _lock = TIMEOUTS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _guard = ResetBreakerGuard;
     let (server, client) = pair("win-timeouts-handshake");

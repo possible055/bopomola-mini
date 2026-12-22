@@ -1,11 +1,12 @@
+use crate::admission::{AdmissionState, PoolState, Who};
 use crate::config;
 use crate::config::profile::AppIdentity;
 use crate::config::shuangpin;
-use crate::debug_trace::sysinfo::sample_process_resources;
 use crate::debug_trace::DebugTracer;
+use crate::debug_trace::sysinfo::sample_process_resources;
 use crate::learn_lock::{self, LockOutcome};
 use crate::service::{self, ConnAuth, InputService, LaunchCallback, ShuangpinLoader};
-use crate::startup::{exit, Launch};
+use crate::startup::{Launch, exit};
 use bopomola_config::{RegistryStore, SettingsStore};
 use bopomola_engine::api::Assets;
 use bopomola_engine::engine::EngineError;
@@ -15,7 +16,6 @@ use bopomola_winutil::fs::{self, OwnedHandle, OwnedSd};
 use bopomola_winutil::guard;
 use bopomola_winutil::pipeio::{self, Pipe};
 use bopomola_winutil::token::{self, Facts};
-use std::collections::BTreeMap;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
@@ -23,51 +23,54 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
-use windows::core::{GUID, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    CloseHandle, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
     WAIT_TIMEOUT,
 };
 use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
-use windows::Win32::Security::{RevertToSelf, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_DUPLICATE, TOKEN_QUERY};
+use windows::Win32::Security::{PSECURITY_DESCRIPTOR, RevertToSelf, SECURITY_ATTRIBUTES, TOKEN_DUPLICATE, TOKEN_QUERY};
 use windows::Win32::Storage::FileSystem::{
-    GetFileType, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ,
-    FILE_TYPE_DISK, PIPE_ACCESS_DUPLEX,
+    FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_TYPE_DISK,
+    GetFileType, PIPE_ACCESS_DUPLEX,
 };
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows::Win32::System::ErrorReporting::WerAddExcludedApplication;
-use windows::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
+use windows::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
+use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories};
 use windows::Win32::System::Memory::{
-    CreateFileMappingW, CreateMemoryResourceNotification, LowMemoryResourceNotification, MapViewOfFile,
-    PrefetchVirtualMemory, SetProcessWorkingSetSizeEx, UnmapViewOfFile, FILE_MAP_READ, PAGE_READONLY,
-    SETPROCESSWORKINGSETSIZEEX_FLAGS, WIN32_MEMORY_RANGE_ENTRY,
+    CreateFileMappingW, CreateMemoryResourceNotification, FILE_MAP_READ, LowMemoryResourceNotification, MapViewOfFile,
+    PAGE_READONLY, PrefetchVirtualMemory, SETPROCESSWORKINGSETSIZEEX_FLAGS, SetProcessWorkingSetSizeEx,
+    UnmapViewOfFile, WIN32_MEMORY_RANGE_ENTRY,
 };
 use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId, ImpersonateNamedPipeClient,
     PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
 use windows::Win32::System::Threading::{
-    CreateProcessW, GetCurrentProcess, GetCurrentThread, OpenProcess, OpenProcessToken, OpenThreadToken,
-    ProcessMemoryPriority, ProcessPowerThrottling, QueryFullProcessImageNameW, ResetEvent, SetPriorityClass,
-    SetProcessInformation, WaitForSingleObject, INFINITE, MEMORY_PRIORITY_INFORMATION, MEMORY_PRIORITY_NORMAL,
-    NORMAL_PRIORITY_CLASS, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, PROCESS_NAME_WIN32,
-    PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
-    PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW,
+    CreateProcessW, GetCurrentProcess, GetCurrentThread, INFINITE, MEMORY_PRIORITY_INFORMATION, MEMORY_PRIORITY_NORMAL,
+    NORMAL_PRIORITY_CLASS, OpenProcess, OpenProcessToken, OpenThreadToken, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
+    PROCESS_NAME_WIN32, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+    PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_LIMITED_INFORMATION, ProcessMemoryPriority, ProcessPowerThrottling,
+    QueryFullProcessImageNameW, ResetEvent, STARTUPINFOW, SetPriorityClass, SetProcessInformation, WaitForSingleObject,
 };
-use windows::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
 use windows::Win32::UI::TextServices::{CLSID_TF_InputProcessorProfiles, ITfInputProcessorProfiles};
+use windows::core::{GUID, PCWSTR, PWSTR};
 
 const MENU_LAUNCH_MIN_GAP: Duration = Duration::from_secs(2);
 
 const MAX_INSTANCES: u32 = 64;
 const WARM_LISTENERS: u32 = 2;
 const PER_CLIENT: u32 = 4;
+const MAX_PENDING_HANDSHAKES: u32 = 8;
+const PER_PID_PENDING: u32 = 2;
+const MAX_LOW_TRUST_CONNS: u32 = 16;
 const HELLO: Duration = Duration::from_secs(1);
 const WRITE: Duration = Duration::from_secs(1);
 const LINGER: Duration = Duration::from_secs(1);
+const IDLE_READ: Duration = Duration::from_secs(120);
 const BUFFER: u32 = 4096;
 
 pub const EXIT_SELF_CHECK: i32 = 2;
@@ -417,10 +420,12 @@ pub fn run(launch: Launch, force_debug_trace: bool) -> ! {
 }
 
 fn spawn_resource_sampler(tracer: Arc<DebugTracer>, active_conns: Arc<AtomicU64>) {
-    let _ = std::thread::Builder::new().name("bopomola-mini-sampler".into()).spawn(move || loop {
-        std::thread::sleep(Duration::from_secs(5));
-        if tracer.is_enabled() {
-            tracer.record_resource_sample(active_conns.load(Ordering::Relaxed));
+    let _ = std::thread::Builder::new().name("bopomola-mini-sampler".into()).spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_secs(5));
+            if tracer.is_enabled() {
+                tracer.record_resource_sample(active_conns.load(Ordering::Relaxed));
+            }
         }
     });
 }
@@ -480,54 +485,12 @@ fn idle_trim_tick(service: &InputService, last_trimmed_activity: &mut Option<u64
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct PoolState {
-    idle: u32,
-    total: u32,
-}
-
-impl PoolState {
-    fn new_warm(initial: u32) -> Self {
-        Self { idle: initial, total: initial }
-    }
-
-    fn mark_active(&mut self, was_idle: &mut bool, warm_target: u32, max_instances: u32) -> u32 {
-        if *was_idle {
-            self.idle = self.idle.saturating_sub(1);
-            *was_idle = false;
-        }
-        let want = warm_target.saturating_sub(self.idle);
-        let room = max_instances.saturating_sub(self.total);
-        let n = want.min(room);
-        self.idle += n;
-        self.total += n;
-        n
-    }
-
-    fn try_recycle(&mut self, is_idle: &mut bool, warm_target: u32) -> bool {
-        if self.idle < warm_target {
-            self.idle += 1;
-            *is_idle = true;
-            true
-        } else {
-            false
-        }
-    }
-
-    fn drop_instance(&mut self, is_idle: bool) {
-        if is_idle {
-            self.idle = self.idle.saturating_sub(1);
-        }
-        self.total = self.total.saturating_sub(1);
-    }
-}
-
 struct ServerCtx {
     me: Facts,
     service: Arc<InputService>,
     next_conn: AtomicU64,
     active_conns: Arc<AtomicU64>,
-    per_client: Mutex<BTreeMap<Who, u32>>,
+    admission: Mutex<AdmissionState>,
     pipe_name_w: Vec<u16>,
     sddl_w: Vec<u16>,
     max_instances: u32,
@@ -638,7 +601,7 @@ pub fn start(
         service,
         next_conn: AtomicU64::new(1),
         active_conns,
-        per_client: Mutex::new(BTreeMap::new()),
+        admission: Mutex::new(AdmissionState::default()),
         pipe_name_w,
         sddl_w,
         max_instances,
@@ -676,6 +639,14 @@ pub fn start(
     spawned > 0
 }
 
+fn client_pid(p: &Pipe) -> Option<u32> {
+    let mut raw_pid = 0u32;
+    // SAFETY: valid out pointer; failure or 0 yields `None`.
+    unsafe { GetNamedPipeClientProcessId(p.handle(), &mut raw_pid) }
+        .ok()
+        .and_then(|()| (raw_pid != 0).then_some(raw_pid))
+}
+
 fn instance(p: Pipe, ctx: Arc<ServerCtx>) {
     let mut inst = InstanceGuard::new_idle(Arc::clone(&ctx));
     loop {
@@ -687,10 +658,18 @@ fn instance(p: Pipe, ctx: Arc<ServerCtx>) {
             }
             continue;
         }
+        let pid = client_pid(&p);
+        let Some(pending) = PendingGuard::take(&ctx, pid.unwrap_or(0)) else {
+            // SAFETY: the instance's own handle.
+            unsafe {
+                let _ = DisconnectNamedPipe(p.handle());
+            }
+            continue;
+        };
         inst.mark_active();
 
         let conn = ctx.next_conn.fetch_add(1, Ordering::Relaxed);
-        guard::run((), || serve(&p, conn, &ctx));
+        guard::run((), || serve(&p, conn, &ctx, pid, pending));
         ctx.service.drop_connection(conn);
 
         // SAFETY: the instance's own handle.
@@ -738,43 +717,52 @@ fn last_word(p: &Pipe, seq: u64, m: &ServerMsg) {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum Who {
-    AppContainer(Vec<u8>),
-    Pid(u32),
+struct PendingGuard {
+    ctx: Arc<ServerCtx>,
+    pid: u32,
+}
+
+impl PendingGuard {
+    fn take(ctx: &Arc<ServerCtx>, pid: u32) -> Option<Self> {
+        let mut st = ctx.admission.lock().unwrap_or_else(PoisonError::into_inner);
+        st.try_take_pending(pid, MAX_PENDING_HANDSHAKES, PER_PID_PENDING).then(|| Self { ctx: Arc::clone(ctx), pid })
+    }
+}
+
+impl Drop for PendingGuard {
+    fn drop(&mut self) {
+        let mut st = self.ctx.admission.lock().unwrap_or_else(PoisonError::into_inner);
+        st.release_pending(self.pid);
+    }
 }
 
 struct Slot {
     ctx: Arc<ServerCtx>,
     who: Who,
+    low_trust: bool,
 }
 
 impl Slot {
-    fn take(ctx: &Arc<ServerCtx>, who: Who) -> Option<Slot> {
-        let mut m = ctx.per_client.lock().unwrap_or_else(PoisonError::into_inner);
-        let n = m.entry(who.clone()).or_insert(0);
-        if *n >= PER_CLIENT {
-            return None;
-        }
-        *n += 1;
-        Some(Slot { ctx: Arc::clone(ctx), who })
+    fn take(ctx: &Arc<ServerCtx>, who: Who, low_trust: bool) -> Option<Slot> {
+        let mut st = ctx.admission.lock().unwrap_or_else(PoisonError::into_inner);
+        st.try_take_slot(&who, low_trust, PER_CLIENT, MAX_LOW_TRUST_CONNS).then(|| Slot {
+            ctx: Arc::clone(ctx),
+            who,
+            low_trust,
+        })
     }
 }
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        let mut m = self.ctx.per_client.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(n) = m.get_mut(&self.who) {
-            *n -= 1;
-            if *n == 0 {
-                m.remove(&self.who);
-            }
-        }
+        let mut st = self.ctx.admission.lock().unwrap_or_else(PoisonError::into_inner);
+        st.release_slot(&self.who, self.low_trust);
     }
 }
 
 struct Client {
     who: Who,
+    low_trust: bool,
     auth: ConnAuth,
 }
 
@@ -792,7 +780,7 @@ pub(crate) fn resolve_client_app_chat(
     (exe_basename, may_toggle_app_chat, verified_identity)
 }
 
-fn check_client(p: &Pipe, me: &Facts, hello_identity: AppIdentity) -> Option<Client> {
+fn check_client(p: &Pipe, me: &Facts, pid: Option<u32>, hello_identity: AppIdentity) -> Option<Client> {
     let mut t = HANDLE::default();
     // SAFETY: impersonation lasts only for the token query; token is closed below; failed revert exits process.
     let facts = unsafe {
@@ -813,11 +801,6 @@ fn check_client(p: &Pipe, me: &Facts, hello_identity: AppIdentity) -> Option<Cli
     if facts.user != me.user || facts.session != me.session {
         return None;
     }
-    let mut raw_pid = 0u32;
-    // SAFETY: valid out pointer; failure or 0 yields `None`.
-    let pid = unsafe { GetNamedPipeClientProcessId(p.handle(), &mut raw_pid) }
-        .ok()
-        .and_then(|()| (raw_pid != 0).then_some(raw_pid));
     let who = match &facts.app_container {
         Some(sid) => Who::AppContainer(sid.clone()),
         None => Who::Pid(pid.unwrap_or(0)),
@@ -839,10 +822,10 @@ fn check_client(p: &Pipe, me: &Facts, hello_identity: AppIdentity) -> Option<Cli
         identity: verified_identity,
         exe_basename,
     };
-    Some(Client { who, auth })
+    Some(Client { who, low_trust: !medium_or_higher, auth })
 }
 
-fn serve(p: &Pipe, conn: u64, ctx: &Arc<ServerCtx>) {
+fn serve(p: &Pipe, conn: u64, ctx: &Arc<ServerCtx>, pid: Option<u32>, pending: PendingGuard) {
     let Ok(first) = p.read_frame(soon(HELLO)) else { return };
     let mut session = HostSession::default();
     let (seq, app_id) = match session.accept(&first) {
@@ -852,16 +835,17 @@ fn serve(p: &Pipe, conn: u64, ctx: &Arc<ServerCtx>) {
     };
     let hello_identity = AppIdentity::from_hello_app_id(&app_id);
     drop(app_id);
-    let Some(client) = check_client(p, &ctx.me, hello_identity) else {
+    let Some(client) = check_client(p, &ctx.me, pid, hello_identity) else {
         return last_word(p, seq, &ServerMsg::Refuse { reason: proto::REFUSE_CLIENT });
     };
-    let Some(_slot) = Slot::take(ctx, client.who.clone()) else {
+    let Some(_slot) = Slot::take(ctx, client.who.clone(), client.low_trust) else {
         return last_word(p, seq, &ServerMsg::Refuse { reason: proto::REFUSE_LIMIT });
     };
     let welcome = ServerMsg::Welcome { config: ctx.service.client_config_for(&client.auth) };
     if !send(p, seq, &welcome) {
         return;
     }
+    drop(pending);
     ctx.active_conns.fetch_add(1, Ordering::Relaxed);
     ctx.service.tracer().record_conn("conn_open", conn, client.auth.is_app_container, client.auth.may_learn_write);
     struct ConnDrop<'a>(&'a ServerCtx, u64, &'a ConnAuth);
@@ -874,7 +858,13 @@ fn serve(p: &Pipe, conn: u64, ctx: &Arc<ServerCtx>) {
     let _conn_drop = ConnDrop(ctx, conn, &client.auth);
 
     loop {
-        let Ok(f) = p.read_frame(None) else { return };
+        let f = match p.read_frame_counted(soon(IDLE_READ)) {
+            Ok(f) => f,
+            // Only keep waiting across an idle deadline when the stream sits on a frame boundary
+            // and this connection currently owns an open composition.
+            Err((code, 0)) if code == pipeio::ERR_TIMEOUT && ctx.service.owns_active_composition(conn) => continue,
+            Err(_) => return,
+        };
         let Accept::Msg(seq, msg) = session.accept(&f) else { return };
         let expects_reply = !matches!(msg, ClientMsg::Release { .. } | ClientMsg::Reset { .. });
         match ctx.service.handle(conn, msg, &client.auth) {
@@ -886,50 +876,5 @@ fn serve(p: &Pipe, conn: u64, ctx: &Arc<ServerCtx>) {
             None if expects_reply => return,
             None => {}
         }
-    }
-}
-
-#[cfg(test)]
-mod pool_tests {
-    use super::PoolState;
-
-    #[test]
-    fn warm_pool_never_overshoots_when_first_listener_accepts_immediately() {
-        let warm_target = 2;
-        let max_instances = 64;
-        // All warm listeners are accounted for before any thread starts accepting.
-        let mut pool = PoolState::new_warm(warm_target);
-        let mut first_idle = true;
-        let mut second_idle = true;
-
-        // First listener accepts immediately -> replenishes exactly 1 warm listener.
-        let spawned = pool.mark_active(&mut first_idle, warm_target, max_instances);
-        assert_eq!(spawned, 1);
-        assert!(!first_idle);
-        assert_eq!(pool, PoolState { idle: 2, total: 3 });
-
-        // First listener disconnects while 2 listeners are already idle -> must retire, not recycle.
-        assert!(!pool.try_recycle(&mut first_idle, warm_target));
-        pool.drop_instance(first_idle);
-        assert_eq!(pool, PoolState { idle: 2, total: 2 });
-
-        // Second listener accepts then recycles if one warm slot failed to replenish.
-        let spawned2 = pool.mark_active(&mut second_idle, warm_target, max_instances);
-        assert_eq!(spawned2, 1);
-        // Simulate replenish spawn failure: drop the failed idle reservation.
-        pool.drop_instance(true);
-        assert_eq!(pool, PoolState { idle: 1, total: 2 });
-        assert!(pool.try_recycle(&mut second_idle, warm_target));
-        assert!(second_idle);
-        assert_eq!(pool, PoolState { idle: 2, total: 2 });
-
-        let mut cap_pool = PoolState::new_warm(2);
-        let (mut a, mut b) = (true, true);
-        assert_eq!(cap_pool.mark_active(&mut a, 2, 2), 0);
-        assert_eq!(cap_pool.mark_active(&mut b, 2, 2), 0);
-        assert_eq!(cap_pool, PoolState { idle: 0, total: 2 });
-        assert!(cap_pool.try_recycle(&mut a, 2));
-        assert!(cap_pool.try_recycle(&mut b, 2));
-        assert_eq!(cap_pool, PoolState { idle: 2, total: 2 });
     }
 }

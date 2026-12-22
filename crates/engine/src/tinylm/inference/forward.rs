@@ -4,7 +4,7 @@ use crate::tinylm::compute::kernel::{
     bias_rows_into, check_gemm_q8, gelu_into, gemm_kernel, gemm_strided_kernel, kernel_name, layer_norm_into,
     restore_rows_with, selected_kernel,
 };
-use crate::tinylm::inference::{ensure_len, mul_checked, Scratch, Q8_TILE_ROWS};
+use crate::tinylm::inference::{Q8_TILE_ROWS, Scratch, ensure_len, mul_checked};
 use crate::tinylm::load::TinyLm;
 use crate::tinylm::trace;
 use crate::tinylm::weights::{Matrix, Weights};
@@ -273,11 +273,7 @@ impl TinyLm {
             }
             Ok(())
         };
-        if let Some(worker) = dual {
-            worker.rows(a, c, (m, k, n), run)
-        } else {
-            run(a, c, m)
-        }
+        if let Some(worker) = dual { worker.rows(a, c, (m, k, n), run) } else { run(a, c, m) }
     }
 
     pub(super) fn gelu(be: Backend, x: &mut [f32], u: &mut [f32], t: &mut [f32]) -> Result<(), TinyLmError> {

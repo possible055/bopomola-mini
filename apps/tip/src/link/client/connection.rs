@@ -1,5 +1,5 @@
 use super::pending::{PeekFrameStatus, PendingKey};
-use crate::link::poll::{Asked, Late, Seq, PENDING_KEY_WINDOW_MS, POLL_MS};
+use crate::link::poll::{Asked, Late, PENDING_KEY_WINDOW_MS, POLL_MS, Seq};
 use crate::pipeio::{ERR_BAD_DATA, ERR_TIMEOUT};
 use bopomola_protocol::{self as proto, ClientConfig, ClientMsg, Out, PollResult, ServerMsg};
 use std::time::Duration;
@@ -68,10 +68,10 @@ impl ConnState {
                 Seq::Late => continue,
                 Seq::Bad => return Err(bad),
             }
-            if let ServerMsg::Out(o) = &m {
-                if !o.ran || !proto::out_ok(o) {
-                    return Err(bad);
-                }
+            if let ServerMsg::Out(o) = &m
+                && (!o.ran || !proto::out_ok(o))
+            {
+                return Err(bad);
             }
             return Ok(m);
         }

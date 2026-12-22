@@ -1,11 +1,11 @@
-use super::history::{RecurGrams, RECUR_BETA};
+use super::history::{RECUR_BETA, RecurGrams};
 use super::zhuyin::{CachedWordRef, CachedZhuyinHyp, ZhuyinCacheTag, ZhuyinDecodeCache};
-use super::{decode_segment_fuzzy, DecodedWord, End, Hyp, Learn, MixedEdges, Scored, Sinit, LEARN_EPS};
+use super::{DecodedWord, End, Hyp, LEARN_EPS, Learn, MixedEdges, Scored, Sinit, decode_segment_fuzzy};
 use crate::learn::{
-    context_key, fine_key, is_single, mid_key, newword_score, record_key, Learner, Level, NEWWORD_MAX, NEWWORD_MIN,
-    NEXT_PREFIX,
+    Learner, Level, NEWWORD_MAX, NEWWORD_MIN, NEXT_PREFIX, context_key, fine_key, is_single, mid_key, newword_score,
+    record_key,
 };
-use crate::lm::{pow10, word_term, CappedLexicon, Lm, Profile, Scoring};
+use crate::lm::{CappedLexicon, Lm, Profile, Scoring, pow10, word_term};
 use crate::trigram::TriMemo;
 use crate::{Error, PER_KEY};
 use std::collections::{HashMap, HashSet};
@@ -68,144 +68,140 @@ pub(super) fn decode_segment_impl<'a>(
     let use_zcache = pattern.is_none() && mixed.is_none() && zhuyin_cache.is_some();
     let mut reuse_k = 0usize;
     let mut zcache_open = use_zcache;
-    if use_zcache {
-        if let Some((cache, recur_gen)) = zhuyin_cache.as_mut() {
-            let recur_gen = *recur_gen;
-            let tag = ZhuyinCacheTag {
-                capped_ptr: lex as *const CappedLexicon as usize,
-                lex_ptr: Arc::as_ptr(&lex.base) as usize,
-                lm_ptr: lm as *const Lm as usize,
-                lam_bits: lam.to_bits(),
-                profile: cfg.profile,
-                start: start.to_string(),
-                beam,
-                demote,
-                boost: boost.map(|(p, v)| (p.as_ptr() as usize, p.len(), v.to_bits())),
-                reading_active,
-                fuzzy,
-                delta_sound_bits: delta_sound.to_bits(),
-                recur: recur.map(|r| (r.len(), recur_gen)),
-                tone3_delta_bits: tone3.map(|(_, d)| d.to_bits()),
-                neutral_delta_bits: crate::tone3::neutral_delta().to_bits(),
-                learn_present: learn.is_some(),
-                learn_ptr: learn.map_or(0, |l| l.learner as *const Learner as usize),
-                before_tail: before_tail.clone(),
-                learn_today: learn.map_or(0, |l| l.today),
-                learn_eps_bits: learn.map_or(0, |l| l.eps_global.to_bits()),
-                learn_gen: learn.map_or(0, |l| l.learner.gen()),
-                sinit: learn.map_or(Sinit::Off, |l| l.sinit),
-            };
-            let cur_after = learn.and_then(|l| l.after);
-            if cache.tag.as_ref() == Some(&tag) {
-                let t3_slice = tone3.map(|(t, _)| t);
-                let old_n = cache.syls.len();
-                let mut k = 0usize;
-                let lim = old_n.min(n);
-                while k < lim {
-                    let t3_k = t3_slice.and_then(|t| t.get(k).copied());
-                    if cache.syls[k].0 == syls[k] && cache.syls[k].1 == t3_k {
-                        k += 1;
-                    } else {
-                        break;
-                    }
+    if use_zcache && let Some((cache, recur_gen)) = zhuyin_cache.as_mut() {
+        let recur_gen = *recur_gen;
+        let tag = ZhuyinCacheTag {
+            capped_ptr: lex as *const CappedLexicon as usize,
+            lex_ptr: Arc::as_ptr(&lex.base) as usize,
+            lm_ptr: lm as *const Lm as usize,
+            lam_bits: lam.to_bits(),
+            profile: cfg.profile,
+            start: start.to_string(),
+            beam,
+            demote,
+            boost: boost.map(|(p, v)| (p.as_ptr() as usize, p.len(), v.to_bits())),
+            reading_active,
+            fuzzy,
+            delta_sound_bits: delta_sound.to_bits(),
+            recur: recur.map(|r| (r.len(), recur_gen)),
+            tone3_delta_bits: tone3.map(|(_, d)| d.to_bits()),
+            neutral_delta_bits: crate::tone3::neutral_delta().to_bits(),
+            learn_present: learn.is_some(),
+            learn_ptr: learn.map_or(0, |l| l.learner as *const Learner as usize),
+            before_tail: before_tail.clone(),
+            learn_today: learn.map_or(0, |l| l.today),
+            learn_eps_bits: learn.map_or(0, |l| l.eps_global.to_bits()),
+            learn_gen: learn.map_or(0, |l| l.learner.generation()),
+            sinit: learn.map_or(Sinit::Off, |l| l.sinit),
+        };
+        let cur_after = learn.and_then(|l| l.after);
+        if cache.tag.as_ref() == Some(&tag) {
+            let t3_slice = tone3.map(|(t, _)| t);
+            let old_n = cache.syls.len();
+            let mut k = 0usize;
+            let lim = old_n.min(n);
+            while k < lim {
+                let t3_k = t3_slice.and_then(|t| t.get(k).copied());
+                if cache.syls[k].0 == syls[k] && cache.syls[k].1 == t3_k {
+                    k += 1;
+                } else {
+                    break;
                 }
-                let after_same = cache.after.as_deref() == cur_after;
-                let max_col = k.min(cache.cols.len()).min(cache.lookahead.len());
-                let mut safe_k = 0usize;
-                while safe_k < max_col {
-                    let col = safe_k + 1;
-                    let d = cache.lookahead[safe_k] as usize;
-                    let ok = (0..d).all(|off| {
-                        let p = col + off;
-                        p < k || (p >= old_n && p >= n && after_same)
-                    });
-                    if ok {
-                        safe_k = col;
-                    } else {
-                        break;
-                    }
+            }
+            let after_same = cache.after.as_deref() == cur_after;
+            let max_col = k.min(cache.cols.len()).min(cache.lookahead.len());
+            let mut safe_k = 0usize;
+            while safe_k < max_col {
+                let col = safe_k + 1;
+                let d = cache.lookahead[safe_k] as usize;
+                let ok = (0..d).all(|off| {
+                    let p = col + off;
+                    p < k || (p >= old_n && p >= n && after_same)
+                });
+                if ok {
+                    safe_k = col;
+                } else {
+                    break;
                 }
-                reuse_k = safe_k;
-                // Only columns within `max_l` of the first recomputed column (or final column `n`) can ever be read.
-                if reuse_k > 0 {
-                    let start_col = if reuse_k == n { n } else { (reuse_k + 1).saturating_sub(max_l) }.max(1);
-                    if start_col <= reuse_k {
-                        let mut all_resolved = true;
-                        let mut fresh_cache: HashMap<(usize, usize), Vec<(&'a str, f64)>> = HashMap::new();
-                        'restore: for (col_idx, src_col) in
-                            (start_col..=reuse_k).zip(&cache.cols[start_col - 1..reuse_k])
-                        {
-                            let mut dst = Vec::with_capacity(src_col.len());
-                            for ch in src_col {
-                                let mut words = Vec::with_capacity(ch.words.len());
-                                let mut word_pos = Vec::with_capacity(ch.words.len());
-                                for (wref, lp, delta, l, sound, sinit_mark) in &ch.words {
-                                    match wref {
-                                        CachedWordRef::Lex(pos) => {
-                                            let w = lex.word_of(&lex.cent(*pos));
-                                            words.push((w, *lp, *delta, *l, *sound, *sinit_mark, false));
-                                            word_pos.push(Some(*pos));
-                                        }
-                                        CachedWordRef::Fresh { start, word } => {
-                                            let Some(ln) = learn else {
-                                                all_resolved = false;
-                                                break 'restore;
-                                            };
-                                            let Some(span) = syls.get(*start..*start + *l) else {
-                                                all_resolved = false;
-                                                break 'restore;
-                                            };
-                                            let list = fresh_cache
-                                                .entry((*start, *l))
-                                                .or_insert_with(|| ln.learner.new_words(span, ln.today));
-                                            let Some(&(w, _)) = list.iter().find(|&&(w, _)| w == word.as_str()) else {
-                                                all_resolved = false;
-                                                break 'restore;
-                                            };
-                                            words.push((
-                                                crate::WordBuf::Borrowed(w),
-                                                *lp,
-                                                *delta,
-                                                *l,
-                                                *sound,
-                                                *sinit_mark,
-                                                false,
-                                            ));
-                                            word_pos.push(None);
-                                        }
+            }
+            reuse_k = safe_k;
+            // Only columns within `max_l` of the first recomputed column (or final column `n`) can ever be read.
+            if reuse_k > 0 {
+                let start_col = if reuse_k == n { n } else { (reuse_k + 1).saturating_sub(max_l) }.max(1);
+                if start_col <= reuse_k {
+                    let mut all_resolved = true;
+                    let mut fresh_cache: HashMap<(usize, usize), Vec<(&'a str, f64)>> = HashMap::new();
+                    'restore: for (col_idx, src_col) in (start_col..=reuse_k).zip(&cache.cols[start_col - 1..reuse_k]) {
+                        let mut dst = Vec::with_capacity(src_col.len());
+                        for ch in src_col {
+                            let mut words = Vec::with_capacity(ch.words.len());
+                            let mut word_pos = Vec::with_capacity(ch.words.len());
+                            for (wref, lp, delta, l, sound, sinit_mark) in &ch.words {
+                                match wref {
+                                    CachedWordRef::Lex(pos) => {
+                                        let w = lex.word_of(&lex.cent(*pos));
+                                        words.push((w, *lp, *delta, *l, *sound, *sinit_mark, false));
+                                        word_pos.push(Some(*pos));
+                                    }
+                                    CachedWordRef::Fresh { start, word } => {
+                                        let Some(ln) = learn else {
+                                            all_resolved = false;
+                                            break 'restore;
+                                        };
+                                        let Some(span) = syls.get(*start..*start + *l) else {
+                                            all_resolved = false;
+                                            break 'restore;
+                                        };
+                                        let list = fresh_cache
+                                            .entry((*start, *l))
+                                            .or_insert_with(|| ln.learner.new_words(span, ln.today));
+                                        let Some(&(w, _)) = list.iter().find(|&&(w, _)| w == word.as_str()) else {
+                                            all_resolved = false;
+                                            break 'restore;
+                                        };
+                                        words.push((
+                                            crate::WordBuf::Borrowed(w),
+                                            *lp,
+                                            *delta,
+                                            *l,
+                                            *sound,
+                                            *sinit_mark,
+                                            false,
+                                        ));
+                                        word_pos.push(None);
                                     }
                                 }
-                                dst.push(Hyp {
-                                    score: ch.score,
-                                    surface: ch.surface.clone(),
-                                    words,
-                                    word_pos,
-                                    word_readings: Vec::new(),
-                                    prev: ch.prev,
-                                    last: ch.last,
-                                    ctx: ch.ctx,
-                                    tri: ch.tri,
-                                    boosted: ch.boosted,
-                                });
                             }
-                            hyps[col_idx] = dst;
+                            dst.push(Hyp {
+                                score: ch.score,
+                                surface: ch.surface.clone(),
+                                words,
+                                word_pos,
+                                word_readings: Vec::new(),
+                                prev: ch.prev,
+                                last: ch.last,
+                                ctx: ch.ctx,
+                                tri: ch.tri,
+                                boosted: ch.boosted,
+                            });
                         }
-                        if !all_resolved {
-                            for slot in &mut hyps[1..=reuse_k] {
-                                slot.clear();
-                            }
-                            reuse_k = 0;
+                        hyps[col_idx] = dst;
+                    }
+                    if !all_resolved {
+                        for slot in &mut hyps[1..=reuse_k] {
+                            slot.clear();
                         }
+                        reuse_k = 0;
                     }
                 }
-                cache.cols.truncate(reuse_k);
-                cache.lookahead.truncate(reuse_k);
-                cache.after = cur_after.map(str::to_string);
-            } else {
-                cache.clear();
-                cache.tag = Some(tag);
-                cache.after = cur_after.map(str::to_string);
             }
+            cache.cols.truncate(reuse_k);
+            cache.lookahead.truncate(reuse_k);
+            cache.after = cur_after.map(str::to_string);
+        } else {
+            cache.clear();
+            cache.tag = Some(tag);
+            cache.after = cur_after.map(str::to_string);
         }
     }
     enum CandSlot {
@@ -218,15 +214,8 @@ pub(super) fn decode_segment_impl<'a>(
             let matches = |q: usize| {
                 let ws = &cand[q].words;
                 let w_last = ws.last().map_or("", |x| x.0.as_str());
-                let w_before = if tri_on {
-                    if ws.len() >= 2 {
-                        ws[ws.len() - 2].0.as_str()
-                    } else {
-                        start
-                    }
-                } else {
-                    ""
-                };
+                let w_before =
+                    if tri_on { if ws.len() >= 2 { ws[ws.len() - 2].0.as_str() } else { start } } else { "" };
                 w_before == before && w_last == word
             };
             match self {
@@ -438,10 +427,10 @@ pub(super) fn decode_segment_impl<'a>(
                         let term = word_term(lam, prob, lp);
                         // A lifted word: what the lift added to its term, against the same word unlifted (lp0 and the probability from its pb), the
                         // only thing that separates the path's score from its `Sinit::Off` score.
-                        if let Some(m) = sinit_mark.as_mut() {
-                            if lp > lp0 {
-                                m.1 = term - word_term(lam, lm.prob_tri(cfg, h.tri, h.ctx, wid, pb0), lp0);
-                            }
+                        if let Some(m) = sinit_mark.as_mut()
+                            && lp > lp0
+                        {
+                            m.1 = term - word_term(lam, lm.prob_tri(cfg, h.tri, h.ctx, wid, pb0), lp0);
                         }
                         // The reading term (R1) rides on every path of every `Sinit` mode, a lifted word included (`was_boosted` is set only by a learned boost):
                         // it is the same in the lifted and the unlifted score, so the marker's gain above is the whole difference.
@@ -525,12 +514,11 @@ pub(super) fn decode_segment_impl<'a>(
                                             floor = top.iter().map(|&(_, s)| s).fold(f64::INFINITY, f64::min);
                                         }
                                     } else if let Some((min_pos, &(_, min_sc))) =
-                                        top.iter().enumerate().min_by(|a, b| a.1 .1.total_cmp(&b.1 .1))
+                                        top.iter().enumerate().min_by(|a, b| a.1.1.total_cmp(&b.1.1))
+                                        && sc > min_sc
                                     {
-                                        if sc > min_sc {
-                                            top[min_pos] = (slot_idx, sc);
-                                            floor = top.iter().map(|&(_, s)| s).fold(f64::INFINITY, f64::min);
-                                        }
+                                        top[min_pos] = (slot_idx, sc);
+                                        floor = top.iter().map(|&(_, s)| s).fold(f64::INFINITY, f64::min);
                                     }
                                 }
                             }
@@ -571,56 +559,50 @@ pub(super) fn decode_segment_impl<'a>(
             h.ctx = lm.ctx_of(h.last);
             h.tri = lm.tri_of(cfg, h.prev, h.last, &mut memo);
         }
-        if zcache_open {
-            if let Some((cache, _)) = zhuyin_cache.as_mut() {
-                let all_trackable = cand.iter().all(|h| h.word_pos.len() == h.words.len());
-                if all_trackable {
-                    let cached_col: Vec<CachedZhuyinHyp> = cand
-                        .iter()
-                        .map(|h| {
-                            let mut start = 0usize;
-                            let words = h
-                                .words
-                                .iter()
-                                .zip(h.word_pos.iter())
-                                .map(|((w, lp, delta, l, sound, sinit_mark, _), pos)| {
-                                    let wref = match *pos {
-                                        Some(p) => CachedWordRef::Lex(p),
-                                        None => CachedWordRef::Fresh { start, word: w.to_string() },
-                                    };
-                                    start += *l;
-                                    (wref, *lp, *delta, *l, *sound, *sinit_mark)
-                                })
-                                .collect();
-                            CachedZhuyinHyp {
-                                score: h.score,
-                                surface: h.surface.clone(),
-                                words,
-                                prev: h.prev,
-                                last: h.last,
-                                ctx: h.ctx,
-                                tri: h.tri,
-                                boosted: h.boosted,
-                            }
-                        })
-                        .collect();
-                    cache.cols.push(cached_col);
-                    cache.lookahead.push(col_lookahead);
-                } else {
-                    zcache_open = false;
-                }
+        if zcache_open && let Some((cache, _)) = zhuyin_cache.as_mut() {
+            let all_trackable = cand.iter().all(|h| h.word_pos.len() == h.words.len());
+            if all_trackable {
+                let cached_col: Vec<CachedZhuyinHyp> = cand
+                    .iter()
+                    .map(|h| {
+                        let mut start = 0usize;
+                        let words = h
+                            .words
+                            .iter()
+                            .zip(h.word_pos.iter())
+                            .map(|((w, lp, delta, l, sound, sinit_mark, _), pos)| {
+                                let wref = match *pos {
+                                    Some(p) => CachedWordRef::Lex(p),
+                                    None => CachedWordRef::Fresh { start, word: w.to_string() },
+                                };
+                                start += *l;
+                                (wref, *lp, *delta, *l, *sound, *sinit_mark)
+                            })
+                            .collect();
+                        CachedZhuyinHyp {
+                            score: h.score,
+                            surface: h.surface.clone(),
+                            words,
+                            prev: h.prev,
+                            last: h.last,
+                            ctx: h.ctx,
+                            tri: h.tri,
+                            boosted: h.boosted,
+                        }
+                    })
+                    .collect();
+                cache.cols.push(cached_col);
+                cache.lookahead.push(col_lookahead);
+            } else {
+                zcache_open = false;
             }
         }
         hyps[i] = cand;
     }
-    if use_zcache {
-        if let Some((cache, _)) = zhuyin_cache.as_mut() {
-            let t3_slice = tone3.map(|(t, _)| t);
-            cache.syls.clear();
-            cache
-                .syls
-                .extend(syls.iter().enumerate().map(|(j, s)| (s.clone(), t3_slice.and_then(|t| t.get(j).copied()))));
-        }
+    if use_zcache && let Some((cache, _)) = zhuyin_cache.as_mut() {
+        let t3_slice = tone3.map(|(t, _)| t);
+        cache.syls.clear();
+        cache.syls.extend(syls.iter().enumerate().map(|(j, s)| (s.clone(), t3_slice.and_then(|t| t.get(j).copied()))));
     }
     let last = std::mem::take(&mut hyps[n]);
     let closing = match end {

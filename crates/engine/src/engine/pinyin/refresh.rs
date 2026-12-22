@@ -1,11 +1,11 @@
-use super::state::{PinyinState, PrefixCacheTag, SentenceData, PINYIN_K, PINYIN_WORDS};
+use super::state::{PINYIN_K, PINYIN_WORDS, PinyinState, PrefixCacheTag, SentenceData};
 use crate::colloquial;
+use crate::engine::Engine;
 use crate::engine::composition::PathWord;
 use crate::engine::jobs::{JobWord, RerankJob, Stretch};
-use crate::engine::Engine;
-use crate::language::pattern::{Unit, MAX_PATTERN_LEN};
-use crate::language::pinyin::frontend::{normalize, piece_byte_spans, DecodedPath, Frontend, PrefixWordReading};
-use crate::learn::{context_key, last_chars, SENTINEL};
+use crate::language::pattern::{MAX_PATTERN_LEN, Unit};
+use crate::language::pinyin::frontend::{DecodedPath, Frontend, PrefixWordReading, normalize, piece_byte_spans};
+use crate::learn::{SENTINEL, context_key, last_chars};
 use crate::lm::{PatternDecodeCache, SinitLayer};
 use crate::pattern::UnitKey;
 use crate::tinylm::TOPK;
@@ -143,11 +143,7 @@ impl Engine {
                     Some(l) => last_chars(&raw_left, l),
                     None => {
                         let ck = context_key(&raw_left);
-                        if ck == SENTINEL {
-                            String::new()
-                        } else {
-                            ck
-                        }
+                        if ck == SENTINEL { String::new() } else { ck }
                     }
                 };
                 let params = model.params(self.profile, self.rerank_level);
@@ -230,10 +226,10 @@ impl Engine {
         pool.retain(|p| seen.insert(p.text.clone()));
         if front.rerank && !(self.learn_guard_on() && pool.first().is_some_and(|p| p.boosted)) {
             let cands: Vec<(String, f64)> = pool.iter().map(|p| (p.text.clone(), p.score)).collect();
-            if let Some(idx) = self.rerank_pattern(&cands) {
-                if idx < pool.len() {
-                    pool[..=idx].rotate_right(1);
-                }
+            if let Some(idx) = self.rerank_pattern(&cands)
+                && idx < pool.len()
+            {
+                pool[..=idx].rotate_right(1);
             }
         }
         pool

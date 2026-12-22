@@ -2,13 +2,13 @@ use bopomola_protocol::ids::IDS;
 use bopomola_winutil::fs::{self, CallerSids, OwnedHandle};
 use bopomola_winutil::pipeio;
 use std::path::{Path, PathBuf};
-use windows::core::PCWSTR;
 use windows::Win32::Foundation::{ERROR_SHARING_VIOLATION, GENERIC_READ, GENERIC_WRITE};
-use windows::Win32::Security::{SetKernelObjectSecurity, DACL_SECURITY_INFORMATION, SECURITY_ATTRIBUTES};
+use windows::Win32::Security::{DACL_SECURITY_INFORMATION, SECURITY_ATTRIBUTES, SetKernelObjectSecurity};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_NONE, OPEN_ALWAYS, READ_CONTROL,
     WRITE_DAC,
 };
+use windows::core::PCWSTR;
 
 pub(crate) struct CacheDir {
     pub path: PathBuf,
@@ -69,7 +69,7 @@ pub fn acquire_in_base(local_app_data: &Path, timing_dir_name: &str) -> LockOutc
     };
     let sa = SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: sd.0 .0,
+        lpSecurityDescriptor: sd.0.0,
         bInheritHandle: false.into(),
     };
     let lock_path = timing_dir.join(LOCK_FILE_NAME);

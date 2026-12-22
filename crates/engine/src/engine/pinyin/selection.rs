@@ -1,10 +1,10 @@
 use super::refresh::unfinished_tail_cut;
-use super::state::{Cand, Cover, PendingStep, PinyinState, SentenceData, PINYIN_K};
+use super::state::{Cand, Cover, PINYIN_K, PendingStep, PinyinState, SentenceData};
 use crate::engine::zhuyin::PunctPopup;
-use crate::engine::{Engine, Output, ResetMode, PAGE_SIZE};
-use crate::language::pinyin::frontend::{normalize, piece_byte_spans, Frontend};
+use crate::engine::{Engine, Output, PAGE_SIZE, ResetMode};
+use crate::language::pinyin::frontend::{Frontend, normalize, piece_byte_spans};
 use crate::learn::{context_key, record_key};
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 impl Engine {
@@ -17,36 +17,37 @@ impl Engine {
         let c = st.cands.get(i)?.clone();
         match c.cover {
             Cover::Sentence(picked_data) => {
-                if i > 0 && self.learning {
-                    if let Some(top_data) = top_sentence {
-                        let base_before = format!("{}{}", st.base, st.picked);
-                        let top_spans = top_data.spans();
-                        let picked_spans = picked_data.spans();
-                        let mut teaches = Vec::new();
-                        let mut halves = Vec::new();
-                        for &(bs, be, word, reading, ref pref) in &picked_spans {
-                            if top_spans.iter().any(|&(tbs, tbe, tw, _, _)| tbs == bs && tbe == be && tw == word) {
-                                continue;
-                            }
-                            if !reading.is_empty() {
-                                let before = format!("{base_before}{pref}");
-                                let ctx = record_key(context_key(&before), None);
-                                teaches.push((ctx, reading.to_vec(), word.to_string()));
-                            }
+                if i > 0
+                    && self.learning
+                    && let Some(top_data) = top_sentence
+                {
+                    let base_before = format!("{}{}", st.base, st.picked);
+                    let top_spans = top_data.spans();
+                    let picked_spans = picked_data.spans();
+                    let mut teaches = Vec::new();
+                    let mut halves = Vec::new();
+                    for &(bs, be, word, reading, ref pref) in &picked_spans {
+                        if top_spans.iter().any(|&(tbs, tbe, tw, _, _)| tbs == bs && tbe == be && tw == word) {
+                            continue;
                         }
-                        for &(bs, be, word, reading, ref pref) in &top_spans {
-                            if picked_spans.iter().any(|&(pbs, pbe, pw, _, _)| pbs == bs && pbe == be && pw == word) {
-                                continue;
-                            }
-                            if !reading.is_empty() {
-                                let before = format!("{base_before}{pref}");
-                                let ctx = record_key(context_key(&before), None);
-                                halves.push((ctx, reading.to_vec(), word.to_string()));
-                            }
+                        if !reading.is_empty() {
+                            let before = format!("{base_before}{pref}");
+                            let ctx = record_key(context_key(&before), None);
+                            teaches.push((ctx, reading.to_vec(), word.to_string()));
                         }
-                        if !teaches.is_empty() || !halves.is_empty() {
-                            st.pending.push(PendingStep { picked_end: usize::MAX, teaches, halves });
+                    }
+                    for &(bs, be, word, reading, ref pref) in &top_spans {
+                        if picked_spans.iter().any(|&(pbs, pbe, pw, _, _)| pbs == bs && pbe == be && pw == word) {
+                            continue;
                         }
+                        if !reading.is_empty() {
+                            let before = format!("{base_before}{pref}");
+                            let ctx = record_key(context_key(&before), None);
+                            halves.push((ctx, reading.to_vec(), word.to_string()));
+                        }
+                    }
+                    if !teaches.is_empty() || !halves.is_empty() {
+                        st.pending.push(PendingStep { picked_end: usize::MAX, teaches, halves });
                     }
                 }
                 let text = format!("{}{}", st.picked, c.text);
@@ -63,12 +64,11 @@ impl Engine {
                     let before = format!("{}{}", st.base, st.picked);
                     let ctx = record_key(context_key(&before), None);
                     let mut halves = Vec::new();
-                    if let Some(ref top_data) = top_sentence {
-                        if let Some((_, tw, t_reading)) = top_data.first_word() {
-                            if !t_reading.is_empty() {
-                                halves.push((ctx.clone(), t_reading.to_vec(), tw.to_string()));
-                            }
-                        }
+                    if let Some(ref top_data) = top_sentence
+                        && let Some((_, tw, t_reading)) = top_data.first_word()
+                        && !t_reading.is_empty()
+                    {
+                        halves.push((ctx.clone(), t_reading.to_vec(), tw.to_string()));
                     }
                     let picked_end = st.picked.chars().count() + c.text.chars().count();
                     st.pending.push(PendingStep { picked_end, teaches: vec![(ctx, reading, c.text.clone())], halves });

@@ -1,7 +1,7 @@
 use super::window::Cands;
 use crate::engine::composition::{Fixed, MixedMark, PathWord, Pred, UpRun};
 use crate::engine::{Engine, EngineError, Output};
-use crate::learn::{context_key, english_of, fine_key, is_single, mid_key, next_key, PUNCT_PREFIX};
+use crate::learn::{PUNCT_PREFIX, context_key, english_of, fine_key, is_single, mid_key, next_key};
 
 impl Engine {
     /// Variant order (docs/spec/decoder.md §2.3): under one reading, a less-typed spelling that the window lists before its
@@ -242,10 +242,10 @@ impl Engine {
             }
             self.cursor = start;
             let commit = self.put_english(format!("{PUNCT_PREFIX}{keys}"), word, None)?;
-            if self.cursor > 0 {
-                if let Some(f) = self.fixed.iter_mut().find(|f| f.end == self.cursor && f.start + 1 == self.cursor) {
-                    f.mixed.dead = true;
-                }
+            if self.cursor > 0
+                && let Some(f) = self.fixed.iter_mut().find(|f| f.end == self.cursor && f.start + 1 == self.cursor)
+            {
+                f.mixed.dead = true;
             }
             if !commit.is_empty() {
                 self.commit_out = Some(commit);

@@ -1,6 +1,6 @@
-use super::{Packet, K, N};
+use super::{K, N, Packet};
 use crate::mmap::{MapError, Mapped, StagedMapped};
-use crate::storage::sha256::{sha256, Sha256};
+use crate::storage::sha256::{Sha256, sha256};
 use crate::tinylm::weights::{Matrix, SjtlBytes, Weights};
 use crate::tinylm::{BackendFallback, TinyLm};
 use std::fs::{self, File};
@@ -8,8 +8,8 @@ use std::io::{self, BufWriter, Write};
 use std::ops::Range;
 use std::os::windows::fs::MetadataExt;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;

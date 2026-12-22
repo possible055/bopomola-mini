@@ -1,7 +1,8 @@
 use super::fixtures::{class_p, classed, tiny, tiny_classes};
-use crate::lm::*;
-use crate::storage::sha256::sha256_hex;
 use crate::Lexicon;
+use crate::lm::model::{KN_MAGIC, KN_N};
+use crate::lm::*;
+use crate::storage::sha256::{sha256, sha256_hex};
 use std::sync::Arc;
 
 /// Python `f"{x:g}"` (the summary line's beta).
@@ -455,7 +456,7 @@ fn word_boost_reaches_a_row_through_a_fuzzy_reading() {
 /// A learned word that is also a table row gets both: the learned lift on its lp and the boost in its delta (docs/spec/decoder.md §4.8).
 #[test]
 fn word_boost_adds_to_a_learned_word() {
-    use crate::learn::{context_key, Learner};
+    use crate::learn::{Learner, context_key};
     let lm = Lm::parse(&tiny()).unwrap();
     let text = "乙\tㄧ\tbase\tn\n";
     let build = |v: Option<f64>| {
@@ -543,7 +544,7 @@ fn class_file_must_match_the_model() {
     let mut bad_class = good.clone();
     let at = 8 + 32 + 4 + 8 + 4;
     bad_class[at..at + 2].copy_from_slice(&5u16.to_le_bytes()); // class 5 is outside K + 3
-                                                                // Numbers the hash cannot vouch for: mu outside [0, 1], a negative emission, a NaN in P(d|c).
+    // Numbers the hash cannot vouch for: mu outside [0, 1], a negative emission, a NaN in P(d|c).
     let v = u32::from_le_bytes(good[52..56].try_into().unwrap()) as usize;
     let mut bad_mu = good.clone();
     bad_mu[44..52].copy_from_slice(&1.5f64.to_le_bytes());
@@ -704,4 +705,61 @@ fn malformed_files_are_rejected() {
     assert!(Lm::parse(&magic).err() == Some(LmError::Format));
     assert!(Lm::parse(&good[..good.len() - 1]).err() == Some(LmError::Format));
     assert!(Lm::parse(&[]).err() == Some(LmError::Format));
+}
+
+#[test]
+fn startup_view_unigram_back_both_bit_exact() {
+    // Synthetic check with non-power-of-2 chat beta (0.65) and formal beta (0.75) on values where
+    // `(beta * np1) / total` differs by 1 ULP from `beta * (np1 / total)` (e.g. np1 = 19, 23).
+    let raw = tiny();
+    let mut lm = Lm::parse(&raw).unwrap();
+    let v = lm.v;
+    let mut kn_bytes = vec![0u8; KN_N + 4 * v];
+    kn_bytes[..8].copy_from_slice(KN_MAGIC);
+    kn_bytes[8..12].copy_from_slice(&(v as u32).to_le_bytes());
+    kn_bytes[12..44].copy_from_slice(&sha256(&raw));
+    kn_bytes[44..48].copy_from_slice(&1u32.to_le_bytes());
+    kn_bytes[48..56].copy_from_slice(&0.65f64.to_le_bytes());
+    let mut n_vals = vec![0u32; v];
+    let mut total = 0u64;
+    for (i, slot) in n_vals.iter_mut().enumerate().skip(2) {
+        let n = if i == 2 {
+            18
+        } else if i == 3 {
+            22
+        } else {
+            (i as u32) * 7 + 5
+        };
+        *slot = n;
+        total += n as u64 + 1;
+        kn_bytes[KN_N + 4 * i..KN_N + 4 * i + 4].copy_from_slice(&n.to_le_bytes());
+    }
+    // Bump total slightly inside legal range? total must equal sum of unique class reps <= sum(N');
+    // keep exact sum, and add an extra synthetic check directly on shipped kn.sjkn below.
+    kn_bytes[56..64].copy_from_slice(&total.to_le_bytes());
+    lm.add_kn(&kn_bytes).unwrap();
+    let sv = lm.startup_view();
+    for lp in [-1.25f64, -3.5, -6.75] {
+        for id in 0..v as u32 {
+            assert_eq!(
+                sv.unigram_back_both(Some(id), lp).map(f64::to_bits),
+                lm.unigram_back_both(Some(id), lp).map(f64::to_bits),
+                "1-ULP mismatch for id={id} lp={lp}"
+            );
+        }
+        assert_eq!(sv.unigram_back_both(None, lp).map(f64::to_bits), lm.unigram_back_both(None, lp).map(f64::to_bits),);
+    }
+
+    // Also check across the full shipped model + kn.sjkn when present.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
+    let shipped = root.join("data/lm/bigram.sjlm");
+    if shipped.is_file() {
+        let lm = Lm::load_for_profile(&shipped, Profile::Chat).unwrap();
+        let sv = lm.startup_view();
+        for id in (2..lm.v as u32).step_by(17) {
+            let got = sv.unigram_back_both(Some(id), -3.25).map(f64::to_bits);
+            let want = lm.unigram_back_both(Some(id), -3.25).map(f64::to_bits);
+            assert_eq!(got, want, "shipped kn.sjkn 1-ULP mismatch at id={id}");
+        }
+    }
 }

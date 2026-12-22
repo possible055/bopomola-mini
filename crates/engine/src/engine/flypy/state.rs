@@ -198,7 +198,7 @@ impl Engine {
         self.setting_changed();
         self.clear_all();
         let new_fkb = if self.layout == Layout::Flypy || self.shuangpin_fkb.is_some() {
-            Some((scheme.gen(), Arc::new(crate::flypy::FirstKeyBodies::build(self.lex.toneless(), &scheme))))
+            Some((scheme.generation(), Arc::new(crate::flypy::FirstKeyBodies::build(self.lex.toneless(), &scheme))))
         } else {
             None
         };
@@ -208,14 +208,14 @@ impl Engine {
     }
 
     pub(in crate::engine) fn flypy_first_key_bodies(&mut self) -> Arc<crate::flypy::FirstKeyBodies> {
-        let gen = self.shuangpin_scheme.gen();
-        if let Some((cached_gen, ref fkb)) = self.shuangpin_fkb {
-            if cached_gen == gen {
-                return Arc::clone(fkb);
-            }
+        let generation = self.shuangpin_scheme.generation();
+        if let Some((cached_gen, ref fkb)) = self.shuangpin_fkb
+            && cached_gen == generation
+        {
+            return Arc::clone(fkb);
         }
         let fkb = Arc::new(crate::flypy::FirstKeyBodies::build(self.lex.toneless(), &self.shuangpin_scheme));
-        self.shuangpin_fkb = Some((gen, Arc::clone(&fkb)));
+        self.shuangpin_fkb = Some((generation, Arc::clone(&fkb)));
         fkb
     }
 
@@ -300,11 +300,7 @@ impl Engine {
     }
     pub(in crate::engine) fn reset_flypy(&mut self, mode: ResetMode) -> Output {
         let en_run = if !self.flypy.en_run.is_empty() {
-            if self.flypy.en_run_ascii {
-                self.flypy.en_run.clone()
-            } else {
-                english_writing(&self.flypy.en_run)
-            }
+            if self.flypy.en_run_ascii { self.flypy.en_run.clone() } else { english_writing(&self.flypy.en_run) }
         } else {
             String::new()
         };

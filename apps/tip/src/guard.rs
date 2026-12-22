@@ -2,8 +2,8 @@
 //! `IClassFactory` method and `DoEditSession` runs inside it: a silent panic hook installed on first entry (`DllMain` does nothing, so it
 //! cannot be installed there), `catch_unwind`, and a bare failure code. Failures are `Error::from_hresult`, never an error with a message
 //! (which would hang an `IErrorInfo` on the thread or hand text to a debugger).
+use windows::Win32::Foundation::{E_OUTOFMEMORY, SysAllocStringLen};
 use windows::core::BSTR;
-use windows::Win32::Foundation::{SysAllocStringLen, E_OUTOFMEMORY};
 use windows_core::{Error, Result};
 
 pub use bopomola_winutil::guard::{fail, run_with as run};

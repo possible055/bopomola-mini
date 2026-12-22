@@ -1,5 +1,5 @@
 // Embeds pure-Rust UTF-16LE `VS_VERSION_INFO` into `bopomola_mini_tip.dll` / `bopomola_mini_tip32.dll` on MSVC Windows.
-use bopomola_winres::{env_product_name, env_version, write_version_res, VersionInfo};
+use bopomola_winres::{VersionInfo, env_product_name, env_version, write_version_res};
 
 fn main() {
     println!("cargo:rerun-if-env-changed=SHANJIE_VERSION");

@@ -1,17 +1,17 @@
-use super::state::{trailing_completion_key, FlypyCandMeta, FlypyCandView, FlypyDecodedWord};
+use super::state::{FlypyCandMeta, FlypyCandView, FlypyDecodedWord, trailing_completion_key};
 use crate::assets::stretch_broken_curated;
 use crate::colloquial;
 use crate::engine::candidates::Cands;
 use crate::engine::composition::PathWord;
-use crate::engine::jobs::{pool_lists, sinit_b_toneless, sinit_swap_toneless, RerankJob, Stretch, Swap};
+use crate::engine::jobs::{RerankJob, Stretch, Swap, pool_lists, sinit_b_toneless, sinit_swap_toneless};
 use crate::engine::{Engine, EngineError, Output};
-use crate::learn::{context_key, last_chars, SENTINEL};
+use crate::learn::{SENTINEL, context_key, last_chars};
 use crate::lm::{
-    decode_segment_toneless, decode_segment_toneless_cached, history, rerank_pool, toneless_to_scored, End, Learn,
-    ScoredToneless, Sinit,
+    End, Learn, ScoredToneless, Sinit, decode_segment_toneless, decode_segment_toneless_cached, history, rerank_pool,
+    toneless_to_scored,
 };
 use crate::tinylm::TOPK;
-use crate::{decode_beam_toneless, BEAM_S1};
+use crate::{BEAM_S1, decode_beam_toneless};
 use std::collections::HashSet;
 
 impl Engine {
@@ -134,7 +134,7 @@ impl Engine {
                         crate::fuzzy::DELTA_SOUND,
                         self.recur_on.then_some(&self.recur),
                         self.recur_gen,
-                        self.shuangpin_scheme.gen(),
+                        self.shuangpin_scheme.generation(),
                         colloq,
                         mixed_edges,
                         &mut self.flypy_cache,
@@ -180,150 +180,148 @@ impl Engine {
                     let before_confirmed_synced = format!("{}{}", self.left, self.flypy.confirmed_text());
 
                     // Semantic rerank job for free Flypy segments (`decoded_n >= 2`).
-                    if self.jobs_on() && decoded_n >= 2 && best.len() >= 2 {
-                        if let Some(model) = &self.tinylm {
-                            let scored = toneless_to_scored(&best);
-                            let pool = rerank_pool(&scored, TOPK);
-                            self.fuzzy_skips += usize::from(pool.is_none());
-                            let pool = pool.filter(|p| p.len() >= 2);
-                            let guarded = pool.is_some()
-                                && self.learn_guard
-                                && best[0].1.iter().any(|((w, lp, .., mixed), r_span)| {
-                                    !*mixed
-                                        && !r_span.iter().any(|s| !self.lex.has_syllable(s))
-                                        && st.capped.best_lp_with(r_span, w, colloq).is_none_or(|b| *lp > b)
-                                });
-                            self.guard_skips += usize::from(guarded);
-                            if let Some(mut pool) = pool.filter(|_| !guarded) {
-                                let (sinit_layer, sinit_chars) =
-                                    self.sinit_chars_flypy(&segs[..decoded_n], &before_confirmed_synced, today);
-                                if let (Some(ln), false) = (learn.as_ref(), sinit_chars.is_empty()) {
-                                    self.sinit.stretches += 1;
-                                    let lift = Learn { sinit: Sinit::Lift, ..*ln };
-                                    let lifted_mixed = (!winning_mixed.is_empty())
-                                        .then_some((winning_mixed.as_slice(), self.mixed_bonus));
-                                    let lifted = decode_segment_toneless(
-                                        &st.capped,
-                                        &segs[..decoded_n],
-                                        &st.lm,
-                                        cfg,
-                                        prev,
-                                        End::Eos,
-                                        BEAM_S1,
-                                        Some(&lift),
-                                        self.demote,
-                                        fuzzy,
-                                        crate::fuzzy::DELTA_SOUND,
-                                        self.recur_on.then_some(&self.recur),
-                                        colloq,
-                                        lifted_mixed,
-                                    )
-                                    .map_err(|_| EngineError::Internal)?;
-                                    match sinit_swap_toneless(&mut best, &lifted, &mut pool, &sinit_chars) {
-                                        Swap::Missing => self.sinit.missing += 1,
-                                        Swap::In => self.sinit.swaps += 1,
-                                        Swap::Kept => {}
-                                    }
+                    if self.jobs_on()
+                        && decoded_n >= 2
+                        && best.len() >= 2
+                        && let Some(model) = &self.tinylm
+                    {
+                        let scored = toneless_to_scored(&best);
+                        let pool = rerank_pool(&scored, TOPK);
+                        self.fuzzy_skips += usize::from(pool.is_none());
+                        let pool = pool.filter(|p| p.len() >= 2);
+                        let guarded = pool.is_some()
+                            && self.learn_guard
+                            && best[0].1.iter().any(|((w, lp, .., mixed), r_span)| {
+                                !*mixed
+                                    && !r_span.iter().any(|s| !self.lex.has_syllable(s))
+                                    && st.capped.best_lp_with(r_span, w, colloq).is_none_or(|b| *lp > b)
+                            });
+                        self.guard_skips += usize::from(guarded);
+                        if let Some(mut pool) = pool.filter(|_| !guarded) {
+                            let (sinit_layer, sinit_chars) =
+                                self.sinit_chars_flypy(&segs[..decoded_n], &before_confirmed_synced, today);
+                            if let (Some(ln), false) = (learn.as_ref(), sinit_chars.is_empty()) {
+                                self.sinit.stretches += 1;
+                                let lift = Learn { sinit: Sinit::Lift, ..*ln };
+                                let lifted_mixed =
+                                    (!winning_mixed.is_empty()).then_some((winning_mixed.as_slice(), self.mixed_bonus));
+                                let lifted = decode_segment_toneless(
+                                    &st.capped,
+                                    &segs[..decoded_n],
+                                    &st.lm,
+                                    cfg,
+                                    prev,
+                                    End::Eos,
+                                    BEAM_S1,
+                                    Some(&lift),
+                                    self.demote,
+                                    fuzzy,
+                                    crate::fuzzy::DELTA_SOUND,
+                                    self.recur_on.then_some(&self.recur),
+                                    colloq,
+                                    lifted_mixed,
+                                )
+                                .map_err(|_| EngineError::Internal)?;
+                                match sinit_swap_toneless(&mut best, &lifted, &mut pool, &sinit_chars) {
+                                    Swap::Missing => self.sinit.missing += 1,
+                                    Swap::In => self.sinit.swaps += 1,
+                                    Swap::Kept => {}
                                 }
-                                let top_toneless: Vec<&ScoredToneless<'_>> = pool.iter().map(|&i| &best[i]).collect();
-                                let texts: Vec<String> = top_toneless
-                                    .iter()
-                                    .map(|(_, ws)| ws.iter().map(|((w, ..), _)| w.as_str()).collect())
-                                    .collect();
-                                let cands_ref: Vec<&str> = texts.iter().map(String::as_str).collect();
-                                let ng: Vec<f64> = top_toneless.iter().map(|(sc, _)| *sc).collect();
-                                let best0_syls: Vec<String> =
-                                    best[0].1.iter().flat_map(|(_, r)| r.iter().cloned()).collect();
-                                let best0_t3 = crate::tone3::positions(&best0_syls, &self.lex, false);
-                                let used = || {
-                                    self.lex.path_readings(
-                                        &best0_syls,
-                                        best[0].1.iter().map(|((w, _, _, l, ..), _)| (w.as_str(), *l)),
-                                        &best0_t3,
-                                    )
-                                };
-                                let pool_recur = self.pool_recur_on && self.recur_on && !self.recur.is_empty();
-                                let taken = best[0]
-                                    .1
-                                    .first()
-                                    .filter(|((_, _, _, _, _, _, mixed), _)| *mixed)
-                                    .map(|((w, ..), _)| w.as_str());
-                                let (masked, bonus, order) = pool_lists(
-                                    &cands_ref,
-                                    &ng,
-                                    used,
-                                    &self.lex.manual,
-                                    pool_recur.then_some(&self.recur),
-                                    taken,
-                                );
-                                self.flypy.rerank_readings = top_toneless
-                                    .iter()
-                                    .map(|(_, ws)| {
-                                        ws.iter()
-                                            .map(|((w, _, _, l, .., mixed), r)| (w.to_string(), *l, r.clone(), *mixed))
-                                            .collect()
-                                    })
-                                    .collect();
-                                let paths = top_toneless
-                                    .iter()
-                                    .map(|(_, ws)| {
-                                        ws.iter()
-                                            .map(|((w, lp, delta, l, _, sinit, mixed), _)| {
-                                                (w.to_string(), *lp, *delta, *l, sinit.is_some(), *mixed)
-                                            })
-                                            .collect()
-                                    })
-                                    .collect();
-                                let raw_left = if model.left_len().is_some() {
-                                    format!("{}{}", self.left_full, self.flypy.confirmed_text())
-                                } else {
-                                    before_confirmed_synced
-                                };
-                                let job_left = match model.left_len() {
-                                    Some(l) => last_chars(&raw_left, l),
-                                    None => {
-                                        let ck = context_key(&raw_left);
-                                        if ck == SENTINEL {
-                                            String::new()
-                                        } else {
-                                            ck
-                                        }
-                                    }
-                                };
-                                let params = model.params(self.profile, self.rerank_level);
-                                let colloquial =
-                                    self.colloquial.clone().filter(|_| colloquial::applies(self.profile, model));
-                                let b = top_toneless.iter().map(|(_, ws)| sinit_b_toneless(ws, &sinit_chars)).collect();
-                                let word_paths: Vec<Vec<&str>> = top_toneless
-                                    .iter()
-                                    .map(|(_, ws)| ws.iter().map(|((w, ..), _)| w.as_str()).collect())
-                                    .collect();
-                                let broken_curated = stretch_broken_curated(&word_paths, &order, &st.capped);
-                                let stretches = vec![Stretch {
-                                    at: 0,
-                                    paths,
-                                    ng,
-                                    bonus,
-                                    order,
-                                    masked,
-                                    broken_curated,
-                                    b,
-                                    layer: sinit_layer,
-                                    shown: 0,
-                                    gap: String::new(),
-                                }];
-                                self.rerank_job = Some(RerankJob {
-                                    generation: self.generation,
-                                    model: model.clone(),
-                                    params,
-                                    colloquial,
-                                    level: self.rerank_level,
-                                    eps_sinit: self.eps_sinit,
-                                    left: job_left,
-                                    stretches,
-                                    pending: crate::tinylm::RerankPending::new(model),
-                                });
                             }
+                            let top_toneless: Vec<&ScoredToneless<'_>> = pool.iter().map(|&i| &best[i]).collect();
+                            let texts: Vec<String> = top_toneless
+                                .iter()
+                                .map(|(_, ws)| ws.iter().map(|((w, ..), _)| w.as_str()).collect())
+                                .collect();
+                            let cands_ref: Vec<&str> = texts.iter().map(String::as_str).collect();
+                            let ng: Vec<f64> = top_toneless.iter().map(|(sc, _)| *sc).collect();
+                            let best0_syls: Vec<String> =
+                                best[0].1.iter().flat_map(|(_, r)| r.iter().cloned()).collect();
+                            let best0_t3 = crate::tone3::positions(&best0_syls, &self.lex, false);
+                            let used = || {
+                                self.lex.path_readings(
+                                    &best0_syls,
+                                    best[0].1.iter().map(|((w, _, _, l, ..), _)| (w.as_str(), *l)),
+                                    &best0_t3,
+                                )
+                            };
+                            let pool_recur = self.pool_recur_on && self.recur_on && !self.recur.is_empty();
+                            let taken = best[0]
+                                .1
+                                .first()
+                                .filter(|((_, _, _, _, _, _, mixed), _)| *mixed)
+                                .map(|((w, ..), _)| w.as_str());
+                            let (masked, bonus, order) = pool_lists(
+                                &cands_ref,
+                                &ng,
+                                used,
+                                &self.lex.manual,
+                                pool_recur.then_some(&self.recur),
+                                taken,
+                            );
+                            self.flypy.rerank_readings = top_toneless
+                                .iter()
+                                .map(|(_, ws)| {
+                                    ws.iter()
+                                        .map(|((w, _, _, l, .., mixed), r)| (w.to_string(), *l, r.clone(), *mixed))
+                                        .collect()
+                                })
+                                .collect();
+                            let paths = top_toneless
+                                .iter()
+                                .map(|(_, ws)| {
+                                    ws.iter()
+                                        .map(|((w, lp, delta, l, _, sinit, mixed), _)| {
+                                            (w.to_string(), *lp, *delta, *l, sinit.is_some(), *mixed)
+                                        })
+                                        .collect()
+                                })
+                                .collect();
+                            let raw_left = if model.left_len().is_some() {
+                                format!("{}{}", self.left_full, self.flypy.confirmed_text())
+                            } else {
+                                before_confirmed_synced
+                            };
+                            let job_left = match model.left_len() {
+                                Some(l) => last_chars(&raw_left, l),
+                                None => {
+                                    let ck = context_key(&raw_left);
+                                    if ck == SENTINEL { String::new() } else { ck }
+                                }
+                            };
+                            let params = model.params(self.profile, self.rerank_level);
+                            let colloquial =
+                                self.colloquial.clone().filter(|_| colloquial::applies(self.profile, model));
+                            let b = top_toneless.iter().map(|(_, ws)| sinit_b_toneless(ws, &sinit_chars)).collect();
+                            let word_paths: Vec<Vec<&str>> = top_toneless
+                                .iter()
+                                .map(|(_, ws)| ws.iter().map(|((w, ..), _)| w.as_str()).collect())
+                                .collect();
+                            let broken_curated = stretch_broken_curated(&word_paths, &order, &st.capped);
+                            let stretches = vec![Stretch {
+                                at: 0,
+                                paths,
+                                ng,
+                                bonus,
+                                order,
+                                masked,
+                                broken_curated,
+                                b,
+                                layer: sinit_layer,
+                                shown: 0,
+                                gap: String::new(),
+                            }];
+                            self.rerank_job = Some(RerankJob {
+                                generation: self.generation,
+                                model: model.clone(),
+                                params,
+                                colloquial,
+                                level: self.rerank_level,
+                                eps_sinit: self.eps_sinit,
+                                left: job_left,
+                                stretches,
+                                pending: crate::tinylm::RerankPending::new(model),
+                            });
                         }
                     }
 
@@ -346,21 +344,20 @@ impl Engine {
                 let mut decoded_n = decode_n;
                 let mut best_words: Option<Vec<(String, usize, Vec<String>, bool)>> = None;
                 while decoded_n > 0 {
-                    if let Some((table, en)) = mixed_table.as_ref().zip(mixed_en.as_deref()) {
-                        if let Some(m) = table.match_toneless(en, &segs[..decoded_n], false).first().copied() {
-                            if m.syl_count == decoded_n {
-                                best_words =
-                                    Some(vec![(m.han_part.to_string(), m.syl_count, m.reading.to_vec(), true)]);
-                                break;
-                            }
-                            if let Ok(rest) =
-                                decode_beam_toneless(&self.lex, &segs[m.syl_count..decoded_n], BEAM_S1, colloq, fuzzy)
-                            {
-                                let mut words = vec![(m.han_part.to_string(), m.syl_count, m.reading.to_vec(), true)];
-                                words.extend(rest[0].1.iter().map(|(w, l, r, _)| (w.clone(), *l, r.clone(), false)));
-                                best_words = Some(words);
-                                break;
-                            }
+                    if let Some((table, en)) = mixed_table.as_ref().zip(mixed_en.as_deref())
+                        && let Some(m) = table.match_toneless(en, &segs[..decoded_n], false).first().copied()
+                    {
+                        if m.syl_count == decoded_n {
+                            best_words = Some(vec![(m.han_part.to_string(), m.syl_count, m.reading.to_vec(), true)]);
+                            break;
+                        }
+                        if let Ok(rest) =
+                            decode_beam_toneless(&self.lex, &segs[m.syl_count..decoded_n], BEAM_S1, colloq, fuzzy)
+                        {
+                            let mut words = vec![(m.han_part.to_string(), m.syl_count, m.reading.to_vec(), true)];
+                            words.extend(rest[0].1.iter().map(|(w, l, r, _)| (w.clone(), *l, r.clone(), false)));
+                            best_words = Some(words);
+                            break;
                         }
                     }
                     match decode_beam_toneless(&self.lex, &segs[..decoded_n], BEAM_S1, colloq, fuzzy) {

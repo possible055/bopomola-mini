@@ -1,9 +1,9 @@
 use super::beam::decode_segment_impl;
-use super::{DecodedWord, End, Learn, Scored, Sinit, LEARN_EPS};
-use crate::learn::{context_key, is_single, record_key, Level, NEXT_PREFIX};
-use crate::lm::{pow10, word_term, CappedLexicon, Ctx, Lm, Profile, Scoring};
-use crate::trigram::{TriCtx, TriMemo};
+use super::{DecodedWord, End, LEARN_EPS, Learn, Scored, Sinit};
 use crate::Error;
+use crate::learn::{Level, NEXT_PREFIX, context_key, is_single, record_key};
+use crate::lm::{CappedLexicon, Ctx, Lm, Profile, Scoring, pow10, word_term};
+use crate::trigram::{TriCtx, TriMemo};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -234,15 +234,8 @@ pub(crate) fn decode_segment_pattern_cached<'a>(
             let matches = |q: usize| {
                 let ws = &cand[q].words;
                 let w_last = ws.last().map_or("", |x| x.1.as_str());
-                let w_before = if tri_on {
-                    if ws.len() >= 2 {
-                        ws[ws.len() - 2].1.as_str()
-                    } else {
-                        start
-                    }
-                } else {
-                    ""
-                };
+                let w_before =
+                    if tri_on { if ws.len() >= 2 { ws[ws.len() - 2].1.as_str() } else { start } } else { "" };
                 w_before == before && w_last == word
             };
             match self {
@@ -346,10 +339,10 @@ pub(crate) fn decode_segment_pattern_cached<'a>(
                             let wid = lex.model_id(lm, &word);
                             let pb0 = pow10(lp0);
                             let mut delta = dl.iter().find(|&&(q, _)| q == p).map_or(0.0, |x| x.1) + src.pen;
-                            if let Some((pos, v)) = boost {
-                                if pos.binary_search(&p).is_ok() {
-                                    delta -= v;
-                                }
+                            if let Some((pos, v)) = boost
+                                && pos.binary_search(&p).is_ok()
+                            {
+                                delta -= v;
                             }
                             let rd_term = match (reading, l) {
                                 (Some(rd), 1) if !span_names.is_empty() => rd.term(base, &span_names[0], &word),
@@ -475,12 +468,11 @@ pub(crate) fn decode_segment_pattern_cached<'a>(
                                                 floor = top.iter().map(|&(_, s)| s).fold(f64::INFINITY, f64::min);
                                             }
                                         } else if let Some((min_pos, &(_, min_sc))) =
-                                            top.iter().enumerate().min_by(|a, b| a.1 .1.total_cmp(&b.1 .1))
+                                            top.iter().enumerate().min_by(|a, b| a.1.1.total_cmp(&b.1.1))
+                                            && sc > min_sc
                                         {
-                                            if sc > min_sc {
-                                                top[min_pos] = (slot_idx, sc);
-                                                floor = top.iter().map(|&(_, s)| s).fold(f64::INFINITY, f64::min);
-                                            }
+                                            top[min_pos] = (slot_idx, sc);
+                                            floor = top.iter().map(|&(_, s)| s).fold(f64::INFINITY, f64::min);
                                         }
                                     }
                                 }

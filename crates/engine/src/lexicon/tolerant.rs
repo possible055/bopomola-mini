@@ -46,11 +46,7 @@ impl Lexicon {
                 Vec::new()
             };
         }
-        if one && !both {
-            self.tol().one_sym(syl).to_vec()
-        } else {
-            self.tol().adjacent(syl).to_vec()
-        }
+        if one && !both { self.tol().one_sym(syl).to_vec() } else { self.tol().adjacent(syl).to_vec() }
     }
 
     /// The readings (syllable ids) of the words a span may be tolerantly read as: exactly one syllable replaced. A span with an
@@ -306,11 +302,7 @@ impl Lexicon {
                 None => out.extend_from_slice(span),
             }
         }
-        if out.len() == syls.len() {
-            out
-        } else {
-            syls.to_vec()
-        }
+        if out.len() == syls.len() { out } else { syls.to_vec() }
     }
 
     /// The lexicon reading `word` was found under through the sandhi source of `span` (`t3` its slice of the position table): `None` when the typed reading

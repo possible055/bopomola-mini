@@ -6,22 +6,22 @@ use crate::token;
 use std::os::windows::ffi::OsStrExt;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use windows::core::{BSTR, PCWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, E_ACCESSDENIED, E_INVALIDARG, E_NOINTERFACE, HANDLE, HWND,
+    CloseHandle, E_ACCESSDENIED, E_INVALIDARG, E_NOINTERFACE, ERROR_ACCESS_DENIED, GetLastError, HANDLE, HWND,
 };
 use windows::Win32::Security::{TOKEN_DUPLICATE, TOKEN_QUERY};
 use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, InitializeProcThreadAttributeList,
-    OpenProcessToken, UpdateProcThreadAttribute, CREATE_BREAKAWAY_FROM_JOB, CREATE_UNICODE_ENVIRONMENT,
-    EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
-    PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY, STARTUPINFOEXW, STARTUPINFOW,
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
+    EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+    OpenProcessToken, PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
+    STARTUPINFOEXW, STARTUPINFOW, UpdateProcThreadAttribute,
 };
 use windows::Win32::UI::TextServices::{
-    ITfFnConfigure, ITfFnConfigure_Impl, ITfFunction, ITfFunctionProvider_Impl, ITfFunction_Impl,
+    ITfFnConfigure, ITfFnConfigure_Impl, ITfFunction, ITfFunction_Impl, ITfFunctionProvider_Impl,
 };
-use windows_core::{Error, IUnknown, IUnknownImpl, Interface, Result, GUID};
+use windows::core::{BSTR, PCWSTR};
+use windows_core::{Error, GUID, IUnknown, IUnknownImpl, Interface, Result};
 
 const FLAG_CREATE_UNICODE_ENVIRONMENT: u32 = CREATE_UNICODE_ENVIRONMENT.0;
 const FLAG_CREATE_BREAKAWAY_FROM_JOB: u32 = CREATE_BREAKAWAY_FROM_JOB.0;
@@ -39,11 +39,7 @@ static LAST_SHOW: Mutex<Option<Instant>> = Mutex::new(None);
 /// `PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY = PROCESS_CREATION_DESKTOP_APP_BREAKAWAY_OVERRIDE`).
 pub(crate) const fn settings_launch_flags(packaged: bool) -> u32 {
     let base = FLAG_CREATE_UNICODE_ENVIRONMENT | FLAG_CREATE_BREAKAWAY_FROM_JOB;
-    if packaged {
-        base | FLAG_EXTENDED_STARTUPINFO_PRESENT
-    } else {
-        base
-    }
+    if packaged { base | FLAG_EXTENDED_STARTUPINFO_PRESENT } else { base }
 }
 
 /// Computes fallback `CreateProcessW` flags when the primary launch fails with `last_err`.

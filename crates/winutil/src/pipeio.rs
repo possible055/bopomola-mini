@@ -4,24 +4,24 @@ use bopomola_protocol as proto;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::time::Instant;
-use windows::core::PWSTR;
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_BROKEN_PIPE, ERROR_INVALID_DATA, ERROR_IO_PENDING, ERROR_OPERATION_ABORTED, ERROR_SUCCESS,
     ERROR_TIMEOUT, HANDLE, WAIT_OBJECT_0,
 };
-use windows::Win32::Globalization::{CompareStringOrdinal, CSTR_EQUAL};
+use windows::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
 use windows::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
 use windows::Win32::Security::{OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, TOKEN_QUERY};
 use windows::Win32::Storage::FileSystem::{
-    ReadFile, WriteFile, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_OVERLAPPED, SECURITY_IDENTIFICATION,
-    SECURITY_SQOS_PRESENT,
-};
-use windows::Win32::System::Pipes::{GetNamedPipeServerProcessId, GetNamedPipeServerSessionId};
-use windows::Win32::System::Threading::{
-    CreateEventW, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, ResetEvent, WaitForSingleObject, INFINITE,
-    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    FILE_FLAG_OVERLAPPED, FILE_FLAGS_AND_ATTRIBUTES, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
+    WriteFile,
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+use windows::Win32::System::Pipes::{GetNamedPipeServerProcessId, GetNamedPipeServerSessionId};
+use windows::Win32::System::Threading::{
+    CreateEventW, INFINITE, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW, ResetEvent, WaitForSingleObject,
+};
+use windows::core::PWSTR;
 
 /// `FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE | READ_CONTROL`: matches the pipe DACL for AppContainer clients.
 pub const PIPE_ACCESS: u32 = 0x0000_0001 | 0x0000_0002 | 0x0010_0000 | 0x0002_0000;
@@ -113,11 +113,7 @@ pub fn verify_host_pipe(me: &Facts, h: HANDLE, expected_host: &Path, allow_app_c
 /// The Win32 code inside an `HRESULT_FROM_WIN32` error (any other HRESULT as its bits).
 pub fn win32(e: &windows_core::Error) -> u32 {
     let h = e.code().0 as u32;
-    if h & 0xFFFF_0000 == 0x8007_0000 {
-        h & 0xFFFF
-    } else {
-        h
-    }
+    if h & 0xFFFF_0000 == 0x8007_0000 { h & 0xFFFF } else { h }
 }
 
 /// Milliseconds left until `deadline` (INFINITE without one).
@@ -197,11 +193,7 @@ impl Pipe {
                     Ok(()) => Err(ERROR_BROKEN_PIPE.0),
                     Err(e) => {
                         let code = win32(&e);
-                        if code == ERROR_OPERATION_ABORTED.0 {
-                            Err(ERR_TIMEOUT)
-                        } else {
-                            Err(code)
-                        }
+                        if code == ERROR_OPERATION_ABORTED.0 { Err(ERR_TIMEOUT) } else { Err(code) }
                     }
                 };
             }

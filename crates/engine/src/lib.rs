@@ -15,8 +15,8 @@ pub use language::zhuyin::{fuzzy, tone3};
 pub use learn::store as learn_store;
 pub use lexicon::binary as lexbin;
 pub use lexicon::{
-    decode, decode_beam, decode_beam_toneless, Error, Learner, Lexicon, ManualSet, NoLearning, OverlayLayer, Syls,
-    VariantOrder, VariantRow, WordBuf, VARIANT_GAP,
+    Error, Learner, Lexicon, ManualSet, NoLearning, OverlayLayer, Syls, VARIANT_GAP, VariantOrder, VariantRow, WordBuf,
+    decode, decode_beam, decode_beam_toneless,
 };
 pub use lm::model::index as lmidx;
 pub use predict::index::binary as predidx;
@@ -26,11 +26,11 @@ pub(crate) use language::english::{auto as english_auto, mixed, next as english_
 pub(crate) use language::zhuyin::reading;
 pub(crate) use language::{pattern, pinyin};
 pub(crate) use lexicon::{
-    gallop, le32, le64, overlay_row, search, Builder, Ent, KeyIds, Keys, LexStartupView, MANUAL_TAG, ROW_EXEMPT,
-    ROW_FORCED,
+    Builder, Ent, KeyIds, Keys, LexStartupView, MANUAL_TAG, ROW_EXEMPT, ROW_FORCED, gallop, le32, le64, overlay_row,
+    search,
 };
 #[cfg(test)]
-pub(crate) use lexicon::{Core, CoreParts, Reading, ROW_PACK};
+pub(crate) use lexicon::{Core, CoreParts, ROW_PACK, Reading};
 pub(crate) use lm::model::trigram;
 pub(crate) use predict::digits;
 pub(crate) use storage::{block_cache, mmap};

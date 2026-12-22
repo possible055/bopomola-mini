@@ -1,5 +1,4 @@
 import { Theme } from "theme.slint";
-import { BrandBadge } from "components.slint";
 
 component SidebarNavItem inherits Rectangle {
     in property <int> item-id;
@@ -48,7 +47,7 @@ component SidebarNavItem inherits Rectangle {
             viewbox-height: 24;
             commands: root.icon;
             fill: Colors.transparent;
-            stroke: root.active ? Theme.primary : Theme.on-surface-variant;
+            stroke: root.active ? Theme.primary : (ta.has-hover ? Theme.on-surface : Theme.on-surface-variant);
             stroke-width: 1.8px;
             stroke-line-cap: round;
             stroke-line-join: round;
@@ -61,9 +60,9 @@ component SidebarNavItem inherits Rectangle {
         width: max(0px, parent.width - 50px);
         height: parent.height;
         text: root.label;
-        color: root.active ? Theme.on-surface : Theme.on-surface-variant;
-        font-size: 13.5px;
-        font-weight: root.active ? 600 : 400;
+        color: (root.active || ta.has-hover) ? Theme.on-surface : Theme.on-surface-variant;
+        font-size: 14px;
+        font-weight: 400;
         vertical-alignment: center;
         overflow: clip;
         opacity: root.collapsed ? 0.0 : 1.0;
@@ -176,33 +175,20 @@ export component Sidebar inherits Rectangle {
                 }
             }
 
-            Rectangle {
-                x: 48px;
+            Text {
+                x: 40px;
                 y: 0px;
-                width: max(0px, parent.width - 52px);
+                width: max(0px, parent.width - 48px);
                 height: parent.height;
+                text: "善解 Mini";
+                color: Theme.on-surface;
+                font-size: 14px;
+                font-weight: 400;
+                vertical-alignment: center;
+                overflow: clip;
                 opacity: root.collapsed ? 0.0 : 1.0;
 
                 animate opacity { duration: 120ms; easing: ease-out; }
-
-                BrandBadge {
-                    x: 0px;
-                    y: 6px;
-                    badge-size: 24px;
-                }
-
-                Text {
-                    x: 32px;
-                    y: 0px;
-                    width: max(0px, parent.width - 32px);
-                    height: parent.height;
-                    text: "善解 Mini";
-                    color: Theme.on-surface;
-                    font-size: 14px;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                    overflow: clip;
-                }
             }
         }
 

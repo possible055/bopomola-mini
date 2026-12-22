@@ -2,8 +2,8 @@ use super::binary as lexbin;
 use super::binary::digits;
 use super::startup::CoreSliceOrTemp;
 use super::{
-    be64_prefix, key_at, key_at_cached, le32, le64, read_word_buf_from_block_file, reading_at, reading_at_cached,
-    search, search_range, CoreStartupView, Ent, Error, KeyIds, ManualSet, OwnedBytes, Reading, VariantRow, WordBuf,
+    CoreStartupView, Ent, Error, KeyIds, ManualSet, OwnedBytes, Reading, VariantRow, WordBuf, be64_prefix, key_at,
+    key_at_cached, le32, le64, read_word_buf_from_block_file, reading_at, reading_at_cached, search, search_range,
 };
 use crate::block_cache;
 use std::collections::{HashMap, HashSet};
@@ -229,11 +229,7 @@ impl Core {
                 prev = f;
                 fence.push(f);
             }
-            if ok {
-                fence.into_boxed_slice()
-            } else {
-                Box::new([])
-            }
+            if ok { fence.into_boxed_slice() } else { Box::new([]) }
         } else {
             Box::new([])
         };

@@ -1,10 +1,10 @@
+use crate::WordBuf;
 use crate::language::layout::Layout;
 use crate::learn::is_han;
-use crate::lexicon::binary::digits::{DigitTable, COMP_MAX_PD, GAMMA, MAX_BUF, MAX_COMP_PREFIX_CHARS, RHO_COMP, THETA};
+use crate::lexicon::binary::digits::{COMP_MAX_PD, DigitTable, GAMMA, MAX_BUF, MAX_COMP_PREFIX_CHARS, RHO_COMP, THETA};
 use crate::lm::{CappedLexicon, Ctx, Lm, PlainCtx, Profile, Scoring};
-use crate::predict::digits::legal::{tone_mark_of_key, DigitSums, Legal, NO_WORD};
-use crate::predict::{compat_words, Index, PSums, Unit};
-use crate::WordBuf;
+use crate::predict::digits::legal::{DigitSums, Legal, NO_WORD, tone_mark_of_key};
+use crate::predict::{Index, PSums, Unit, compat_words};
 use std::collections::HashSet;
 use std::sync::Weak;
 
@@ -246,11 +246,7 @@ impl Scorer<'_> {
         for (w, lp, wid) in compat_words(self.idx, units) {
             tot += self.table.p_w_given_vd(&w, c, self.lm.unigram_back(self.cfg, wid, lp));
         }
-        if tot > 0.0 {
-            tot.log10()
-        } else {
-            f64::NEG_INFINITY
-        }
+        if tot > 0.0 { tot.log10() } else { f64::NEG_INFINITY }
     }
 
     /// The characters of the unit when `units` is one unfinished unit and the index has its tables.
@@ -357,11 +353,7 @@ impl Scorer<'_> {
                 tot_seen + ctx.back * all_b
             }
         };
-        if tot > 0.0 {
-            tot.log10()
-        } else {
-            f64::NEG_INFINITY
-        }
+        if tot > 0.0 { tot.log10() } else { f64::NEG_INFINITY }
     }
 
     /// The splits of `buf` (the keys in the buffer, the key just pressed included when it is an alphabet key) and the pick.
@@ -461,11 +453,7 @@ impl Scorer<'_> {
                 _ => 0.0,
             };
             let lp_z_eff = if *p_comp_sum > 0.0 {
-                if lpz.is_finite() {
-                    (10f64.powf(lpz) + *p_comp_sum).log10()
-                } else {
-                    p_comp_sum.log10()
-                }
+                if lpz.is_finite() { (10f64.powf(lpz) + *p_comp_sum).log10() } else { p_comp_sum.log10() }
             } else {
                 lpz
             };

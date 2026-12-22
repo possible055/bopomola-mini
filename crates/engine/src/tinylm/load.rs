@@ -1,4 +1,4 @@
-use crate::learn::{context_key, is_han, last_chars, SENTINEL};
+use crate::learn::{SENTINEL, context_key, is_han, last_chars};
 use crate::lm::{Lm, Profile};
 use crate::mmap::{MapError, TempMapped};
 use crate::storage::backing::AssetMode;
@@ -6,15 +6,15 @@ use crate::storage::sha256::sha256_hex;
 use crate::tinylm::compute::backend::Runtime;
 use crate::tinylm::compute::kernel::restore_rows;
 #[cfg(feature = "bench-isa")]
-use crate::tinylm::compute::kernel::{selected_kernel, Kernel};
+use crate::tinylm::compute::kernel::{Kernel, selected_kernel};
 use crate::tinylm::inference::dual::Worker;
 use crate::tinylm::inference::{ScratchSlot, WeightScratchSlot};
 use crate::tinylm::weights::{Layer, Matrix, SjtlBytes, Weights};
 use crate::tinylm::{
-    valid_params, BackendFallback, InferenceBackend, KnPairing, RerankLevel, TinyLmError, HEADER, HEADER_V2, HEADER_V3,
-    HEADER_V4, HEADER_V5, HEADER_V6, MAGIC, MAGIC_V2, MAGIC_V3, MAGIC_V4, MAGIC_V5, MAGIC_V6, MAX_CTX, MAX_D, MAX_FILE,
-    MAX_LAYERS, MAX_V, PRED_KEY_MAX, PRED_KEY_STEP, SEP_CHAR, VERSION, VERSION_V2, VERSION_V3, VERSION_V4, VERSION_V5,
-    VERSION_V6,
+    BackendFallback, HEADER, HEADER_V2, HEADER_V3, HEADER_V4, HEADER_V5, HEADER_V6, InferenceBackend, KnPairing, MAGIC,
+    MAGIC_V2, MAGIC_V3, MAGIC_V4, MAGIC_V5, MAGIC_V6, MAX_CTX, MAX_D, MAX_FILE, MAX_LAYERS, MAX_V, PRED_KEY_MAX,
+    PRED_KEY_STEP, RerankLevel, SEP_CHAR, TinyLmError, VERSION, VERSION_V2, VERSION_V3, VERSION_V4, VERSION_V5,
+    VERSION_V6, valid_params,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -144,11 +144,7 @@ pub(in crate::tinylm) fn sjtl_len(
     let (d, four) = (u(d), 4u64);
     let mat = |r: u64, c: u64| -> Option<u64> {
         let rc = r.checked_mul(c)?;
-        if int8 {
-            rc.checked_add(r.checked_mul(four)?)
-        } else {
-            rc.checked_mul(four)
-        }
+        if int8 { rc.checked_add(r.checked_mul(four)?) } else { rc.checked_mul(four) }
     };
     let vec = |n: u64| n.checked_mul(four);
     let layer = [

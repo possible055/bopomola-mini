@@ -1,18 +1,18 @@
 use crate::assets::{
-    load_capped_core_mode, load_digit_table, load_lexicon_engine, load_reading_decode, load_word_boosts, read_file,
-    LoadSource, LMIDX_BIN, PACK_ALL, READING_EXEMPT_FILE, VARIANT_ORDER_FILE,
+    LMIDX_BIN, LoadSource, PACK_ALL, READING_EXEMPT_FILE, VARIANT_ORDER_FILE, load_capped_core_mode, load_digit_table,
+    load_lexicon_engine, load_reading_decode, load_word_boosts, read_file,
 };
 use crate::colloquial::{Colloquial, ColloquialTable};
 use crate::engine::composition::LmState;
 use crate::engine::english::english_tail;
 use crate::engine::flypy::FlypyState;
-use crate::engine::jobs::{next_generation, SinitStats};
+use crate::engine::jobs::{SinitStats, next_generation};
 use crate::engine::pinyin::PinyinState;
 use crate::engine::zhuyin::default_punct;
 use crate::engine::{AssetMode, Engine, EngineError, Layout, PartPtrs, Shared};
 use crate::english_auto::{AutoTable, Params as AutoParams};
 use crate::english_next::EnglishTable;
-use crate::learn::{context_key, last_chars, Learner};
+use crate::learn::{Learner, context_key, last_chars};
 use crate::lm::{CappedLexicon, Demote, Lm, Profile, RecurGrams, TonelessDecodeCache};
 use crate::tinylm::{RerankLevel, TinyLm};
 use crate::{Lexicon, VariantOrder};
@@ -498,11 +498,11 @@ impl Engine {
     /// an empty one without this call first clears them (`key`).
     pub fn set_left_context(&mut self, text: &str) {
         self.catch_up_pred(); // docs/spec/prediction.md §12.4: changes `left` and `left_full`, which the row reads and keeps; an owed row is computed first
-                              // docs/spec/privacy.md §5.2: an emptied left text (a password field, a shell clearing it) takes the prediction row's cache with it.
-        if text.is_empty() {
-            if let Some(m) = &self.tinylm {
-                m.forget_pred_prefix();
-            }
+        // docs/spec/privacy.md §5.2: an emptied left text (a password field, a shell clearing it) takes the prediction row's cache with it.
+        if text.is_empty()
+            && let Some(m) = &self.tinylm
+        {
+            m.forget_pred_prefix();
         }
         let k = context_key(text);
         self.left = if k == crate::learn::SENTINEL { String::new() } else { k };

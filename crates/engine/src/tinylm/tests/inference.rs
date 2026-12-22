@@ -1,11 +1,11 @@
 use std::path::Path;
 use std::sync::Mutex;
 
-use super::fixtures::{bits, random_file, random_file_dims, random_file_v6, shipped_bytes, Store};
+use super::fixtures::{Store, bits, random_file, random_file_dims, random_file_v6, shipped_bytes};
 use crate::learn::SENTINEL;
 use crate::tinylm::inference::prefix::{group_by_effective_prefix, prefix_kv_counter, saved_prefix_rows};
 use crate::tinylm::trace::{self, TinyLmTraceStats};
-use crate::tinylm::{Backend, TinyLm, TinyLmError, BOS, PRED_KEY_MAX, SEP_CHAR};
+use crate::tinylm::{BOS, Backend, PRED_KEY_MAX, SEP_CHAR, TinyLm, TinyLmError};
 
 static TRACE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -485,8 +485,8 @@ fn ll_pred_at_checks_the_epoch_first_and_scores_a_large_set_in_chunks() {
 #[test]
 fn cancel_between_passes_aborts_before_pass2_and_pass3() {
     use crate::tinylm::cancel;
-    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     let ch = |i: u32| char::from_u32(0x4e00 + i).unwrap();
     let word = |ids: &[u32]| -> String { ids.iter().map(|&i| ch(i)).collect() };

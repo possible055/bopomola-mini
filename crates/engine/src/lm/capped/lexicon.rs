@@ -1,11 +1,11 @@
-use super::core::{cap_part, sort_packs, CappedCore};
+use super::core::{CappedCore, cap_part, sort_packs};
 use super::mask::{
-    bit, capped_score, capping_words, col, desc, forced_words, generated_words, variant_limit, CapMask, PartBits,
-    PredExcl, WordFlags,
+    CapMask, PartBits, PredExcl, WordFlags, bit, capped_score, capping_words, col, desc, forced_words, generated_words,
+    variant_limit,
 };
-use super::weights::{Demote, WordBoost, WORD_BOOST};
-use crate::lm::Lm;
+use super::weights::{Demote, WORD_BOOST, WordBoost};
 use crate::Lexicon;
+use crate::lm::Lm;
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
@@ -154,12 +154,10 @@ impl CappedLexicon {
         }
         if self.boost_on.load(std::sync::atomic::Ordering::Relaxed)
             && f64::from_bits(self.boost_value.load(std::sync::atomic::Ordering::Relaxed)) != 0.0
+            && let Some((_, _, ws)) = &self.boost
+            && ws.binary_search_by(|w| w.as_str().cmp(word)).is_ok()
         {
-            if let Some((_, _, ws)) = &self.boost {
-                if ws.binary_search_by(|w| w.as_str().cmp(word)).is_ok() {
-                    return true;
-                }
-            }
+            return true;
         }
         false
     }
@@ -178,11 +176,7 @@ impl CappedLexicon {
     /// pack alone; `Lm::word_id` for every other word, unforced pack words included. The decoder (`decode*`, the start word) and `total_score` resolve their word ids
     /// here; prediction, `history()`, the digits layer and 常談 still use the string, unchanged by design (docs/spec/decoder.md §2.5).
     pub fn model_id(&self, lm: &Lm, word: &str) -> Option<u32> {
-        if self.is_pack(word) {
-            None
-        } else {
-            lm.word_id(word)
-        }
+        if self.is_pack(word) { None } else { lm.word_id(word) }
     }
 
     /// The prediction index (V3), built from this lexicon and `lm` the first time (hundreds of ms, tens of MB, for the core's part, which
@@ -438,21 +432,13 @@ impl CappedLexicon {
     #[inline]
     pub(in crate::lm) fn cent(&self, p: usize) -> crate::Ent {
         let n = self.core.ents.len();
-        if p < n {
-            self.core.ents.get(p)
-        } else {
-            self.layer.ents[p - n]
-        }
+        if p < n { self.core.ents.get(p) } else { self.layer.ents[p - n] }
     }
 
     /// Top capped entry score of reading `r` (0.0 if empty).
     pub(crate) fn reading_best(&self, r: usize) -> f64 {
         let range = self.base.range(r);
-        if range.is_empty() {
-            0.0
-        } else {
-            self.cent(range.start).score
-        }
+        if range.is_empty() { 0.0 } else { self.cent(range.start).score }
     }
 
     /// Capped `(word, score)` at entry position `p`.

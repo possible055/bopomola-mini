@@ -94,11 +94,7 @@ pub(crate) fn is_han(c: char) -> bool {
 /// character; `SENTINEL` when there is none. Shared by learning and decoding.
 pub fn context_key(prefix: &str) -> String {
     let tail: Vec<char> = prefix.chars().rev().take_while(|&c| is_han(c)).take(MAX_CONTEXT).collect();
-    if tail.is_empty() {
-        SENTINEL.to_string()
-    } else {
-        tail.into_iter().rev().collect()
-    }
+    if tail.is_empty() { SENTINEL.to_string() } else { tail.into_iter().rev().collect() }
 }
 
 /// The last `n` characters of `s` (by `chars()`, never a byte slice: docs/spec/semantic-rerank.md §5.2).
@@ -197,11 +193,7 @@ pub fn is_fine_key(key: &str) -> bool {
 /// The one place a span's context key becomes the key records are learned and looked up under (sentence-start key): `^`
 /// becomes `next_key(next)`, every other key is kept. Decoding, the commit and the prediction row all call it.
 pub fn record_key(context: String, next: Option<&str>) -> String {
-    if context == SENTINEL {
-        next_key(next)
-    } else {
-        context
-    }
+    if context == SENTINEL { next_key(next) } else { context }
 }
 
 /// Which lookup level answered (docs/spec/learning.md §6.1, §5.4): decides the boost size (`lm::LEARN_EPS` or the smaller global one).
@@ -339,7 +331,7 @@ pub struct Learner {
     /// How many records are new words (`NEWWORD`): with none, decoding skips the new-word lookups entirely.
     new_count: usize,
     /// Monotonic mutation counter for composition-scoped decoder cache invalidation.
-    gen: u64,
+    generation: u64,
 }
 
 impl Learner {
@@ -351,16 +343,16 @@ impl Learner {
             by_last_han: Default::default(),
             sentence_end: Vec::new(),
             new_count: 0,
-            gen: 0,
+            generation: 0,
         };
         l.reindex();
         l
     }
-    pub(crate) fn gen(&self) -> u64 {
-        self.gen
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
     }
     fn reindex(&mut self) {
-        self.gen = self.gen.wrapping_add(1);
+        self.generation = self.generation.wrapping_add(1);
         self.index.clear();
         self.by_first.clear();
         self.by_last_han.clear();
@@ -368,10 +360,10 @@ impl Learner {
         for (i, r) in self.records.iter().enumerate() {
             let rk = r.reading.clone();
             let bucket = self.index.entry(rk.clone()).or_default();
-            if bucket.is_empty() {
-                if let Some(firsts) = reading_firsts(&r.reading) {
-                    self.by_first.entry(firsts).or_default().push(rk);
-                }
+            if bucket.is_empty()
+                && let Some(firsts) = reading_firsts(&r.reading)
+            {
+                self.by_first.entry(firsts).or_default().push(rk);
             }
             bucket.push(i);
             push_ctx_idx(&mut self.sentence_end, &mut self.by_last_han, &r.context, i);
@@ -499,7 +491,7 @@ impl Learner {
         r.weight = decayed(r, today) * 0.5;
         r.day = today;
         let out = r.clone();
-        self.gen = self.gen.wrapping_add(1);
+        self.generation = self.generation.wrapping_add(1);
         Some(out)
     }
     pub fn records(&self) -> &[Record] {
@@ -578,7 +570,7 @@ impl Learner {
     /// Adds `delta` to the decayed weight of (context, reading, word), creating the record if needed;
     /// returns the record as it now is.
     fn bump(&mut self, context: &str, reading: &[String], word: &str, today: i64, delta: f64) -> Record {
-        self.gen = self.gen.wrapping_add(1);
+        self.generation = self.generation.wrapping_add(1);
         match self.find(context, reading, word) {
             Some(i) => {
                 let r = &mut self.records[i];
@@ -590,10 +582,10 @@ impl Learner {
                 let idx = self.records.len();
                 let rk = reading.to_vec();
                 let bucket = self.index.entry(rk.clone()).or_default();
-                if bucket.is_empty() {
-                    if let Some(firsts) = reading_firsts(reading) {
-                        self.by_first.entry(firsts).or_default().push(rk);
-                    }
+                if bucket.is_empty()
+                    && let Some(firsts) = reading_firsts(reading)
+                {
+                    self.by_first.entry(firsts).or_default().push(rk);
                 }
                 bucket.push(idx);
                 push_ctx_idx(&mut self.sentence_end, &mut self.by_last_han, context, idx);
@@ -615,7 +607,7 @@ impl Learner {
     /// it was picked with (docs/spec/learning.md §5.5; a sentence-start single character has up to three, docs/spec/learning.md §7.1).
     pub fn halve(&mut self, context: &str, reading: &[String], word: &str, today: i64) -> Option<Record> {
         let i = self.find(context, reading, word)?;
-        self.gen = self.gen.wrapping_add(1);
+        self.generation = self.generation.wrapping_add(1);
         let r = &mut self.records[i];
         r.weight = decayed(r, today) * 0.5;
         r.day = today;
@@ -735,7 +727,7 @@ impl Learner {
         if drop.is_empty() {
             return;
         }
-        self.gen = self.gen.wrapping_add(1);
+        self.generation = self.generation.wrapping_add(1);
         // Highest first: whatever sits last is never a later victim.
         drop.sort_unstable_by(|a, b| b.cmp(a));
         for i in drop {
@@ -746,12 +738,12 @@ impl Learner {
             bucket.retain(|&j| j != i);
             if bucket.is_empty() {
                 self.index.remove(key.as_slice());
-                if let Some(firsts) = reading_firsts(&key) {
-                    if let Some(rkeys) = self.by_first.get_mut(&firsts) {
-                        rkeys.retain(|rk| rk != &key);
-                        if rkeys.is_empty() {
-                            self.by_first.remove(&firsts);
-                        }
+                if let Some(firsts) = reading_firsts(&key)
+                    && let Some(rkeys) = self.by_first.get_mut(&firsts)
+                {
+                    rkeys.retain(|rk| rk != &key);
+                    if rkeys.is_empty() {
+                        self.by_first.remove(&firsts);
                     }
                 }
             }
@@ -784,7 +776,7 @@ impl Learner {
         self.remove_at(drop);
     }
     pub fn clear(&mut self) {
-        self.gen = self.gen.wrapping_add(1);
+        self.generation = self.generation.wrapping_add(1);
         self.records.clear();
         self.index.clear();
         self.by_first.clear();

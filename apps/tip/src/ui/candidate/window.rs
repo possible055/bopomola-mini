@@ -1,25 +1,25 @@
 use super::layout::{self, FooterSpec, HitRegion, HitTarget, Metrics, Mode};
-use super::render::{draw_mode, DrawRequest};
-use super::{uielem, ActionCb, CandAction};
+use super::render::{DrawRequest, draw_mode};
+use super::{ActionCb, CandAction, uielem};
 use crate::com::dll;
 use crate::guard;
 use crate::ui::gfx::{self, DpiScope, Frame};
 use crate::ui::langbar;
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Once;
-use windows::core::PCWSTR;
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Gdi::{MonitorFromWindow, HMONITOR, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::Graphics::Gdi::{HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
 use windows::Win32::UI::Accessibility::NotifyWinEvent;
-use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, IsWindowVisible, RegisterClassExW, SetWindowPos, ShowWindow,
-    EVENT_OBJECT_IME_HIDE, MA_NOACTIVATE, OBJID_CLIENT, SWP_NOACTIVATE, SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER,
-    SW_HIDE, WM_CANCELMODE, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, EVENT_OBJECT_IME_HIDE, IsWindowVisible, MA_NOACTIVATE,
+    OBJID_CLIENT, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE, SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+    ShowWindow, WM_CANCELMODE, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_NCDESTROY, WM_SETTINGCHANGE, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP,
 };
+use windows::core::PCWSTR;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 fn class_name() -> PCWSTR {
@@ -157,14 +157,14 @@ pub fn is_waiting() -> bool {
 /// Marks the currently displayed passive prediction row as inert (`waiting`) or interactive (`!waiting`).
 pub fn set_waiting(waiting: bool) {
     STATE.with(|s| {
-        if let Ok(mut g) = s.try_borrow_mut() {
-            if let Some(st) = g.as_mut() {
-                st.waiting = waiting;
-                if waiting {
-                    st.pressed = None;
-                    st.hover = None;
-                    st.wheel_accum = 0;
-                }
+        if let Ok(mut g) = s.try_borrow_mut()
+            && let Some(st) = g.as_mut()
+        {
+            st.waiting = waiting;
+            if waiting {
+                st.pressed = None;
+                st.hover = None;
+                st.wheel_accum = 0;
             }
         }
     });
@@ -172,12 +172,12 @@ pub fn set_waiting(waiting: bool) {
 
 pub(super) fn set_shown(shown: bool) {
     STATE.with(|s| {
-        if let Ok(mut g) = s.try_borrow_mut() {
-            if let Some(st) = g.as_mut() {
-                st.shown = shown;
-                if !shown {
-                    st.clear_interactive_and_zero();
-                }
+        if let Ok(mut g) = s.try_borrow_mut()
+            && let Some(st) = g.as_mut()
+        {
+            st.shown = shown;
+            if !shown {
+                st.clear_interactive_and_zero();
             }
         }
     });
@@ -193,12 +193,12 @@ fn client_xy(lparam: LPARAM) -> (i32, i32) {
 /// Takes the window out of `STATE` and destroys it (state first: `DestroyWindow` sends `WM_NCDESTROY` to the procedure).
 pub(super) fn destroy_window() {
     let taken = STATE.with(|s| s.try_borrow_mut().ok().and_then(|mut g| g.take()));
-    if let Some(st) = taken {
-        if gfx::mine(st.hwnd) {
-            // SAFETY: a window of this thread; the procedure runs here.
-            unsafe {
-                let _ = DestroyWindow(st.hwnd);
-            }
+    if let Some(st) = taken
+        && gfx::mine(st.hwnd)
+    {
+        // SAFETY: a window of this thread; the procedure runs here.
+        unsafe {
+            let _ = DestroyWindow(st.hwnd);
         }
     }
 }
@@ -302,12 +302,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     // SAFETY: valid local `TRACKMOUSEEVENT` for this thread's window.
                     if unsafe { TrackMouseEvent(&mut tme) }.is_err() {
                         STATE.with(|s| {
-                            if let Ok(mut g) = s.try_borrow_mut() {
-                                if let Some(st) = g.as_mut() {
-                                    if st.hwnd == hwnd {
-                                        st.tracking_leave = false;
-                                    }
-                                }
+                            if let Ok(mut g) = s.try_borrow_mut()
+                                && let Some(st) = g.as_mut()
+                                && st.hwnd == hwnd
+                            {
+                                st.tracking_leave = false;
                             }
                         });
                     }
@@ -335,13 +334,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             WM_LBUTTONDOWN => {
                 let (x, y) = client_xy(lparam);
                 STATE.with(|s| {
-                    if let Ok(mut g) = s.try_borrow_mut() {
-                        if let Some(st) = g.as_mut() {
-                            if st.hwnd == hwnd && st.shown && !st.waiting {
-                                st.pressed = layout::hit_test_regions(&st.regions, x, y);
-                            } else {
-                                st.pressed = None;
-                            }
+                    if let Ok(mut g) = s.try_borrow_mut()
+                        && let Some(st) = g.as_mut()
+                    {
+                        if st.hwnd == hwnd && st.shown && !st.waiting {
+                            st.pressed = layout::hit_test_regions(&st.regions, x, y);
+                        } else {
+                            st.pressed = None;
                         }
                     }
                 });
@@ -391,15 +390,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             WM_CANCELMODE | WM_CAPTURECHANGED => {
                 STATE.with(|s| {
-                    if let Ok(mut g) = s.try_borrow_mut() {
-                        if let Some(st) = g.as_mut() {
-                            if st.hwnd == hwnd {
-                                st.pressed = None;
-                                st.hover = None;
-                                st.tracking_leave = false;
-                                st.wheel_accum = 0;
-                            }
-                        }
+                    if let Ok(mut g) = s.try_borrow_mut()
+                        && let Some(st) = g.as_mut()
+                        && st.hwnd == hwnd
+                    {
+                        st.pressed = None;
+                        st.hover = None;
+                        st.tracking_leave = false;
+                        st.wheel_accum = 0;
                     }
                 });
                 // SAFETY: default procedure for the message received.
@@ -407,10 +405,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             WM_NCDESTROY => {
                 STATE.with(|s| {
-                    if let Ok(mut g) = s.try_borrow_mut() {
-                        if g.as_ref().is_some_and(|st| st.hwnd == hwnd) {
-                            let _ = g.take();
-                        }
+                    if let Ok(mut g) = s.try_borrow_mut()
+                        && g.as_ref().is_some_and(|st| st.hwnd == hwnd)
+                    {
+                        let _ = g.take();
                     }
                 });
                 // SAFETY: default procedure for the message received.
@@ -512,10 +510,10 @@ pub fn clear_interactive_and_zero_now() {
 /// Synchronously clears and zeroes D2D hover/interactive state (safe inside edit sessions and panic paths).
 pub(super) fn clear_d2d_state_and_zero_now() {
     STATE.with(|s| {
-        if let Ok(mut g) = s.try_borrow_mut() {
-            if let Some(st) = g.as_mut() {
-                st.clear_interactive_and_zero();
-            }
+        if let Ok(mut g) = s.try_borrow_mut()
+            && let Some(st) = g.as_mut()
+        {
+            st.clear_interactive_and_zero();
         }
     });
 }

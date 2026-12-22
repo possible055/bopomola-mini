@@ -17,15 +17,15 @@ use self::trace::KeyTimings;
 use crate::config;
 use crate::config::profile::{self, AppIdentity};
 use crate::debug_trace::sysinfo::sample_process_resources;
-use crate::debug_trace::{sample_cpu, DebugTracer, SessionMeta};
+use crate::debug_trace::{DebugTracer, SessionMeta, sample_cpu};
 use crate::simplified::SimplifiedConverter;
 use bopomola_config::{ProfileMode, SettingKey, Settings, SettingsStore, StoreError};
 use bopomola_engine::api::{Assets, BuildConfig, JobResult, KeyContext, LiveConfig};
 use bopomola_engine::engine::{Engine, EngineError, KeyKind, Layout, ResetMode};
 use bopomola_engine::lm::Profile;
 use bopomola_protocol::{
-    self as proto, ClientConfig, ClientMsg, Key as WireKey, MenuAction, Out, PollResult, Polled, ServerMsg,
-    LEARNING_STATUS_UNAVAILABLE,
+    self as proto, ClientConfig, ClientMsg, Key as WireKey, LEARNING_STATUS_UNAVAILABLE, MenuAction, Out, PollResult,
+    Polled, ServerMsg,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -309,11 +309,7 @@ impl InputService {
                 return false;
             }
             slot.engine.trim_memory();
-            if low_memory && !slot.simplified_on {
-                slot.simplified.take()
-            } else {
-                None
-            }
+            if low_memory && !slot.simplified_on { slot.simplified.take() } else { None }
         };
         drop(displaced);
         if let (Some(t), Some(before)) = (t0, res_before) {
@@ -403,6 +399,11 @@ impl InputService {
                 Some(ServerMsg::Config(self.client_config_for(auth)))
             }
         }
+    }
+
+    pub fn owns_active_composition(&self, conn: ConnId) -> bool {
+        let slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        slot.composing && slot.owner.is_some_and(|o| o.conn == conn)
     }
 
     /// Cleans up ownership and promotes any parked rebuilt engine when a client disconnects.

@@ -1,17 +1,18 @@
 use super::pending::{
-    mods_to_bits, passthrough_commit_char, process_next_key_during_pending, process_pending_escape, NextKeyOutcome,
-    Outcome, PendingKeyMeta, RealPendingKeyPort,
+    NextKeyOutcome, Outcome, PendingKeyMeta, RealPendingKeyPort, mods_to_bits, passthrough_commit_char,
+    process_next_key_during_pending, process_pending_escape,
 };
 use super::rules::{
-    clears_simplified_hotkey_held_on_down, clears_simplified_hotkey_held_on_up, closed_openclose_allows_cjk_spacing,
-    decide_test_key_down, mode_hint_enabled, preserves_last_char_kind, should_show_post_key_idle_hint, TestKeyDecision,
+    TestKeyDecision, clears_simplified_hotkey_held_on_down, clears_simplified_hotkey_held_on_up,
+    closed_openclose_allows_cjk_spacing, decide_test_key_down, mode_hint_enabled, preserves_last_char_kind,
+    should_show_post_key_idle_hint,
 };
 use crate::com::service::candidates::capture_action;
-use crate::com::service::{ctx_id, flag, read_mods, TextService_Impl};
+use crate::com::service::{TextService_Impl, ctx_id, flag, read_mods};
 use crate::document::doc;
 use crate::input::appinfo;
 use crate::input::cjk_spacing::{self, LastCharKind};
-use crate::input::keys::{self, map_key, may_eat, Mods};
+use crate::input::keys::{self, Mods, map_key, may_eat};
 use crate::input::leftctx;
 use crate::input::shift_tap;
 use crate::link::client::{self, Reply};
@@ -19,13 +20,13 @@ use crate::tsf::same_com_identity;
 use crate::ui::modehint;
 use std::cell::Cell;
 use std::rc::Rc;
-use windows::core::BOOL;
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::TextServices::{
-    ITfCompartmentMgr, ITfCompositionSink, ITfContext, ITfKeyEventSink_Impl, GUID_COMPARTMENT_EMPTYCONTEXT,
-    GUID_COMPARTMENT_KEYBOARD_DISABLED,
+    GUID_COMPARTMENT_EMPTYCONTEXT, GUID_COMPARTMENT_KEYBOARD_DISABLED, ITfCompartmentMgr, ITfCompositionSink,
+    ITfContext, ITfKeyEventSink_Impl,
 };
-use windows_core::{IUnknownImpl, Interface, Ref, Result, GUID};
+use windows::core::BOOL;
+use windows_core::{GUID, IUnknownImpl, Interface, Ref, Result};
 
 impl TextService_Impl {
     /// Whether the context takes input (not disabled, not an empty context).
@@ -383,35 +384,37 @@ impl TextService_Impl {
         let idle_due = keys::is_typing_key(vk, mods)
             && self.idle_hint.borrow_mut().on_typing_key(true, composing_now, client::now_ms());
         if ascii_mode && !composing_now {
-            if self.cjk_spacing_active() && self.last_char_kind.get() == LastCharKind::Han {
-                if let Some(ch) = cjk_spacing::strict_ascii_alnum(vk, mods) {
-                    let tid = self.tid.get();
-                    let svc = self.to_object();
-                    let ctx2 = ctx.clone();
-                    let ok = Rc::new(Cell::new(false));
-                    let ok2 = ok.clone();
-                    let hint_target = Rc::new(Cell::new(None));
-                    let ht2 = hint_target.clone();
-                    let granted = doc::request(&ctx, tid, doc::SYNC_WRITE, move |ec| {
-                        let svc = svc.get();
-                        let mut kind = svc.last_char_kind.get();
-                        let r = doc::insert_spaced_ascii(ec, &ctx2, ch, &mut kind);
-                        svc.last_char_kind.set(if r.is_ok() { kind } else { LastCharKind::Unknown });
-                        ok2.set(r.is_ok());
-                        if r.is_ok() && idle_due && shift_toggle_on {
-                            ht2.set(modehint::capture_from_context(ec, &ctx2, None));
-                        }
-                        r
-                    });
-                    if granted.is_err() {
-                        self.last_char_kind.set(LastCharKind::Unknown);
-                    } else if ok.get() && mode_hint_enabled(client::last_config()) {
-                        if let Some(target) = hint_target.take() {
-                            modehint::show(target, true);
-                        }
+            if self.cjk_spacing_active()
+                && self.last_char_kind.get() == LastCharKind::Han
+                && let Some(ch) = cjk_spacing::strict_ascii_alnum(vk, mods)
+            {
+                let tid = self.tid.get();
+                let svc = self.to_object();
+                let ctx2 = ctx.clone();
+                let ok = Rc::new(Cell::new(false));
+                let ok2 = ok.clone();
+                let hint_target = Rc::new(Cell::new(None));
+                let ht2 = hint_target.clone();
+                let granted = doc::request(&ctx, tid, doc::SYNC_WRITE, move |ec| {
+                    let svc = svc.get();
+                    let mut kind = svc.last_char_kind.get();
+                    let r = doc::insert_spaced_ascii(ec, &ctx2, ch, &mut kind);
+                    svc.last_char_kind.set(if r.is_ok() { kind } else { LastCharKind::Unknown });
+                    ok2.set(r.is_ok());
+                    if r.is_ok() && idle_due && shift_toggle_on {
+                        ht2.set(modehint::capture_from_context(ec, &ctx2, None));
                     }
-                    return Ok(granted.is_ok() && ok.get());
+                    r
+                });
+                if granted.is_err() {
+                    self.last_char_kind.set(LastCharKind::Unknown);
+                } else if ok.get()
+                    && mode_hint_enabled(client::last_config())
+                    && let Some(target) = hint_target.take()
+                {
+                    modehint::show(target, true);
                 }
+                return Ok(granted.is_ok() && ok.get());
             }
             if idle_due && shift_toggle_on {
                 self.show_idle_mode_hint(&ctx, true);

@@ -54,8 +54,6 @@ pub enum LmIdxError {
     BackLayout,
     /// A back-off weight is not the one computed from the model (compared by their bits).
     CtxBack,
-    /// The model format (e.g. `SJLM0002`) embeds its index tables and does not use a `.sjli` file.
-    UnsupportedModel,
 }
 
 impl std::fmt::Display for LmIdxError {
@@ -178,9 +176,7 @@ pub(crate) fn open(path: &Path, model_len: u64, mode: AssetMode) -> R<StagedByte
 /// part), its two tables written out, and the image checked the way a load checks it (the model parsed once more against the image).
 pub fn build_image(lm_path: &Path) -> Result<Vec<u8>, String> {
     let fail = |e: crate::lm::LmError| format!("cannot load the model: {e}");
-    let Some(image) = Lm::load_opts(lm_path, false, false, &[]).map_err(fail)?.index_image() else {
-        return Err(format!("cannot build model index (.{EXT}): {}", LmIdxError::UnsupportedModel));
-    };
+    let image = Lm::load_opts(lm_path, false, false, &[]).map_err(fail)?.index_image();
     Lm::load_plain_indexed(lm_path, LmIdxFrom::Image(image.clone()))
         .map_err(|e| format!("the built image fails its own checks: {e}"))?;
     Ok(image)

@@ -1,13 +1,13 @@
 use bopomola_protocol::{self as proto, ClientConfig, ClientMsg, ServerMsg};
 use bopomola_winutil::fs;
-use bopomola_winutil::pipeio::{self, Pipe, PIPE_ACCESS, PIPE_FLAGS};
+use bopomola_winutil::pipeio::{self, PIPE_ACCESS, PIPE_FLAGS, Pipe};
 use bopomola_winutil::token::{self, Facts};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use windows::core::PCWSTR;
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, HANDLE};
 use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_MODE, OPEN_EXISTING};
 use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::core::PCWSTR;
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -41,11 +41,7 @@ fn open_verified_detailed(me: &Facts, pipe_name: &[u16], expected_host: &Path) -
         CreateFileW(PCWSTR(pipe_name.as_ptr()), PIPE_ACCESS, FILE_SHARE_MODE(0), None, OPEN_EXISTING, PIPE_FLAGS, None)
     }
     .map_err(|e| {
-        if pipeio::win32(&e) == ERROR_FILE_NOT_FOUND.0 {
-            OpenPipeErr::NotFound
-        } else {
-            OpenPipeErr::Other
-        }
+        if pipeio::win32(&e) == ERROR_FILE_NOT_FOUND.0 { OpenPipeErr::NotFound } else { OpenPipeErr::Other }
     })?;
     let pipe = Pipe::new(h).ok_or(OpenPipeErr::Other)?;
     if !server_ok(me, pipe.handle(), expected_host) {
@@ -126,11 +122,11 @@ mod tests {
     use super::*;
     use windows::Win32::Foundation::{ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE};
     use windows::Win32::Storage::FileSystem::{FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX};
+    use windows::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
     use windows::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
     };
     use windows::Win32::System::Threading::GetCurrentProcess;
-    use windows::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
 
     /// WIN-W1 §3.1 (W1-02): `server_ok` strictly enforces fail-closed image path, pipe owner SID == current user,
     /// and Medium non-AC non-restricted server token (passing on both Medium desktop and elevated CI/188 runners).

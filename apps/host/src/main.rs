@@ -7,6 +7,7 @@
 //! streams). The command line is `--resident` or `--resident --logon` (`startup`).
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod admission;
 mod config;
 mod debug_trace;
 mod learn_lock;

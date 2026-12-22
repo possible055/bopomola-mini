@@ -1,14 +1,14 @@
 use super::punctuation::{
-    ms_backtick_of, ms_ctrl_punct_of, option_char, PLAIN_PUNCT, PLAIN_PUNCT_1, SHIFT_PUNCT, SHIFT_PUNCT_1,
+    PLAIN_PUNCT, PLAIN_PUNCT_1, SHIFT_PUNCT, SHIFT_PUNCT_1, ms_backtick_of, ms_ctrl_punct_of, option_char,
 };
 use super::space::is_pref_space_unit;
-use crate::engine::composition::{Pred, EN_WORD_KEY};
+use crate::engine::composition::{EN_WORD_KEY, Pred};
 use crate::engine::{
-    Engine, EngineError, Key, KeyKind, Output, Revert, ABBR_MAX_UNITS, ENGLISH_RUN_MAX, MOD_CAPSLOCK, MOD_COMMAND,
-    MOD_CONTROL, MOD_OPTION, MOD_SHIFT,
+    ABBR_MAX_UNITS, ENGLISH_RUN_MAX, Engine, EngineError, Key, KeyKind, MOD_CAPSLOCK, MOD_COMMAND, MOD_CONTROL,
+    MOD_OPTION, MOD_SHIFT, Output, Revert,
 };
 use crate::language::layout::TONE_MARKS;
-use crate::learn::{english_of, PUNCT_PREFIX};
+use crate::learn::{PUNCT_PREFIX, english_of};
 
 impl Engine {
     pub(in crate::engine) fn dispatch_key(&mut self, k: Key) -> Result<Output, EngineError> {
@@ -56,41 +56,42 @@ impl Engine {
             && self.run.is_empty()
             && (self.drun.is_none() || self.drun_is_s1())
             && !self.ascii
+            && let Some(p) = ms_ctrl_punct_of(k.ch, m)
         {
-            if let Some(p) = ms_ctrl_punct_of(k.ch, m) {
-                let mut sent = String::new();
-                if self.drun.is_some() {
-                    self.begin_punct_undo();
-                    sent = self.digit_end(false)?.0;
-                }
-                self.clear_pred();
-                let mut o = self.insert_punct(p)?;
-                o.commit.insert_str(0, &sent);
-                return Ok(o);
+            let mut sent = String::new();
+            if self.drun.is_some() {
+                self.begin_punct_undo();
+                sent = self.digit_end(false)?.0;
             }
+            self.clear_pred();
+            let mut o = self.insert_punct(p)?;
+            o.commit.insert_str(0, &sent);
+            return Ok(o);
         }
         // 1o (docs/spec/keys-and-composition.md §4.1, step 3, before rule 1): Option, or Option+Shift, with a key of the main block, outside the ASCII state. Apple's
         // Zhuyin (measured 2026-11-20): the full-width character goes into the composition as rule 2 puts a mark in; behind an unfinished syllable the key does
         // nothing. Here it is also eaten with a window open, the prediction row entered, or an English run or digit run open (not measured). Eaten: handled, and
         // every later output is what it would be without the key (`eaten`, `mark_noop`; the row, the Up run and all else are left as rule 1 leaves them).
-        if !self.ascii && is_char && m & !MOD_SHIFT == MOD_OPTION {
-            if let Some(p) = option_char(k.ch, m & MOD_SHIFT != 0) {
-                if self.pend.iter().any(Option::is_some)
-                    || !self.pend_prev.is_empty()
-                    || self.backtick_leader
-                    || self.cands.is_some()
-                    || self.pred_sel.is_some()
-                    || !self.run.is_empty()
-                    || self.drun.is_some()
-                {
-                    self.eaten = true;
-                    self.mark_noop();
-                    return self.handled();
-                }
-                self.up_run = None;
-                self.clear_pred(); // as rule 2: the row goes, `insert_token` says when it is computed again
-                return self.insert_punct(p);
+        if !self.ascii
+            && is_char
+            && m & !MOD_SHIFT == MOD_OPTION
+            && let Some(p) = option_char(k.ch, m & MOD_SHIFT != 0)
+        {
+            if self.pend.iter().any(Option::is_some)
+                || !self.pend_prev.is_empty()
+                || self.backtick_leader
+                || self.cands.is_some()
+                || self.pred_sel.is_some()
+                || !self.run.is_empty()
+                || self.drun.is_some()
+            {
+                self.eaten = true;
+                self.mark_noop();
+                return self.handled();
             }
+            self.up_run = None;
+            self.clear_pred(); // as rule 2: the row goes, `insert_token` says when it is computed again
+            return self.insert_punct(p);
         }
         // Rule 1w: keep the App from independently deleting the marked text while the engine still owns it.
         if self.key_scheme == 0 && !ms && k.kind == KeyKind::Backspace && m == MOD_OPTION && !self.composition_empty() {

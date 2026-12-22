@@ -101,11 +101,7 @@ impl<Q, D> Slots<Q, D> {
 
     /// The finished result of `owner`, to apply and then drop.
     pub fn take_done(&mut self, owner: Owner) -> Option<D> {
-        if self.owner == Some(owner) {
-            self.done.take()
-        } else {
-            None
-        }
+        if self.owner == Some(owner) { self.done.take() } else { None }
     }
 
     pub fn has_done(&self, owner: Owner) -> bool {

@@ -1,6 +1,6 @@
 use crate::engine::composition::LmState;
-use crate::engine::zhuyin::{PunctPopup, HALF_PUNCT_ALL_MASK, PUNCT_TABLE_MAX_BYTES, PUNCT_TABLE_MAX_LINES};
-use crate::engine::{effective_fuzzy_for, Engine, EngineError, Layout, Output};
+use crate::engine::zhuyin::{HALF_PUNCT_ALL_MASK, PUNCT_TABLE_MAX_BYTES, PUNCT_TABLE_MAX_LINES, PunctPopup};
+use crate::engine::{Engine, EngineError, Layout, Output, effective_fuzzy_for};
 use crate::english_next::EnglishTable;
 use crate::fuzzy::{FUZZY_ADJACENT, FUZZY_ALL, FUZZY_ONE_SYM};
 use crate::learn::{NEWWORD_MAX, PUNCT_PREFIX};

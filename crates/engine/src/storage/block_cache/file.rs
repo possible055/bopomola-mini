@@ -1,6 +1,6 @@
 use super::{
-    alloc_file_id, global_cache, hash_key_with_file_hash, lock_shard, read_exact_pos, shard_of, splitmix64, BlockCache,
-    BlockError, Shard, BLOCK_SHIFT, BLOCK_SIZE, IO_PANIC_MSG,
+    BLOCK_SHIFT, BLOCK_SIZE, BlockCache, BlockError, IO_PANIC_MSG, Shard, alloc_file_id, global_cache,
+    hash_key_with_file_hash, lock_shard, read_exact_pos, shard_of, splitmix64,
 };
 use crate::storage::mmap::{Mapped, TempMapped};
 use crate::storage::sha256::Sha256;
@@ -433,52 +433,6 @@ impl BlockFile {
                 Ordering::Less => lo = mid + 1,
                 Ordering::Greater => hi = mid,
                 Ordering::Equal => return Ok(mid),
-            }
-        }
-        Err(lo)
-    }
-
-    /// Binary search over `n` packed little-endian `u32` entries (`low24 | (high8 << 24)`) at `base_off`,
-    /// sorted by their low 24 bits. Safe for arbitrary byte offsets and 4 KiB cross-block straddles; returns
-    /// `Ok((index, high8))` on match.
-    pub(crate) fn binary_search_u32_low24_le(
-        &self,
-        base_off: usize,
-        n: usize,
-        target: u32,
-    ) -> Result<(usize, u8), usize> {
-        const ELEM: usize = 4;
-        self.check_table_range(base_off, n, ELEM);
-        let (mut lo, mut hi) = (0usize, n);
-        while lo < hi {
-            let lo_byte = base_off + lo * ELEM;
-            let last_byte = base_off + hi * ELEM - 1;
-            if (lo_byte >> BLOCK_SHIFT) == (last_byte >> BLOCK_SHIFT) {
-                let block_idx = (lo_byte as u64) >> BLOCK_SHIFT;
-                let start_in_blk = lo_byte & (BLOCK_SIZE - 1);
-                let end_in_blk = (last_byte & (BLOCK_SIZE - 1)) + 1;
-                return self
-                    .with_block(block_idx, |blk| {
-                        if end_in_blk > blk.len() {
-                            return Err(BlockError::Io);
-                        }
-                        let chunks = blk[start_in_blk..end_in_blk].as_chunks::<4>().0;
-                        let r = chunks.binary_search_by_key(&target, |&c| u32::from_le_bytes([c[0], c[1], c[2], 0]));
-                        Ok(match r {
-                            Ok(i) => Ok((lo + i, chunks[i][3])),
-                            Err(i) => Err(lo + i),
-                        })
-                    })
-                    .and_then(|r| r)
-                    .unwrap_or_else(|_| panic!("{IO_PANIC_MSG}"));
-            }
-            let mid = lo + (hi - lo) / 2;
-            let packed = self.read_u32_le(base_off + mid * ELEM);
-            let key = packed & 0x00FF_FFFF;
-            match key.cmp(&target) {
-                Ordering::Less => lo = mid + 1,
-                Ordering::Greater => hi = mid,
-                Ordering::Equal => return Ok((mid, (packed >> 24) as u8)),
             }
         }
         Err(lo)

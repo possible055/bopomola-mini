@@ -2,19 +2,19 @@ use super::state::{LmState, PathWord};
 use crate::assets::stretch_broken_curated;
 use crate::colloquial;
 use crate::engine::jobs::{
-    pick_tentative_shown, pool_lists, sinit_b, sinit_swap, stretch_is_confident_noop, text_of, RerankJob, Stretch, Swap,
+    RerankJob, Stretch, Swap, pick_tentative_shown, pool_lists, sinit_b, sinit_swap, stretch_is_confident_noop, text_of,
 };
 use crate::engine::{Engine, EngineError, Layout};
 use crate::learn::{
-    context_key, english_of, fine_key, is_single, mid_key, newword_score, record_key, Level, NEWWORD_MIN, PUNCT_PREFIX,
-    SENTINEL,
+    Level, NEWWORD_MIN, PUNCT_PREFIX, SENTINEL, context_key, english_of, fine_key, is_single, mid_key, newword_score,
+    record_key,
 };
 use crate::lm::{
-    decode_segment_fuzzy, decode_segment_fuzzy_cached, history, rerank_pool, DecodedWord, End, Learn, Scored, Sinit,
-    SinitLayer,
+    DecodedWord, End, Learn, Scored, Sinit, SinitLayer, decode_segment_fuzzy, decode_segment_fuzzy_cached, history,
+    rerank_pool,
 };
 use crate::tinylm::TOPK;
-use crate::{decode_beam, NoLearning, BEAM_S1};
+use crate::{BEAM_S1, NoLearning, decode_beam};
 
 impl Engine {
     /// Recompute the display string: free segments decoded top-1, fixed words in between.
@@ -290,18 +290,15 @@ impl Engine {
                 // docs/spec/english-mixed.md §4.4: the token before a path that takes the mixed word shows the table's writing of the English part (the same
                 // bytes in another case), so the text the job and the next stretches see is the text shown; `mixed_sync` then sets the token itself.
                 let taken = best[0].1.first().filter(|w| w.6).map(|w| (w.0.clone(), w.3));
-                if let (Some((_, k)), Some(t), true) = (&taken, &table, start > 0) {
-                    if let Some(w) = english_of(&self.syls[start - 1])
+                if let (Some((_, k)), Some(t), true) = (&taken, &table, start > 0)
+                    && let Some(w) = english_of(&self.syls[start - 1])
                         .and_then(|e| Some(&t.get(e, &self.syls[start..start + *k])?[..e.len()]))
-                    {
-                        if let Some(last) =
-                            path.last_mut().filter(|p: &&mut PathWord| p.is_punct && out.ends_with(p.word.as_str()))
-                        {
-                            out.truncate(out.len() - last.word.len());
-                            out.push_str(w);
-                            last.word = w.to_string();
-                        }
-                    }
+                    && let Some(last) =
+                        path.last_mut().filter(|p: &&mut PathWord| p.is_punct && out.ends_with(p.word.as_str()))
+                {
+                    out.truncate(out.len() - last.word.len());
+                    out.push_str(w);
+                    last.word = w.to_string();
                 }
                 let mut display_idx = 0usize;
                 let mut shown_words: Option<&[crate::lm::DecodedWord<'_>]> = None;

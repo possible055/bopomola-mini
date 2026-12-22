@@ -1,9 +1,9 @@
-use super::keyboard::rules::{
-    decide_null_focus_return, focus_doc_switched, key_restores_doc_openclose, open_awaits_read_back,
-    should_defer_null_focus, should_record_external_english, should_restore_doc_openclose, was_null_focus_deferred,
-    NullFocusReturnAction, NULL_FOCUS_GRACE_MS,
-};
 use super::TextService_Impl;
+use super::keyboard::rules::{
+    NULL_FOCUS_GRACE_MS, NullFocusReturnAction, decide_null_focus_return, focus_doc_switched,
+    key_restores_doc_openclose, open_awaits_read_back, should_defer_null_focus, should_record_external_english,
+    should_restore_doc_openclose, was_null_focus_deferred,
+};
 use crate::input::cjk_spacing::LastCharKind;
 use crate::link::client;
 use crate::tsf::{com_identity_key, same_com_identity};
@@ -52,16 +52,16 @@ impl TextService_Impl {
             return;
         }
         let composing = self.comp.borrow().is_some();
-        if key_restores_doc_openclose(returning, self.unattributed_close.get(), composing, client::has_pending_key()) {
-            if let Some(d) = self.doc_mgr_for(ctx) {
-                if open_awaits_read_back(self.keyboard_open(), self.last_openclose.get()) {
-                    self.last_openclose.set(true);
-                    self.unattributed_close.set(false);
-                    let _ = self.remove_ascii_dim(&d);
-                }
-                self.open_if_new(Some(&d), true);
-                self.sync_langbar_icon(false);
+        if key_restores_doc_openclose(returning, self.unattributed_close.get(), composing, client::has_pending_key())
+            && let Some(d) = self.doc_mgr_for(ctx)
+        {
+            if open_awaits_read_back(self.keyboard_open(), self.last_openclose.get()) {
+                self.last_openclose.set(true);
+                self.unattributed_close.set(false);
+                let _ = self.remove_ascii_dim(&d);
             }
+            self.open_if_new(Some(&d), true);
+            self.sync_langbar_icon(false);
         }
     }
 

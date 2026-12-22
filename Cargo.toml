@@ -10,7 +10,11 @@ members = [
     "apps/tip",
     "apps/settings",
 ]
-resolver = "2"
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
 
 # One feature set per Windows binding crate, whichever crates a build includes. With per-crate lists, every
 # `cargo build -p` / `cargo test -p` compiled its own copy (8 copies of `windows` measured on 2026-12-19).

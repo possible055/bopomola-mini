@@ -1,6 +1,6 @@
 use super::index::english_writing;
 use crate::engine::composition::{Replay, Shadow};
-use crate::engine::{Engine, EngineError, Layout, Output, Revert, ENGLISH_RECORD_MAX};
+use crate::engine::{ENGLISH_RECORD_MAX, Engine, EngineError, Layout, Output, Revert};
 use crate::language::layout::{TONE_KEYS_STANDARD, TONE_MARKS};
 use crate::learn::english_of;
 

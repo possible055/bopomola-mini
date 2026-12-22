@@ -1,16 +1,16 @@
 use super::pred_job::{
-    assemble_chain_row, assemble_row, order_pred_by_model, PCall, PGroup, PHit, PQuery, PredJob, PredPlan, PredResult,
-    PREDICT_CHAIN_MODEL_K,
+    PCall, PGroup, PHit, PQuery, PREDICT_CHAIN_MODEL_K, PredJob, PredPlan, PredResult, assemble_chain_row,
+    assemble_row, order_pred_by_model,
 };
 use super::rerank::next_generation;
-use crate::engine::composition::{EnWords, Fixed, MixedMark, Pred, EN_WORD_KEY};
+use crate::engine::composition::{EN_WORD_KEY, EnWords, Fixed, MixedMark, Pred};
 use crate::engine::{
-    Engine, EngineError, Layout, Output, ABBR_MAX_UNITS, ENGLISH_RECORD_MAX, MAX_SYLLABLES, MS_MAX_SYLLABLES,
+    ABBR_MAX_UNITS, ENGLISH_RECORD_MAX, Engine, EngineError, Layout, MAX_SYLLABLES, MS_MAX_SYLLABLES, Output,
     PREDICT_BACK, PREDICT_MAX, PREDICT_SCAN,
 };
-use crate::learn::{context_key, is_han, record_key, Level, EN_PREFIX, NEWWORD};
+use crate::learn::{EN_PREFIX, Level, NEWWORD, context_key, is_han, record_key};
 use crate::lm::history;
-use crate::predict::{abbr_cuts, reading_matches_in, unit_of_syllable, Mode, Unit};
+use crate::predict::{Mode, Unit, abbr_cuts, reading_matches_in, unit_of_syllable};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -35,11 +35,7 @@ impl Engine {
     /// docs/spec/macos-shell.md §8.6.4: the output value of a prediction row, 2 when the setting is vertical and
     /// there is a row, else 0. Read from the current setting, not fixed at any time: the row has no opening.
     pub(in crate::engine) fn pred_vertical(&self) -> u32 {
-        if self.cand_vertical && !self.pred.is_empty() {
-            2
-        } else {
-            0
-        }
+        if self.cand_vertical && !self.pred.is_empty() { 2 } else { 0 }
     }
 
     /// The row as output fields (candidates, selected, total); `columns` and `first` stay 0.
@@ -553,11 +549,7 @@ impl Engine {
     pub(in crate::engine) fn finish_pred(&mut self, r: PredResult) {
         let today = self.today();
         let weight = |q: &PQuery, h: &PHit| {
-            if q.gate {
-                self.learned_weight(&q.key, None, &h.reading, &h.word, today)
-            } else {
-                0.0
-            }
+            if q.gate { self.learned_weight(&q.key, None, &h.reading, &h.word, today) } else { 0.0 }
         };
         let all = if r.plan.qs.iter().any(|q| q.group == PGroup::Next) {
             assemble_chain_row(&r.plan.qs, &r.hits, r.model.as_ref(), &weight)
@@ -654,11 +646,7 @@ impl Engine {
         self.cursor = start + m;
         self.refresh()?;
         let commit = if self.key_scheme == 1 {
-            if self.syls.len() > MS_MAX_SYLLABLES {
-                self.commit_leading()?
-            } else {
-                String::new()
-            }
+            if self.syls.len() > MS_MAX_SYLLABLES { self.commit_leading()? } else { String::new() }
         } else if self.syls.len() >= MAX_SYLLABLES {
             let commit = self.take_commit();
             return Ok(self.view(true, commit));
