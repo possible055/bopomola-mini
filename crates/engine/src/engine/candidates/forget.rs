@@ -193,9 +193,6 @@ impl Engine {
             }
         }
         self.learner.forget(reading, word);
-        if std::mem::take(&mut self.forget_panic) {
-            panic!("injected forget panic");
-        }
         self.rewrite(true);
     }
 }

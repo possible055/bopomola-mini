@@ -62,6 +62,17 @@ pub struct ConnAuth {
     pub exe_basename: Option<String>,
 }
 
+pub(crate) fn report_store_failure(stage: &'static str, e: StoreError) {
+    let kind = match e {
+        StoreError::InvalidValue => "InvalidValue",
+        StoreError::LimitReached => "LimitReached",
+        StoreError::AccessDenied => "AccessDenied",
+        StoreError::Os(_) => "RegistryError",
+    };
+    crate::startup::report_failure(6, stage, kind);
+}
+
+#[cfg(test)]
 impl Default for ConnAuth {
     fn default() -> Self {
         Self {
@@ -188,7 +199,13 @@ impl InputService {
         shuangpin_loader: Option<ShuangpinLoader>,
         tracer: Arc<DebugTracer>,
     ) -> Result<Self, EngineError> {
-        let mut settings = store.load();
+        let mut settings = match store.load() {
+            Ok(s) => s,
+            Err(e) => {
+                report_store_failure("ServiceInitSettingsLoad", e);
+                Settings::default()
+            }
+        };
         tracer.sync_enabled(
             settings.debug_trace,
             SessionMeta { asset_mode: assets.mode(), settings: &settings, reason: "startup" },
@@ -275,27 +292,24 @@ impl InputService {
         self.activity_seq.fetch_add(1, Ordering::AcqRel);
     }
 
-    /// Trims engine caches (and drops cached Simplified table if `force` or idle).
-    pub fn trim_memory(&self, force: bool) -> bool {
+    /// Trims engine caches, and for `low_memory` also drops an unused Simplified table. Returns `false` without trimming
+    /// while the engine is busy or composing.
+    pub fn trim_memory(&self, low_memory: bool) -> bool {
         let trace_on = self.tracer.is_enabled();
         let start_ts_us = if trace_on { self.tracer.now_us() } else { 0 };
         let t0 = trace_on.then(Instant::now);
         let res_before = trace_on.then(sample_process_resources);
         let displaced = {
-            let mut slot = if force {
-                self.slot.lock().unwrap_or_else(PoisonError::into_inner)
-            } else {
-                match self.slot.try_lock() {
-                    Ok(g) => g,
-                    Err(std::sync::TryLockError::WouldBlock) => return false,
-                    Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-                }
+            let mut slot = match self.slot.try_lock() {
+                Ok(g) => g,
+                Err(std::sync::TryLockError::WouldBlock) => return false,
+                Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
             };
-            if !force && slot.composing {
+            if slot.composing {
                 return false;
             }
             slot.engine.trim_memory();
-            if force && !slot.simplified_on {
+            if low_memory && !slot.simplified_on {
                 slot.simplified.take()
             } else {
                 None
@@ -304,7 +318,14 @@ impl InputService {
         drop(displaced);
         if let (Some(t), Some(before)) = (t0, res_before) {
             let after = sample_process_resources();
-            self.tracer.record_memory_trim(start_ts_us, t.elapsed().as_micros() as u64, force, true, before, after);
+            self.tracer.record_memory_trim(
+                start_ts_us,
+                t.elapsed().as_micros() as u64,
+                low_memory,
+                true,
+                before,
+                after,
+            );
         }
         true
     }
@@ -421,6 +442,13 @@ impl InputService {
     }
 
     fn handle_menu_action(&self, action: MenuAction, auth: &ConnAuth) {
+        let load_cur = || match self.store.load() {
+            Ok(s) => Some(s),
+            Err(e) => {
+                report_store_failure("MenuActionLoad", e);
+                None
+            }
+        };
         let result = match action {
             MenuAction::OpenSettings => {
                 if let Some(cb) = &self.launcher {
@@ -439,35 +467,35 @@ impl InputService {
             MenuAction::SetLayoutFlypy => self.store.write(SettingKey::Layout, 2),
             MenuAction::SetLayoutPinyin => self.store.write(SettingKey::Layout, 3),
             MenuAction::ToggleDemoteSensitive => {
-                let cur = self.store.load().demote_sensitive;
-                self.store.write(SettingKey::DemoteSensitive, u32::from(!cur))
+                let Some(s) = load_cur() else { return };
+                self.store.write(SettingKey::DemoteSensitive, u32::from(!s.demote_sensitive))
             }
             MenuAction::TogglePrediction => {
-                let cur = self.store.load().prediction;
-                self.store.write(SettingKey::Prediction, u32::from(!cur))
+                let Some(s) = load_cur() else { return };
+                self.store.write(SettingKey::Prediction, u32::from(!s.prediction))
             }
             MenuAction::ToggleAbbreviation => {
-                let cur = self.store.load().abbreviation;
-                self.store.write(SettingKey::Abbreviation, u32::from(!cur))
+                let Some(s) = load_cur() else { return };
+                self.store.write(SettingKey::Abbreviation, u32::from(!s.abbreviation))
             }
             MenuAction::ToggleEnglish => {
-                let cur = self.store.load().english;
-                self.store.write(SettingKey::English, u32::from(!cur))
+                let Some(s) = load_cur() else { return };
+                self.store.write(SettingKey::English, u32::from(!s.english))
             }
             MenuAction::ToggleRerank => {
-                let cur = self.store.load().rerank;
-                self.store.write(SettingKey::Rerank, u32::from(!cur))
+                let Some(s) = load_cur() else { return };
+                self.store.write(SettingKey::Rerank, u32::from(!s.rerank))
             }
             MenuAction::ToggleSimplifiedOutput => {
-                let cur = self.store.load().simplified_output;
-                self.store.write(SettingKey::SimplifiedOutput, u32::from(!cur))
+                let Some(s) = load_cur() else { return };
+                self.store.write(SettingKey::SimplifiedOutput, u32::from(!s.simplified_output))
             }
             MenuAction::ToggleThisAppChat => {
                 let Some(exe) = auth.exe_basename.as_deref() else { return };
                 if !auth.may_toggle_app_chat || crate::startup::is_app_chat_blocked(exe) {
                     return;
                 }
-                let s = self.store.load();
+                let Some(s) = load_cur() else { return };
                 let next = match s.app_profiles.get(exe).copied() {
                     Some(0) => ProfileMode::Formal,
                     Some(1) => ProfileMode::Chat,
@@ -479,15 +507,7 @@ impl InputService {
         };
         match result {
             Ok(()) => self.on_settings_changed(),
-            Err(e) => {
-                let kind = match e {
-                    StoreError::InvalidValue => "InvalidValue",
-                    StoreError::LimitReached => "LimitReached",
-                    StoreError::AccessDenied => "AccessDenied",
-                    StoreError::Os(_) => "RegistryError",
-                };
-                crate::startup::report_failure(6, "MenuAction", kind);
-            }
+            Err(e) => report_store_failure("MenuAction", e),
         }
     }
 

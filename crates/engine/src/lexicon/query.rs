@@ -549,18 +549,4 @@ impl Lexicon {
                 .collect(),
         )
     }
-
-    pub(crate) fn best_score(&self, key: &[String]) -> f64 {
-        let r = self.find(&self.ids(key)).expect("reading missing");
-        self.ent(self.range(r).start).score
-    }
-    /// dict(by_reading[key])[word]: last duplicate wins.
-    pub(crate) fn word_score(&self, key: &[String], word: &str) -> f64 {
-        let r = self.find(&self.ids(key)).expect("reading missing");
-        self.range(r)
-            .rev()
-            .find(|&p| self.word(p) == word)
-            .map(|p| self.ent(p).score)
-            .expect("learner word missing from reading")
-    }
 }

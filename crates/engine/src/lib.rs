@@ -15,8 +15,8 @@ pub use language::zhuyin::{fuzzy, tone3};
 pub use learn::store as learn_store;
 pub use lexicon::binary as lexbin;
 pub use lexicon::{
-    decode, decode_beam, decode_beam_toneless, ContextKeyed, Error, GlobalBoost, Learner, Lexicon, ManualSet,
-    NoLearning, OverlayLayer, Promotion, Syls, VariantOrder, VariantRow, WordBuf, VARIANT_GAP,
+    decode, decode_beam, decode_beam_toneless, Error, Learner, Lexicon, ManualSet, NoLearning, OverlayLayer, Syls,
+    VariantOrder, VariantRow, WordBuf, VARIANT_GAP,
 };
 pub use lm::model::index as lmidx;
 pub use predict::index::binary as predidx;

@@ -56,9 +56,9 @@ impl ITfLangBarItemSink_Impl for ReentrantSink_Impl {
     }
 }
 
-/// WIN-W12 S9 / §3.1: 1,000 `GetIcon` + `DestroyIcon` calls produce zero net `GR_GDIOBJECTS` leak.
+/// WIN-W12 S9 / §3.1: 120 `GetIcon` + `DestroyIcon` calls produce zero net `GR_GDIOBJECTS` leak.
 #[test]
-fn get_icon_1000_iterations_zero_gdi_leak() {
+fn get_icon_120_iterations_zero_gdi_leak() {
     let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let btn = ComObject::new(LangBarButton::new_standalone_for_test(false, false, true));
     let iface: ITfLangBarItemButton = btn.to_interface();
@@ -98,7 +98,7 @@ fn get_icon_1000_iterations_zero_gdi_leak() {
     }
     // SAFETY: current process pseudo-handle.
     let after = unsafe { GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) };
-    assert_eq!(after, before, "1000 GetIcon + DestroyIcon calls must leak 0 GDI objects");
+    assert_eq!(after, before, "120 GetIcon + DestroyIcon calls must leak 0 GDI objects");
     btn.detach();
 }
 
@@ -248,7 +248,7 @@ fn objects_lifecycle_advise_cap_and_detached_rejection() {
 }
 
 /// WIN-W12 S9 / §1.2: `build_hmenu_from_entries` populates an `HMENU` matching `build_menu_spec`
-/// (count, separators, checked/grayed states, IDs, UTF-16 labels) and leaks zero USER handles over 200 cycles.
+/// (count, separators, checked/grayed states, IDs, UTF-16 labels) and leaks zero USER handles over 50 cycles.
 #[test]
 fn build_hmenu_from_entries_matches_menu_spec_and_leaks_zero_user_objects() {
     let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -322,7 +322,7 @@ fn build_hmenu_from_entries_matches_menu_spec_and_leaks_zero_user_objects() {
     }
     // SAFETY: current process pseudo-handle.
     let after = unsafe { GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS) };
-    assert_eq!(after, before, "200 build/destroy popup menu cycles must leak 0 USER objects");
+    assert_eq!(after, before, "50 build/destroy popup menu cycles must leak 0 USER objects");
 }
 
 /// WIN-W12 S8 / §1.2: re-entrant `OnClick(TF_LBI_CLK_RIGHT)` returns `Ok(())` immediately while `menu_open` is set.

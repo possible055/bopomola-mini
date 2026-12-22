@@ -195,7 +195,6 @@ impl Engine {
                     eps_sinit: self.eps_sinit,
                     left: job_left,
                     stretches,
-                    pool: self.rerank_pool,
                 });
             }
         }

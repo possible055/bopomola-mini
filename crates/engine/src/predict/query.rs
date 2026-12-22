@@ -101,14 +101,14 @@ impl Drop for SeenLoan {
 
 pub(crate) fn trim_seen_pool() {
     SEEN_DROP_ON_RETURN.store(true, AtomicOrdering::SeqCst);
-    let mut g = match SEEN_POOL.lock() {
-        Ok(g) => g,
-        Err(p) => {
+    match SEEN_POOL.try_lock() {
+        Ok(mut g) => *g = None,
+        Err(std::sync::TryLockError::Poisoned(p)) => {
             SEEN_POOL.clear_poison();
-            p.into_inner()
+            *p.into_inner() = None;
         }
-    };
-    *g = None;
+        Err(std::sync::TryLockError::WouldBlock) => {}
+    }
 }
 
 /// Candidates of `units` in order S, at most `limit`: (word, score, is a successor of `v`, reading). The reading is the

@@ -160,17 +160,6 @@ impl Engine {
         self.clear_decode_caches();
     }
 
-    /// Test-purpose injection: the next commit's learning pass panics (docs/spec/learning.md §13.1).
-    pub fn inject_learn_panic(&mut self) {
-        self.learn_panic = true;
-    }
-
-    /// Test-purpose injection: the next ⌘⌫ forget panics right after removing the word from memory,
-    /// before the file is rewritten (docs/spec/learning.md §13.1).
-    pub fn inject_forget_panic(&mut self) {
-        self.forget_panic = true;
-    }
-
     pub(in crate::engine) fn today(&self) -> i64 {
         self.today.unwrap_or_else(local_day)
     }
@@ -211,6 +200,13 @@ impl Engine {
         }
     }
 
+    pub(in crate::engine) fn handle_learn_unwind(&mut self, res: std::thread::Result<()>) {
+        if res.is_err() && self.store.is_some() {
+            self.must_rewrite = true;
+            self.write_failed = true;
+        }
+    }
+
     /// docs/spec/learning.md §4.1: runs after the commit text is known, inside its own `catch_unwind`: whatever fails here
     /// only costs this learn. `display` is the decoded composition text, without the unfinished symbols that the
     /// commit itself may carry (docs/spec/keys-and-composition.md §4.1 rule 12a): the context keys are offsets into it.
@@ -225,10 +221,7 @@ impl Engine {
         {
             return;
         }
-        let _ = catch_unwind(AssertUnwindSafe(|| {
-            if std::mem::take(&mut self.learn_panic) {
-                panic!("injected learning panic");
-            }
+        let res = catch_unwind(AssertUnwindSafe(|| {
             let today = self.today();
             let uses = if new_on { self.new_word_uses(today) } else { Vec::new() };
             // docs/spec/learning.md §4.5: a syllable only bit 5 accepted is never in a record, a key or a reading.
@@ -337,6 +330,7 @@ impl Engine {
                 self.persist(&touched);
             }
         }));
+        self.handle_learn_unwind(res);
     }
 
     /// Whether the lexicon has `word` under `reading`. The new-word gate's one lexicon (docs/spec/learning.md §8.2 item 2) is

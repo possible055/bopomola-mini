@@ -10,6 +10,7 @@ use bopomola_engine::tinylm::RerankLevel;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()
@@ -46,12 +47,42 @@ fn type_keys(e: &mut Engine, keys: &str) {
     }
 }
 
+fn shared_mem_assets() -> &'static Arc<Assets> {
+    static ASSETS: OnceLock<Arc<Assets>> = OnceLock::new();
+    ASSETS.get_or_init(|| Assets::load(&root(), AssetMode::MemoryFirst).unwrap())
+}
+
 fn load_full_engine(mode: AssetMode) -> Engine {
-    let mut e = Engine::new_with_mode(&lex_dir(), Layout::Standard, None, mode).unwrap();
-    e.load_lm(&lm_dir().join("bigram.sjlm")).unwrap();
+    let mut e = if mode == AssetMode::MemoryFirst {
+        Engine::new_shared(mini_behaviors::shared_standard_lm(), Layout::Standard, None).unwrap()
+    } else {
+        let mut e = Engine::new_with_mode(&lex_dir(), Layout::Standard, None, mode).unwrap();
+        e.load_lm(&lm_dir().join("bigram.sjlm")).unwrap();
+        e
+    };
     e.load_tinylm(&lm_dir().join("tinylm.sjtl")).unwrap();
     e.load_colloquial(&lm_dir().join("colloquial.sjlm")).unwrap();
     e
+}
+
+fn default_live() -> LiveConfig {
+    LiveConfig {
+        keys: KeyConfig { key_scheme: 0, space_behavior: 0, ctrl_punct: false },
+        punct: PunctConfig { punct_layout: 0, half_punct_mask: 0 },
+        candidates: CandidateConfig { vertical: false, forward: false, prediction: true, abbreviation: false },
+        english: EnglishConfig {
+            enabled: false,
+            reversal_guard: true,
+            key_order: true,
+            overwrite: false,
+            raw_preedit: false,
+        },
+        tolerance: ToleranceConfig { fuzzy: 0, tone3_sandhi: true },
+        shuangpin: ShuangpinScheme::builtin(0).unwrap(),
+        rerank: None,
+        demote_sensitive: true,
+        profile: Profile::Chat,
+    }
 }
 
 #[test]
@@ -139,9 +170,9 @@ fn memory_first_and_speed_first_produce_identical_decode_rerank_and_prediction()
 #[test]
 fn assets_load_install_dir_and_background_rerank_lifecycle() {
     let r = root();
-    let assets = Assets::load(&r, AssetMode::MemoryFirst).unwrap();
+    let assets = shared_mem_assets();
     assert_eq!(assets.install_dir(), r.as_path());
-    check_background_rerank(&assets);
+    check_background_rerank(assets);
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -174,8 +205,11 @@ fn rust_and_int8_rerank_threads_agree() {
     let cache = temp_dir("dual-engine");
     let dll = cache.join("absent.dll");
     for request in [InferenceBackend::Rust, InferenceBackend::Int8 { cache_dir: Some(&cache), fallback_dll: &dll }] {
-        let single =
-            Assets::load_with_options(&root(), AssetMode::MemoryFirst, request, RerankThreads::Single).unwrap();
+        let single = if matches!(request, InferenceBackend::Rust) {
+            Arc::clone(shared_mem_assets())
+        } else {
+            Assets::load_with_options(&root(), AssetMode::MemoryFirst, request, RerankThreads::Single).unwrap()
+        };
         let dual = Assets::load_with_options(&root(), AssetMode::MemoryFirst, request, RerankThreads::Dual).unwrap();
         assert_eq!(single.backend_status(), dual.backend_status());
         if matches!(request, InferenceBackend::Int8 { .. }) {
@@ -385,11 +419,9 @@ fn auto_english_table_loads_from_data_folder_and_handles_missing_or_bad() {
 #[test]
 fn packs_layer_and_rerank_protect_load_cleanly() {
     let pdir = packs_dir();
-    let mut e = Engine::new_with_packs(&lex_dir(), Layout::Standard, Some((&pdir, PACK_ALL))).unwrap();
-    e.load_lm(&lm_dir().join("bigram.sjlm")).unwrap();
-    e.load_tinylm(&lm_dir().join("tinylm.sjtl")).unwrap();
-    e.set_profile(Profile::Chat).unwrap();
-    e.set_rerank(true).unwrap();
+    let mut live = default_live();
+    live.rerank = Some(RerankLevel::Standard);
+    let mut e = Engine::from_assets(shared_mem_assets(), &BuildConfig::new(Layout::Standard, PACK_ALL), &live).unwrap();
 
     assert!(Engine::new_with_packs(&lex_dir(), Layout::Standard, Some((&pdir, 1u32 << 31))).is_err());
 
@@ -406,8 +438,7 @@ fn packs_layer_and_rerank_protect_load_cleanly() {
 
 #[test]
 fn pinyin_decode_and_abbreviation_prediction_with_lm() {
-    let mut py = Engine::new(&lex_dir(), Layout::Pinyin).unwrap();
-    py.load_lm(&lm_dir().join("bigram.sjlm")).unwrap();
+    let mut py = Engine::new_shared(mini_behaviors::shared_standard_lm(), Layout::Pinyin, None).unwrap();
     let mut last = None;
     for ch in "nihao".chars() {
         last = Some(py.key(Key::ch(ch, 0)).unwrap());
@@ -427,8 +458,7 @@ fn pinyin_decode_and_abbreviation_prediction_with_lm() {
     assert_eq!(chosen.commit, "你好");
     assert!(chosen.preedit.is_empty());
 
-    let mut abbr = Engine::new(&lex_dir(), Layout::Standard).unwrap();
-    abbr.load_lm(&lm_dir().join("bigram.sjlm")).unwrap();
+    let mut abbr = Engine::new_shared(mini_behaviors::shared_standard_lm(), Layout::Standard, None).unwrap();
     abbr.set_prediction(true).unwrap();
     abbr.set_abbreviation(true).unwrap();
     let o1 = abbr.key(Key::ch('s', 0)).unwrap();

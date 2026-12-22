@@ -170,13 +170,13 @@ pwsh scripts\install.ps1 -CopyUpstreamLearning
 - [資料、模型與載入模式](docs/data.md)
 - [安全性與隱私](docs/security.md)
 
-提交前的檢查使用 [prek](https://github.com/j178/prek)，需要另外安裝 `gitleaks` 和 `cargo-deny`，clone 後執行一次：
+提交前的檢查使用 [prek](https://github.com/j178/prek)，需要另外安裝 `gitleaks`，clone 後執行一次：
 
 ```powershell
 prek install --force
 ```
 
-提交前的檢查與測試不需要語言模型。推送前會執行歷史密鑰掃描、`cargo-deny`、32 位元 TIP 的 Clippy，以及 host、引擎單元與模型測試，請先執行 `pwsh scripts\fetch-models.ps1`。CI 另外會在 Release 模式執行慢速引擎與模型測試、32 位元 TIP 測試，以及二進位檔的 Defender 與 BinSkim 掃描。
+提交前的檢查與測試不需要語言模型。推送前會執行 32 位元 TIP 的 Clippy 與 host 測試，請先執行 `pwsh scripts\fetch-models.ps1`。CI 另會平行執行 `cargo-deny`、全歷史密鑰掃描、引擎單元與模型測試，以及 32 位元 TIP 測試；發行流程會對打包二進位檔執行 Defender 與 BinSkim 掃描並驗證安裝升降級。
 
 ## 授權與致謝
 

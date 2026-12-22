@@ -184,6 +184,7 @@ $cmakeCmd = "`"$vcVars`" && `"$CmakeExe`" -S `"$srcDir`" -B `"$bldDir`" $genArgs
     '-DCMAKE_BUILD_TYPE=Release ' +
     '-DCMAKE_POLICY_DEFAULT_CMP0091=NEW ' +
     '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded ' +
+    '"-DCMAKE_SHARED_LINKER_FLAGS=/machine:x64 /guard:cf /CETCOMPAT /DEBUG /OPT:REF /OPT:ICF" ' +
     '-DONEDNN_CPU_RUNTIME=SEQ ' +
     '-DONEDNN_GPU_RUNTIME=NONE ' +
     '-DONEDNN_ENABLE_GEMM_KERNELS_ISA=AVX2 ' +

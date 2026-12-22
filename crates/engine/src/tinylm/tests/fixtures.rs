@@ -47,7 +47,7 @@ pub(super) fn put_vec(b: &mut Vec<u8>, st: &mut u64, n: usize, g: f32) {
 
 /// A random SJTL0001 file written the way export_sjtl.py lays it out (d = 64, 2 layers, 4 heads, V = 120): wide enough for
 /// the two matrix paths to differ in summation order.
-pub(super) fn random_file(int8: bool) -> Vec<u8> {
+pub(in crate::tinylm) fn random_file(int8: bool) -> Vec<u8> {
     random_file_as(if int8 { Store::Int8 } else { Store::F32 })
 }
 
@@ -268,4 +268,9 @@ pub(super) fn shipped_sjtl() -> PathBuf {
     let p = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().join("data/lm/tinylm.sjtl");
     assert!(p.is_file(), "missing model file {}: run scripts/fetch-models.ps1 first", p.display());
     p
+}
+
+pub(super) fn shipped_bytes() -> &'static [u8] {
+    static BYTES: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    BYTES.get_or_init(|| std::fs::read(shipped_sjtl()).unwrap())
 }

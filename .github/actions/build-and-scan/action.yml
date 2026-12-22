@@ -23,9 +23,13 @@ runs:
       shell: pwsh
       run: |
         $version = '4.4.9.15'
+        $expectedSha256 = '6BAD489D5878486559556A8DBEA39CB5099A4421CE7BFE5E7771337DE59F5991'
         $package = Join-Path $env:RUNNER_TEMP 'binskim.nupkg'
         $toolDir = Join-Path $env:RUNNER_TEMP 'binskim'
         Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.codeanalysis.binskim/$version/microsoft.codeanalysis.binskim.$version.nupkg" -OutFile $package
+        if ((Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash -ne $expectedSha256) {
+          throw 'BinSkim package SHA-256 mismatch'
+        }
         [IO.Compression.ZipFile]::ExtractToDirectory($package, $toolDir)
         & (Join-Path $toolDir 'tools\win-x64\BinSkim.exe') --version
 
@@ -65,7 +69,7 @@ runs:
         if ($targets.Count -ne $expected) { throw "Expected $expected PE binaries, found $($targets.Count)" }
         $symbols = (Resolve-Path -LiteralPath 'target\release', 'target\i686-pc-windows-msvc\release').Path -join ';'
         $binSkim = Join-Path $env:RUNNER_TEMP 'binskim\tools\win-x64\BinSkim.exe'
-        & $binSkim analyze @targets --local-symbol-directories $symbols --output binskim.sarif --disable-telemetry
+        & $binSkim analyze @targets --config .github/binskim.xml --local-symbol-directories $symbols --output binskim.sarif --disable-telemetry
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
         $sarif = Get-Content -LiteralPath 'binskim.sarif' -Raw | ConvertFrom-Json

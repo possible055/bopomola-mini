@@ -1,5 +1,5 @@
 use super::{Packet, K, N};
-use crate::mmap::{Mapped, StagedMapped};
+use crate::mmap::{MapError, Mapped, StagedMapped};
 use crate::storage::sha256::{sha256, Sha256};
 use crate::tinylm::weights::{Matrix, SjtlBytes, Weights};
 use crate::tinylm::{BackendFallback, TinyLm};
@@ -9,11 +9,29 @@ use std::ops::Range;
 use std::os::windows::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::thread;
+use std::time::Duration;
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
 const MAGIC: &[u8; 8] = b"SJTP0001";
 const SIZE: usize = size_of::<Packet>();
 const _: () = assert!(SIZE == K * N + 4 * N);
+const RETRY_MS: [u64; 5] = [2, 5, 10, 20, 40];
+
+fn is_transient_sharing(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(32)
+}
+
+fn retry_sharing<T>(mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    for delay in RETRY_MS {
+        match op() {
+            Err(e) if is_transient_sharing(&e) => thread::sleep(Duration::from_millis(delay)),
+            other => return other,
+        }
+    }
+    op()
+}
 
 struct Section {
     source: usize,
@@ -102,11 +120,27 @@ impl Layout {
     }
 
     fn open_checked(&self, path: &Path) -> Option<StagedMapped> {
-        if fs::symlink_metadata(path).ok()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        let meta = retry_sharing(|| fs::symlink_metadata(path)).ok()?;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
             return None;
         }
-        // SAFETY: the read-only mapping excludes writers. Cache publication uses rename, never in-place edits.
-        let map = unsafe { StagedMapped::open_bounded(path, Some(self.size as u64)) }.ok()?;
+        let mut map = None;
+        for delay in RETRY_MS.into_iter().map(Some).chain(std::iter::once(None)) {
+            // SAFETY: the read-only mapping excludes writers. Cache publication uses rename, never in-place edits.
+            match unsafe { StagedMapped::open_bounded(path, Some(self.size as u64)) } {
+                Ok(m) => {
+                    map = Some(m);
+                    break;
+                }
+                Err(MapError::Io) => {
+                    if let Some(ms) = delay {
+                        thread::sleep(Duration::from_millis(ms));
+                    }
+                }
+                Err(_) => return None,
+            }
+        }
+        let map = map?;
         (map.len() == self.size && map.starts_with(&self.header)).then_some(map)
     }
 
@@ -212,12 +246,17 @@ impl<W: Write> Write for HashWriter<'_, W> {
 }
 
 fn publish(layout: &Layout, path: &Path, bytes: &[u8]) -> io::Result<Mapped> {
+    static PUBLISH_LOCK: Mutex<()> = Mutex::new(());
     static NEXT: AtomicU64 = AtomicU64::new(0);
+    let _guard = PUBLISH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(map) = layout.verify(path, bytes) {
+        return Ok(map);
+    }
     let stamp =
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(io::Error::other)?.as_nanos();
     let temp =
         path.with_extension(format!("{}.{stamp}.{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-    match fs::symlink_metadata(path) {
+    match retry_sharing(|| fs::symlink_metadata(path)) {
         Ok(m) if !m.is_file() || m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 => {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -231,7 +270,7 @@ fn publish(layout: &Layout, path: &Path, bytes: &[u8]) -> io::Result<Mapped> {
         layout.write(&mut HashWriter { out: &mut out, hasher: &mut hasher }, bytes)?;
         out.flush()?;
         drop(out);
-        fs::rename(&temp, path)?;
+        retry_sharing(|| fs::rename(&temp, path))?;
         Ok(hasher.finish())
     };
     let digest = match write() {

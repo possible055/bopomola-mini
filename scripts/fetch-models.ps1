@@ -30,10 +30,13 @@ function Get-Sha256Lower([string]$Path) {
 $entries = Get-Content -LiteralPath $manifest | Where-Object { $_.Trim() -ne '' }
 foreach ($line in $entries) {
     $parts = $line -split "`t"
-    if ($parts.Count -lt 4) {
+    if ($parts.Count -ne 4) {
         throw "Malformed line in models.tsv: $line"
     }
     $file = $parts[0].Trim()
+    if ($file -match '[/\\]' -or $file -eq '' -or $file -eq '.' -or $file -eq '..') {
+        throw "Unsafe filename in models.tsv: $file"
+    }
     $want = $parts[1].Trim().ToLowerInvariant()
     # Upstream's release tags are the model names in lower case (SJ-LM-7-9.7M -> sj-lm-7-9.7m).
     $tag  = $parts[3].Trim().ToLowerInvariant()

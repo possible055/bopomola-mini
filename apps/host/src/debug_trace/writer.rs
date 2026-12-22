@@ -22,7 +22,7 @@ pub fn spawn_writer(dir: PathBuf) -> Option<WriterHandle> {
     let stamp = local_filename_stamp();
     let pid = std::process::id();
     let base_name = format!("trace-{stamp}-pid{pid}");
-    let first_path = dir.join(format!("{base_name}.jsonl"));
+    let first_path = dir.join(format!("{base_name}-000.jsonl"));
     let first_file = open_append(&first_path)?;
     prune_old_files(&dir, MAX_KEEP_FILES);
 
@@ -81,6 +81,23 @@ fn writer_loop(dir: PathBuf, base_name: String, mut out: BufWriter<File>, rx: Re
     }
 }
 
+fn parse_trace_sort_key(file_name: &str) -> (Option<(&str, u32, u32)>, &str) {
+    let key = (|| {
+        let rest = file_name.strip_prefix("trace-")?.strip_suffix(".jsonl")?;
+        let (stamp, pid_and_part) = rest.split_once("-pid")?;
+        if stamp.is_empty() {
+            return None;
+        }
+        let (pid_str, part_num) = match pid_and_part.split_once('-') {
+            Some((p, part)) => (p, part.parse::<u32>().ok()?),
+            None => (pid_and_part, 0),
+        };
+        let pid = pid_str.parse::<u32>().ok()?;
+        Some((stamp, pid, part_num))
+    })();
+    (key, file_name)
+}
+
 fn prune_old_files(dir: &Path, keep: usize) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     let mut files: Vec<PathBuf> = rd
@@ -92,9 +109,77 @@ fn prune_old_files(dir: &Path, keep: usize) {
     if files.len() <= keep {
         return;
     }
-    files.sort();
+    files.sort_by(|a, b| {
+        let an = a.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let bn = b.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        parse_trace_sort_key(an).cmp(&parse_trace_sort_key(bn))
+    });
     let remove_n = files.len() - keep;
     for old in &files[..remove_n] {
         let _ = fs::remove_file(old);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("bopomola-trace-prune-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn remaining_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> =
+            fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn prune_orders_numbered_parts_chronologically() {
+        let dir = temp_dir("numbered");
+        for part in 0..=12 {
+            fs::write(dir.join(format!("trace-20261221-120000-pid42-{part:03}.jsonl")), b"").unwrap();
+        }
+        prune_old_files(&dir, 10);
+        let want: Vec<String> = (3..=12).map(|p| format!("trace-20261221-120000-pid42-{p:03}.jsonl")).collect();
+        assert_eq!(remaining_names(&dir), want);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prune_orders_legacy_initial_file_before_rotated_parts() {
+        let dir = temp_dir("legacy");
+        fs::write(dir.join("trace-20261221-120000-pid42.jsonl"), b"").unwrap();
+        for part in 1..=12 {
+            fs::write(dir.join(format!("trace-20261221-120000-pid42-{part:03}.jsonl")), b"").unwrap();
+        }
+        prune_old_files(&dir, 10);
+        let want: Vec<String> = (3..=12).map(|p| format!("trace-20261221-120000-pid42-{p:03}.jsonl")).collect();
+        assert_eq!(remaining_names(&dir), want);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prune_orders_numeric_pid_before_lexical() {
+        let dir = temp_dir("pid");
+        let names = [
+            "trace-20261221-120000-pid2.jsonl",
+            "trace-20261221-120000-pid2-001.jsonl",
+            "trace-20261221-120000-pid10-000.jsonl",
+            "trace-20261221-120000-pid10-001.jsonl",
+        ];
+        for name in names {
+            fs::write(dir.join(name), b"").unwrap();
+        }
+        prune_old_files(&dir, 2);
+        assert_eq!(
+            remaining_names(&dir),
+            vec!["trace-20261221-120000-pid10-000.jsonl", "trace-20261221-120000-pid10-001.jsonl"]
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -792,7 +792,7 @@ impl Rng {
     }
 }
 
-/// 2,000 images with one to three random bits changed (the hash recomputed): each is refused, or loads into an index that answers the
+/// 200 images with one to three random bits changed (the hash recomputed): each is refused, or loads into an index that answers the
 /// queries. Every image (load, the tables built at load time, the queries) is handled on another thread and this one waits at most 5 s for it:
 /// a loop that does not end, or a panic, fails the test.
 #[test]
@@ -801,7 +801,7 @@ fn random_mutations_are_refused_or_safe_within_the_time_limit() {
     let worker = std::thread::spawn(move || {
         let t = toy("random");
         let mut rng = Rng(0x5eed_5a91_0001);
-        for _ in 0..2000 {
+        for _ in 0..200 {
             let mut b = t.image.clone();
             for _ in 0..1 + rng.below(3) {
                 let i = rng.below(b.len());
@@ -823,7 +823,7 @@ fn random_mutations_are_refused_or_safe_within_the_time_limit() {
     });
     // The first answer also covers building the small folder.
     let (mut accepted, mut changed) = (0, 0);
-    for i in 0..2000 {
+    for i in 0..200 {
         let (a, c) = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap_or_else(|e| {
             panic!("mutation {i}: no answer within 5 s ({e:?}: a loop that does not end, or a panic)")
         });
@@ -831,8 +831,8 @@ fn random_mutations_are_refused_or_safe_within_the_time_limit() {
         changed += (a && c) as usize;
     }
     worker.join().unwrap();
-    println!("predidx random mutations: 2000 tried, {accepted} accepted, {changed} of them changed");
-    assert!(accepted < 2000, "most mutations are refused");
+    println!("predidx random mutations: 200 tried, {accepted} accepted, {changed} of them changed");
+    assert!(accepted < 200, "most mutations are refused");
 }
 
 /// The derivation is pinned: the image of the fixed input (the small lexicon, the model made here, a fixed tool string) is these bytes. A

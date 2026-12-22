@@ -566,3 +566,49 @@ mod punct_layout_3_tests {
         assert_eq!(words, ["有分高", "有分低", "無分高統計", "無分低統計"]);
     }
 }
+
+#[cfg(test)]
+mod learn_unwind_tests {
+    use super::*;
+    use crate::learn_store::LearnStore;
+
+    fn is_low_integrity_process() -> bool {
+        std::process::Command::new("whoami")
+            .arg("/groups")
+            .output()
+            .ok()
+            .is_some_and(|o| String::from_utf8_lossy(&o.stdout).contains("S-1-16-4096"))
+    }
+
+    #[test]
+    fn learn_unwind_sets_status_and_must_rewrite_only_with_store() {
+        let lex = Arc::new(Lexicon::parse("ㄋㄧˇ 你 -1.0\n").unwrap());
+        let mut e = Engine::with_lexicon(lex, Layout::Standard);
+        e.handle_learn_unwind(Ok(()));
+        assert_eq!(e.learning_status(), 0);
+        assert!(!e.must_rewrite);
+        e.handle_learn_unwind(Err(Box::new("boom")));
+        assert_eq!(e.learning_status(), 0);
+        assert!(!e.must_rewrite);
+
+        let dir = std::env::temp_dir().join(format!("bopomola-learn-unwind-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (store, _, _) = match LearnStore::open(&dir) {
+            Ok(v) => v,
+            Err(_) if is_low_integrity_process() => {
+                let _ = std::fs::remove_dir_all(&dir);
+                return;
+            }
+            Err(err) => panic!("LearnStore::open failed at non-Low IL: {err:?}"),
+        };
+        e.store = Some(store);
+        e.handle_learn_unwind(Ok(()));
+        assert_eq!(e.learning_status(), 0);
+        assert!(!e.must_rewrite);
+        e.handle_learn_unwind(Err(Box::new("boom")));
+        assert_eq!(e.learning_status(), 1);
+        assert!(e.must_rewrite);
+        drop(e);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

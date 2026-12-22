@@ -648,7 +648,7 @@ impl PredJob {
             let words: Vec<&str> = unlearned_next.iter().map(|h| h.word.as_str()).collect();
             let n = words.iter().map(|w| w.chars().count()).max().unwrap_or(1);
             let key = tl.key_for_len(&next_q.before, n);
-            let Some(ll_res) = crate::tinylm::rowpool::scope(None, || tl.ll_pred(&words, &key)) else {
+            let Some(ll_res) = tl.ll_pred(&words, &key) else {
                 *skip_reason = "scratch_busy";
                 return None;
             };
@@ -743,10 +743,9 @@ impl PredJob {
                 return None;
             }
             let key = tl.key_for_pred(before, n);
-            // On this thread only (no rerank pool) and in the row's own scratch; `None` when another row job holds it, or an engine cleared its left
+            // In the row's own scratch; `None` when another row job holds it, or an engine cleared its left
             // text since the row was planned.
-            let Some(ll_res) = crate::tinylm::rowpool::scope(None, || tl.ll_pred_at(&words, &key, self.plan.epoch))
-            else {
+            let Some(ll_res) = tl.ll_pred_at(&words, &key, self.plan.epoch) else {
                 *skip_reason = "scratch_busy";
                 return None;
             };

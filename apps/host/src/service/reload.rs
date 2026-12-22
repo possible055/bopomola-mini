@@ -21,7 +21,13 @@ impl InputService {
         let start_ts_us = self.tracer.now_us();
         let t0 = Instant::now();
         let cpu0 = if trace_was_on { Some(sample_cpu()) } else { None };
-        let mut next = self.store.load();
+        let mut next = match self.store.load() {
+            Ok(s) => s,
+            Err(e) => {
+                super::report_store_failure("SettingsReloadLoad", e);
+                return;
+            }
+        };
         let debug_trace_flag = next.debug_trace;
         self.tracer.sync_enabled(
             debug_trace_flag,

@@ -1,6 +1,6 @@
 use super::scratch::{mul_checked, ScratchBuf, Q8_TILE_ROWS};
 use crate::tinylm::cancel;
-use crate::tinylm::compute::kernel::{gemm_strided_kernel, restore_rows, selected_kernel};
+use crate::tinylm::compute::kernel::{gemm_strided_kernel, restore_rows_with, selected_kernel, Kernel};
 use crate::tinylm::compute::onednn::OneDnn;
 use crate::tinylm::{RerankThreads, TinyLm, TinyLmError};
 use std::any::Any;
@@ -158,7 +158,7 @@ impl TinyLm {
     }
 }
 
-pub(super) struct Dual<'a> {
+pub(in crate::tinylm) struct Dual<'a> {
     helper: MutexGuard<'a, HelperThread>,
     right: &'a mut ScratchBuf,
 }
@@ -177,6 +177,7 @@ impl Panel<'_> {
     fn multiply(
         &mut self,
         od: Option<&OneDnn>,
+        kernel: Kernel,
         a: &[f32],
         a_off: usize,
         k: usize,
@@ -189,15 +190,14 @@ impl Panel<'_> {
         if let Some(od) = od {
             od.sgemm_strided(a, a_off, k, tile, self.out, off, self.stride, dims, transpose);
         } else {
-            let ran =
-                gemm_strided_kernel(selected_kernel(), a, a_off, k, tile, self.out, off, self.stride, dims, transpose);
+            let ran = gemm_strided_kernel(kernel, a, a_off, k, tile, self.out, off, self.stride, dims, transpose);
             assert!(ran, "the selected kernel is one this CPU has");
         }
     }
 }
 
 impl<'a> Dual<'a> {
-    pub(super) fn borrow(worker: &'a Worker, right: &'a mut ScratchBuf, rows: usize) -> Option<Self> {
+    pub(in crate::tinylm) fn borrow(worker: &'a Worker, right: &'a mut ScratchBuf, rows: usize) -> Option<Self> {
         let Worker::Dual(helper) = worker else { return None };
         if rows < MIN_ROWS {
             return None;
@@ -258,6 +258,7 @@ impl<'a> Dual<'a> {
     pub(super) fn linear(
         &mut self,
         od: Option<&OneDnn>,
+        kernel: Kernel,
         a: &[f32],
         q: &[u8],
         scales: &[f32],
@@ -266,6 +267,7 @@ impl<'a> Dual<'a> {
         (m, k, n): (usize, usize, usize),
     ) -> Result<(), TinyLmError> {
         let half = n / 2;
+        let restore_kernel = if od.is_some() { selected_kernel() } else { kernel };
         let tile = tile.ensure_len(mul_checked(Q8_TILE_ROWS.min(k), n));
         self.split(c, n, 0, (half, half), tile, |mut p| {
             for off in (0..k).step_by(Q8_TILE_ROWS) {
@@ -273,9 +275,15 @@ impl<'a> Dual<'a> {
                 let rows = (k - off).min(Q8_TILE_ROWS);
                 for (i, row) in p.tile[..rows * half].chunks_exact_mut(half).enumerate() {
                     let start = (off + i) * n + p.start;
-                    restore_rows(&q[start..start + half], &scales[off + i..off + i + 1], half, row);
+                    restore_rows_with(
+                        restore_kernel,
+                        &q[start..start + half],
+                        &scales[off + i..off + i + 1],
+                        half,
+                        row,
+                    );
                 }
-                p.multiply(od, a, off, k, 0, (m, rows, half), false);
+                p.multiply(od, kernel, a, off, k, 0, (m, rows, half), false);
             }
             Ok(())
         })
@@ -285,6 +293,7 @@ impl<'a> Dual<'a> {
     pub(super) fn logits(
         &mut self,
         od: Option<&OneDnn>,
+        kernel: Kernel,
         a: &[f32],
         q: &[u8],
         scales: &[f32],
@@ -294,6 +303,7 @@ impl<'a> Dual<'a> {
         chunk: usize,
     ) -> Result<(), TinyLmError> {
         let len = scales.len();
+        let restore_kernel = if od.is_some() { selected_kernel() } else { kernel };
         let left = len / (2 * Q8_TILE_ROWS) * Q8_TILE_ROWS;
         let tile = tile.ensure_len(mul_checked(2 * Q8_TILE_ROWS, k));
         self.split(c, n, chunk, (left, len - left), tile, |mut p| {
@@ -302,8 +312,14 @@ impl<'a> Dual<'a> {
                 let rows = (p.width - off).min(Q8_TILE_ROWS);
                 let start = p.start + off;
                 let end = start + rows;
-                restore_rows(&q[start * k..end * k], &scales[start..end], k, &mut p.tile[..rows * k]);
-                p.multiply(od, a, 0, k, off, (m, k, rows), true);
+                restore_rows_with(
+                    restore_kernel,
+                    &q[start * k..end * k],
+                    &scales[start..end],
+                    k,
+                    &mut p.tile[..rows * k],
+                );
+                p.multiply(od, kernel, a, 0, k, off, (m, k, rows), true);
             }
             Ok(())
         })

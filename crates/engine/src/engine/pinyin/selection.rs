@@ -102,10 +102,7 @@ impl Engine {
             return;
         }
         let today = self.today();
-        let _ = catch_unwind(AssertUnwindSafe(|| {
-            if std::mem::take(&mut self.learn_panic) {
-                panic!("injected learning panic");
-            }
+        let res = catch_unwind(AssertUnwindSafe(|| {
             let mut touched = Vec::new();
             for step in &steps {
                 for (ctx, reading, word) in &step.halves {
@@ -119,6 +116,7 @@ impl Engine {
                 self.persist(&touched);
             }
         }));
+        self.handle_learn_unwind(res);
     }
 
     /// The composition ends (committed or dropped): clear it, invalidate any pending rerank job,

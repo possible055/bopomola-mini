@@ -9,6 +9,8 @@ pub use crate::tinylm::trace::{
     set_enabled as set_debug_trace_enabled, TinyLmTraceStats,
 };
 use crate::tinylm::{ActiveBackend, Backend, BackendFallback, InferenceBackend, RerankLevel, RerankThreads};
+#[cfg(feature = "bench-isa")]
+use crate::tinylm::{BenchLoadError, IsaOverride};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -62,6 +64,30 @@ impl Assets {
         eng.load_colloquial(&lm_dir.join("colloquial.sjlm"))?;
         let shared = eng.share().ok_or(EngineError::Internal)?;
         Ok(Arc::new(Assets { shared, install_dir: install_dir.to_path_buf(), mode }))
+    }
+
+    #[cfg(feature = "bench-isa")]
+    pub fn load_with_bench_options(
+        install_dir: &Path,
+        mode: AssetMode,
+        request: InferenceBackend<'_>,
+        isa: IsaOverride,
+        threads: RerankThreads,
+    ) -> Result<Arc<Self>, BenchLoadError> {
+        let lex_dir = install_dir.join("data/lexicon");
+        let lm_dir = install_dir.join("data/lm");
+        let packs_dir = install_dir.join("data/packs");
+        let mut eng = Engine::new_with_mode(&lex_dir, Layout::Standard, Some((&packs_dir, 0)), mode)
+            .map_err(BenchLoadError::Engine)?;
+        eng.load_lm(&lm_dir.join("bigram.sjlm")).map_err(BenchLoadError::Engine)?;
+        eng.load_tinylm_with_bench_backend(&lm_dir.join("tinylm.sjtl"), request, isa, threads)?;
+        eng.load_colloquial(&lm_dir.join("colloquial.sjlm")).map_err(BenchLoadError::Engine)?;
+        let shared = eng.share().ok_or(BenchLoadError::Engine(EngineError::Internal))?;
+        Ok(Arc::new(Assets { shared, install_dir: install_dir.to_path_buf(), mode }))
+    }
+
+    pub fn active_isa_name(&self) -> &'static str {
+        self.shared.tinylm().map_or("none", |model| model.active_isa_name())
     }
 
     pub fn rerank_threads(&self) -> Option<RerankThreads> {

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Properties>
+  <!-- BA2014 lists Rust functions. Stable rustc has no /GS stack cookies, so the rule always fires. -->
+  <Properties Key="BA2014.DoNotDisableStackProtectionForFunctions.Options">
+    <Property Key="RuleEnabled" Value="Disabled" Type="Driver.RuleEnabledState" />
+  </Properties>
+  <!-- BA2024 checks the C/C++ objects of the CRT. rustc has no /Qspectre equivalent, so a Spectre CRT would not protect our code. -->
+  <Properties Key="BA2024.EnableSpectreMitigations.Options">
+    <Property Key="RuleEnabled" Value="Disabled" Type="Driver.RuleEnabledState" />
+  </Properties>
+  <!-- BA2027 and BA6004 react to the dnnl.dll symbol file, which exists only so that BinSkim can scan the DLL. -->
+  <Properties Key="BA2027.EnableSourceLink.Options">
+    <Property Key="RuleEnabled" Value="Disabled" Type="Driver.RuleEnabledState" />
+  </Properties>
+  <Properties Key="BA6004.EnableComdatFolding.Options">
+    <Property Key="RuleEnabled" Value="Disabled" Type="Driver.RuleEnabledState" />
+  </Properties>
+</Properties>

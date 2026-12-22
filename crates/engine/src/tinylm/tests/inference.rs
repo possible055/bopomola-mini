@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::Mutex;
 
-use super::fixtures::{bits, random_file, random_file_dims, random_file_v6, Store};
+use super::fixtures::{bits, random_file, random_file_dims, random_file_v6, shipped_bytes, Store};
 use crate::learn::SENTINEL;
 use crate::tinylm::inference::prefix::{group_by_effective_prefix, prefix_kv_counter, saved_prefix_rows};
 use crate::tinylm::trace::{self, TinyLmTraceStats};
@@ -399,8 +399,7 @@ fn one_character_and_nine_empty_key_candidates_match_bit_for_bit() {
 /// fewest whole `PRED_KEY_STEP`s that bring it to `PRED_KEY_MAX` or fewer, then keys it as `key_for_len` does.
 #[test]
 fn key_for_pred_cuts_the_front_by_whole_steps() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
-    let m = TinyLm::load(&root.join("data/lm/tinylm.sjtl")).unwrap();
+    let m = TinyLm::parse(&random_file_v6(Store::Int8, 1, 2, 16, 64, 120, 62, 4)).unwrap();
     let text: String = (0..80u32).map(|i| char::from_u32(0x4e00 + i).unwrap()).collect();
     let head = |n: usize| text.chars().take(n).collect::<String>();
     for (len, cut) in [(10, 0), (55, 0), (56, 16), (71, 16), (72, 32), (80, 32)] {
@@ -421,9 +420,8 @@ fn key_for_pred_cuts_the_front_by_whole_steps() {
 /// the LLs of a fresh scratch, computing only the rows the cache lacks; `trim_memory` drops the cache with the scratch.
 #[test]
 fn ll_pred_reuses_the_kept_prefix_bit_for_bit() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
-    let m = TinyLm::load(&root.join("data/lm/tinylm.sjtl")).unwrap();
-    let fresh = TinyLm::load(&root.join("data/lm/tinylm.sjtl")).unwrap();
+    let m = TinyLm::parse(shipped_bytes()).unwrap();
+    let fresh = TinyLm::parse(shipped_bytes()).unwrap();
     let text = "今天下午我們一起去公園散步然後再去吃晚餐好不好";
     let key = |n: usize| m.key_for_pred(&text.chars().take(n).collect::<String>(), 2);
     let cands = ["天氣", "我們", "一起", "公園", "晚餐"];
@@ -454,8 +452,7 @@ fn ll_pred_reuses_the_kept_prefix_bit_for_bit() {
 /// chunks: each candidate's LL in its order, with the working memory of one chunk.
 #[test]
 fn ll_pred_at_checks_the_epoch_first_and_scores_a_large_set_in_chunks() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
-    let m = TinyLm::load(&root.join("data/lm/tinylm.sjtl")).unwrap();
+    let m = TinyLm::parse(shipped_bytes()).unwrap();
     let key = m.key_for_pred("今天下午我們一起去公園", 2);
     let long = "我".repeat(m.ctx);
     let planned = m.pred_epoch();

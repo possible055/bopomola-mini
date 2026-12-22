@@ -307,13 +307,11 @@ pub(crate) const fn simplified_hotkey_eligible(
     may_connect: bool,
     may_menu_action: bool,
     allow_learning_process: bool,
-    version_mismatch: bool,
     edit_kind: crate::input::privacy_gate::HwndEditKind,
 ) -> bool {
     may_connect
         && may_menu_action
         && allow_learning_process
-        && !version_mismatch
         && !matches!(edit_kind, crate::input::privacy_gate::HwndEditKind::Password)
 }
 

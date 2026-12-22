@@ -1,103 +1,17 @@
 use bopomola_protocol::ids::IDS;
-use bopomola_winutil::fs::{self, disk_dir_is_plain, disk_file_info, CallerSids, OwnedHandle};
-use bopomola_winutil::pipeio;
+use bopomola_winutil::fs::{self, CallerSids, OwnedHandle};
 use std::path::Path;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, ERROR_PATH_NOT_FOUND,
-    GENERIC_READ, GENERIC_WRITE, HANDLE,
-};
+use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
 use windows::Win32::Security::SECURITY_ATTRIBUTES;
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FileDispositionInfo, FileDispositionInfoEx, SetFileInformationByHandle, DELETE,
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_FLAG_DELETE,
-    FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
-    FILE_DISPOSITION_INFO_EX_FLAGS, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-    FILE_SHARE_DELETE, FILE_SHARE_NONE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL,
+    CreateFileW, DELETE, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_NONE, OPEN_ALWAYS,
+    READ_CONTROL,
 };
 
 const LOCK_FILE_NAME: &str = "host.lock";
 const LEARNING_SUBDIR: &str = "learning";
 const LEARNING_FILES: [&str; 3] = ["learning.tsv", "learning.tsv.tmp", "learning.tsv.corrupt"];
-
-pub(crate) fn mark_delete(h: HANDLE) -> bool {
-    let ex = FILE_DISPOSITION_INFO_EX {
-        Flags: FILE_DISPOSITION_INFO_EX_FLAGS(FILE_DISPOSITION_FLAG_DELETE.0 | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS.0),
-    };
-    // SAFETY: valid open handle with `DELETE` access and valid struct pointer/size.
-    match unsafe {
-        SetFileInformationByHandle(
-            h,
-            FileDispositionInfoEx,
-            (&ex as *const FILE_DISPOSITION_INFO_EX).cast(),
-            std::mem::size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
-        )
-    } {
-        Ok(()) => true,
-        Err(e) => {
-            let code = pipeio::win32(&e);
-            if code == ERROR_INVALID_FUNCTION.0 || code == ERROR_NOT_SUPPORTED.0 || code == ERROR_INVALID_PARAMETER.0 {
-                let legacy = FILE_DISPOSITION_INFO { DeleteFile: true };
-                // SAFETY: fallback on filesystems without POSIX disposition semantics.
-                unsafe {
-                    SetFileInformationByHandle(
-                        h,
-                        FileDispositionInfo,
-                        (&legacy as *const FILE_DISPOSITION_INFO).cast(),
-                        std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
-                    )
-                }
-                .is_ok()
-            } else {
-                false
-            }
-        }
-    }
-}
-
-enum OpenDirResult {
-    Found(OwnedHandle),
-    Missing,
-    Error,
-}
-
-fn open_pinned_dir(path: &Path, require_owner: Option<&CallerSids>) -> OpenDirResult {
-    let Some(w) = fs::wide_nul(path) else {
-        return OpenDirResult::Error;
-    };
-    let access = if require_owner.is_some() { FILE_READ_ATTRIBUTES.0 | READ_CONTROL.0 } else { FILE_READ_ATTRIBUTES.0 };
-    // SAFETY: NUL-terminated path; NO `FILE_SHARE_DELETE` so directory is pinned while open.
-    let h = match unsafe {
-        CreateFileW(
-            PCWSTR(w.as_ptr()),
-            access,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            None,
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-            None,
-        )
-    } {
-        Ok(h) => OwnedHandle(h),
-        Err(e) => {
-            let code = pipeio::win32(&e);
-            return if code == ERROR_FILE_NOT_FOUND.0 || code == ERROR_PATH_NOT_FOUND.0 {
-                OpenDirResult::Missing
-            } else {
-                OpenDirResult::Error
-            };
-        }
-    };
-    if !disk_dir_is_plain(h.0) {
-        return OpenDirResult::Error;
-    }
-    if let Some(sids) = require_owner {
-        if fs::handle_owner_sid(h.0).as_deref().is_none_or(|o| !sids.owns(o)) {
-            return OpenDirResult::Error;
-        }
-    }
-    OpenDirResult::Found(h)
-}
 
 /// Clears `%LOCALAPPDATA%\<IDS.timing_dir>\learning` offline using pure Win32 safe handle checks and `host.lock`.
 /// Returns `Some(())` on clean clear (or when directories do not exist), `None` on any lock contention or security check failure.
@@ -108,38 +22,21 @@ pub fn clear() -> Option<()> {
 
 /// Parameterized offline clear under `local_app_data\<timing_dir_name>\learning` (unit-testable on temp dirs).
 fn clear_in_base(local_app_data: &Path, timing_dir_name: &str) -> Option<()> {
-    if timing_dir_name.is_empty()
-        || timing_dir_name.contains(['\\', '/', ':'])
-        || timing_dir_name == "."
-        || timing_dir_name == ".."
-    {
-        return None;
-    }
     let sids = CallerSids::current()?;
+    let _base_guard = fs::open_plain_base_dir(local_app_data)?;
+    let (timing_dir, _timing_guard) =
+        match fs::open_or_create_pinned_subdir(local_app_data, timing_dir_name, &sids, None) {
+            Ok(Some(v)) => v,
+            Ok(None) => return Some(()),
+            Err(_) => return None,
+        };
+    let (learning_dir, _learning_guard) =
+        match fs::open_or_create_pinned_subdir(&timing_dir, LEARNING_SUBDIR, &sids, None) {
+            Ok(Some(v)) => v,
+            Ok(None) => return Some(()),
+            Err(_) => return None,
+        };
 
-    // Verify `<local_app_data>` is a real non-reparse disk directory.
-    let _base_guard = match open_pinned_dir(local_app_data, None) {
-        OpenDirResult::Found(h) => h,
-        OpenDirResult::Missing | OpenDirResult::Error => return None,
-    };
-
-    // Step 1 & 2: Open and pin `<timing_dir>` and `learning` without `FILE_SHARE_DELETE`.
-    // Missing either directory returns `Some(())` immediately WITHOUT creating any directory or `host.lock`!
-    let timing_dir = local_app_data.join(timing_dir_name);
-    let _timing_guard = match open_pinned_dir(&timing_dir, Some(&sids)) {
-        OpenDirResult::Found(h) => h,
-        OpenDirResult::Missing => return Some(()),
-        OpenDirResult::Error => return None,
-    };
-
-    let learning_dir = timing_dir.join(LEARNING_SUBDIR);
-    let _learning_guard = match open_pinned_dir(&learning_dir, Some(&sids)) {
-        OpenDirResult::Found(h) => h,
-        OpenDirResult::Missing => return Some(()),
-        OpenDirResult::Error => return None,
-    };
-
-    // Step 3: Acquire exclusive `host.lock` (`share_mode = 0`, `FILE_FLAG_OPEN_REPARSE_POINT`, strict DACL).
     // Any open error (including `ERROR_SHARING_VIOLATION`) fails closed so another session's host is never raced.
     let sd = sids.strict_sd()?;
     let sa = SECURITY_ATTRIBUTES {
@@ -164,65 +61,18 @@ fn clear_in_base(local_app_data: &Path, timing_dir_name: &str) -> Option<()> {
         }
         .ok()?,
     );
-    let lock_info = disk_file_info(lock_h.0)?;
-    if (lock_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0) != 0
-        || (lock_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0
-        || lock_info.nNumberOfLinks != 1
-    {
-        return None;
-    }
-    if fs::handle_owner_sid(lock_h.0).as_deref().is_none_or(|o| !sids.owns(o)) {
+    if !fs::file_is_plain_owned(lock_h.0, &sids) {
         return None;
     }
 
-    // Step 4: Under lock, safely delete only the three fixed learning files.
     let mut all_ok = true;
     for name in LEARNING_FILES {
-        let p = learning_dir.join(name);
-        let Some(pw) = fs::wide_nul(&p) else {
-            all_ok = false;
-            continue;
-        };
-        // SAFETY: NUL-terminated path; `FILE_FLAG_OPEN_REPARSE_POINT` prevents following symlinks.
-        let fh = match unsafe {
-            CreateFileW(
-                PCWSTR(pw.as_ptr()),
-                DELETE.0 | FILE_READ_ATTRIBUTES.0 | READ_CONTROL.0,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                None,
-                OPEN_EXISTING,
-                FILE_FLAG_OPEN_REPARSE_POINT,
-                None,
-            )
-        } {
-            Ok(h) => OwnedHandle(h),
-            Err(e) => {
-                let code = pipeio::win32(&e);
-                if code != ERROR_FILE_NOT_FOUND.0 && code != ERROR_PATH_NOT_FOUND.0 {
-                    all_ok = false;
-                }
-                continue;
-            }
-        };
-        let Some(info) = disk_file_info(fh.0) else {
-            all_ok = false;
-            continue;
-        };
-        if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0) != 0
-            || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0
-            || info.nNumberOfLinks != 1
-            || fs::handle_owner_sid(fh.0).as_deref().is_none_or(|o| !sids.owns(o))
-        {
-            all_ok = false;
-            continue;
-        }
-        if !mark_delete(fh.0) {
+        if !fs::delete_checked_file(&learning_dir, name, &sids) {
             all_ok = false;
         }
     }
 
-    // Remove the empty `host.lock` atomically on close while still holding the exclusive handle.
-    let _ = mark_delete(lock_h.0);
+    let _ = fs::mark_delete(lock_h.0);
     drop(lock_h);
 
     all_ok.then_some(())

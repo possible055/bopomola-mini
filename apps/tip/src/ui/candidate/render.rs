@@ -369,76 +369,7 @@ unsafe fn draw_controls_and_scroll(
     }
 }
 
-/// Renders one `CandLayout` (any of the 4 candidate window geometries) into a fresh `Frame`.
-fn draw_cand_layout(
-    style: &DrawStyle<'_>,
-    mode: Mode,
-    layout_data: &CandLayout,
-    layouts: &[IDWriteTextLayout],
-    number_format: &IDWriteTextFormat,
-    selected: Option<usize>,
-    hover: Option<HitTarget>,
-) -> Option<Frame> {
-    let (d2d, dw, m, theme, opts) = (style.d2d, style.dw, style.m, style.theme, style.opts);
-    let frame = Frame::new(layout_data.width, layout_data.height)?;
-    // SAFETY: software DC render target bound to `frame.dc` for this function; resources dropped before `frame`.
-    unsafe {
-        let rt = d2d.CreateDCRenderTarget(&style.props).ok()?;
-        rt.BindDC(frame.dc, &RECT { left: 0, top: 0, right: frame.w, bottom: frame.h }).ok()?;
-        rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-        let brush: ID2D1SolidColorBrush = rt.CreateSolidColorBrush(&color(theme.border), None).ok()?;
-        rt.BeginDraw();
-        rt.Clear(Some(&D2D1_COLOR_F::default()));
-        let outer = Rect { left: 0, top: 0, right: layout_data.width, bottom: layout_data.height };
-        rt.FillRoundedRectangle(&rounded(outer, m.window_radius), &brush);
-        brush.SetColor(&color(theme.window));
-        let inner = Rect {
-            left: m.border,
-            top: m.border,
-            right: layout_data.width - m.border,
-            bottom: layout_data.height - m.border,
-        };
-        rt.FillRoundedRectangle(&rounded(inner, (m.window_radius - m.border).max(0)), &brush);
-
-        for (i, cell) in layout_data.cells.iter().enumerate() {
-            let on = selected == Some(i);
-            let hovered = !on && hover == Some(HitTarget::Item(i));
-            if on {
-                brush.SetColor(&color(theme.selected));
-                rt.FillRoundedRectangle(&rounded(cell.block, m.block_radius), &brush);
-                let mid = (cell.block.top + cell.block.bottom) / 2;
-                let bar = Rect {
-                    left: cell.block.left,
-                    top: mid - m.bar_h / 2,
-                    right: cell.block.left + m.bar_w,
-                    bottom: mid - m.bar_h / 2 + m.bar_h,
-                };
-                brush.SetColor(&color(theme.bar));
-                rt.FillRoundedRectangle(&rounded(bar, m.bar_w / 2), &brush);
-            } else if hovered {
-                brush.SetColor(&color(theme.hover));
-                rt.FillRoundedRectangle(&rounded(cell.block, m.block_radius), &brush);
-            }
-            if let Some(lx) = cell.label_x {
-                if let Some(ch) = usize::from(cell.label_digit).checked_sub(1).and_then(candidate_digit_label) {
-                    if let Some(n) = layout_text(dw, &ch, number_format, cell.label_w, cell.text_h) {
-                        brush.SetColor(&color(if on { theme.number_selected } else { theme.number }));
-                        rt.DrawTextLayout(origin(lx as f32, cell.text_top as f32), &n, &brush, opts);
-                    }
-                }
-            }
-            if let Some(l) = layouts.get(i) {
-                brush.SetColor(&color(theme.text));
-                rt.DrawTextLayout(origin(cell.text_x as f32, cell.text_top as f32), l, &brush, opts);
-            }
-        }
-        draw_controls_and_scroll(&rt, &brush, style, mode, layout_data, hover);
-        rt.EndDraw(None, None).ok()?;
-    }
-    Some(frame)
-}
-
-struct PredCell {
+struct DrawCell {
     block: Rect,
     text_x: i32,
     top: f32,
@@ -448,15 +379,17 @@ struct PredCell {
     label: Option<[u16; 1]>,
 }
 
-fn draw_pred_frame(
+#[allow(clippy::too_many_arguments)]
+fn draw_frame(
     style: &DrawStyle<'_>,
     (width, height): (i32, i32),
-    cells: &[PredCell],
+    cells: &[DrawCell],
     layouts: &[IDWriteTextLayout],
     number_format: &IDWriteTextFormat,
     selected: Option<usize>,
     hover: Option<HitTarget>,
-) -> Option<(Frame, Vec<HitRegion>)> {
+    cand_controls: Option<(&CandLayout, Mode)>,
+) -> Option<Frame> {
     let (d2d, dw, m, theme, opts) = (style.d2d, style.dw, style.m, style.theme, style.opts);
     let frame = Frame::new(width, height)?;
     // SAFETY: software DC render target bound to `frame.dc` for this function; resources dropped before `frame`.
@@ -497,14 +430,44 @@ fn draw_pred_frame(
                     rt.DrawTextLayout(origin(lx as f32, cell.top), &n, &brush, opts);
                 }
             }
-            brush.SetColor(&color(theme.text));
-            rt.DrawTextLayout(origin(cell.text_x as f32, cell.top), &layouts[i], &brush, opts);
+            if let Some(l) = layouts.get(i) {
+                brush.SetColor(&color(theme.text));
+                rt.DrawTextLayout(origin(cell.text_x as f32, cell.top), l, &brush, opts);
+            }
+        }
+        if let Some((layout_data, mode)) = cand_controls {
+            draw_controls_and_scroll(&rt, &brush, style, mode, layout_data, hover);
         }
         rt.EndDraw(None, None).ok()?;
     }
-    let regions =
-        cells.iter().enumerate().map(|(i, c)| HitRegion { rect: c.block, target: HitTarget::Item(i) }).collect();
-    Some((frame, regions))
+    Some(frame)
+}
+
+fn draw_cand_mode(
+    style: &DrawStyle<'_>,
+    mode: Mode,
+    cl: CandLayout,
+    layouts: &[IDWriteTextLayout],
+    number_format: &IDWriteTextFormat,
+    selected: Option<usize>,
+    hover: Option<HitTarget>,
+) -> Option<(Frame, Vec<HitRegion>)> {
+    let cells: Vec<DrawCell> = cl
+        .cells
+        .iter()
+        .map(|cell| DrawCell {
+            block: cell.block,
+            text_x: cell.text_x,
+            top: cell.text_top as f32,
+            label_x: cell.label_x,
+            label_w: cell.label_w,
+            row_h: cell.text_h,
+            label: usize::from(cell.label_digit).checked_sub(1).and_then(candidate_digit_label),
+        })
+        .collect();
+    let frame =
+        draw_frame(style, (cl.width, cl.height), &cells, layouts, number_format, selected, hover, Some((&cl, mode)))?;
+    Some((frame, cl.regions))
 }
 
 /// Draws any of the 6 modes (4 candidate geometries + 2 prediction bar modes) and returns `(frame, hit_regions)`.
@@ -535,8 +498,7 @@ pub(super) fn draw_mode(
             for (i, cell) in cl.cells.iter().enumerate() {
                 layouts[i] = layout_text(dw, &slice[i], &text_format, cell.text_w, cell.text_h)?;
             }
-            let frame = draw_cand_layout(&style, mode, &cl, &layouts, &number_format, selected, hover)?;
-            Some((frame, cl.regions))
+            draw_cand_mode(&style, mode, cl, &layouts, &number_format, selected, hover)
         }
         Mode::VerticalCandExpand => {
             let max_measure = (work_w / 2).max(m.min_width).min(MAX_FRAME_DIM);
@@ -553,8 +515,7 @@ pub(super) fn draw_mode(
                 .enumerate()
                 .map(|(i, cell)| layout_text(dw, &slice[i], &text_format, cell.text_w, cell.text_h))
                 .collect::<Option<_>>()?;
-            let frame = draw_cand_layout(&style, mode, &cl, &layouts, &number_format, selected, hover)?;
-            Some((frame, cl.regions))
+            draw_cand_mode(&style, mode, cl, &layouts, &number_format, selected, hover)
         }
         Mode::HorizontalCand => {
             let max_measure = (work_w / 2).max(m.min_width).min(MAX_FRAME_DIM);
@@ -572,8 +533,7 @@ pub(super) fn draw_mode(
                     layouts[i] = layout_text(dw, &slice[i], &text_format, cell.text_w, cell.text_h)?;
                 }
             }
-            let frame = draw_cand_layout(&style, mode, &cl, &layouts, &number_format, selected, hover)?;
-            Some((frame, cl.regions))
+            draw_cand_mode(&style, mode, cl, &layouts, &number_format, selected, hover)
         }
         Mode::HorizontalCandExpand => {
             let max_measure = (work_w / 2).max(m.min_width).min(MAX_FRAME_DIM);
@@ -590,8 +550,7 @@ pub(super) fn draw_mode(
                 .enumerate()
                 .map(|(i, cell)| layout_text(dw, &slice[i], &text_format, cell.text_w, cell.text_h))
                 .collect::<Option<_>>()?;
-            let frame = draw_cand_layout(&style, mode, &cl, &layouts, &number_format, selected, hover)?;
-            Some((frame, cl.regions))
+            draw_cand_mode(&style, mode, cl, &layouts, &number_format, selected, hover)
         }
         Mode::VerticalPred => {
             let cap = m.text_width((work_w / 2).min(MAX_FRAME_DIM));
@@ -604,10 +563,10 @@ pub(super) fn draw_mode(
             }
             let (width, height, cells) = layout::layout_vertical(m, visible.len(), widest, work_w);
             let passive = selected.is_none();
-            let pred_cells: Vec<PredCell> = cells
+            let draw_cells: Vec<DrawCell> = cells
                 .into_iter()
                 .enumerate()
-                .map(|(i, block)| PredCell {
+                .map(|(i, block)| DrawCell {
                     block,
                     text_x: block.left + m.text_x,
                     top: m.row_top(i) as f32,
@@ -617,7 +576,14 @@ pub(super) fn draw_mode(
                     label: if passive { (i == 0).then_some(TAB_GLYPH) } else { candidate_digit_label(i) },
                 })
                 .collect();
-            draw_pred_frame(&style, (width, height), &pred_cells, &layouts, &number_format, selected, hover)
+            let frame =
+                draw_frame(&style, (width, height), &draw_cells, &layouts, &number_format, selected, hover, None)?;
+            let regions = draw_cells
+                .into_iter()
+                .enumerate()
+                .map(|(i, c)| HitRegion { rect: c.block, target: HitTarget::Item(i) })
+                .collect();
+            Some((frame, regions))
         }
         Mode::HorizontalPred => {
             let max_measure = (work_w / 2).max(m.min_width).min(MAX_FRAME_DIM);
@@ -636,10 +602,10 @@ pub(super) fn draw_mode(
                     layouts[i] = layout_text(dw, &visible[i], &text_format, hc.text_w, m.block_h)?;
                 }
             }
-            let pred_cells: Vec<PredCell> = hcells
+            let draw_cells: Vec<DrawCell> = hcells
                 .into_iter()
                 .enumerate()
-                .map(|(i, hc)| PredCell {
+                .map(|(i, hc)| DrawCell {
                     block: hc.block,
                     text_x: hc.text_x,
                     top: hc.block.top as f32,
@@ -649,7 +615,14 @@ pub(super) fn draw_mode(
                     label: if entered { candidate_digit_label(i) } else { Some(TAB_GLYPH) },
                 })
                 .collect();
-            draw_pred_frame(&style, (width, height), &pred_cells, &layouts, &number_format, selected, hover)
+            let frame =
+                draw_frame(&style, (width, height), &draw_cells, &layouts, &number_format, selected, hover, None)?;
+            let regions = draw_cells
+                .into_iter()
+                .enumerate()
+                .map(|(i, c)| HitRegion { rect: c.block, target: HitTarget::Item(i) })
+                .collect();
+            Some((frame, regions))
         }
     }
 }

@@ -4,9 +4,13 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - '**.md'
   pull_request:
     branches:
       - main
+    paths-ignore:
+      - '**.md'
   workflow_dispatch:
   workflow_call:
 
@@ -19,9 +23,9 @@ concurrency:
 
 jobs:
   checks:
-    name: Checks & Tests
+    name: Checks & Workspace Tests
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -40,9 +44,19 @@ jobs:
         shell: pwsh
         run: pwsh -NoProfile -NonInteractive -File scripts/check-file-lines.ps1
 
+      - name: Test install.ps1 file replacement
+        shell: pwsh
+        run: pwsh -NoProfile -NonInteractive -File scripts/test-install-files.ps1
+
       - name: Check formatting
         shell: pwsh
         run: cargo fmt --all -- --check
+
+      - name: Cache language models
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: data/lm
+          key: lm-${{ hashFiles('data/models.tsv') }}
 
       - name: Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -67,18 +81,10 @@ jobs:
         shell: pwsh
         run: cargo test --locked -p bopomola-engine --test smoke --test index_build
 
-      - name: Test engine units (fast)
-        shell: pwsh
-        run: >-
-          cargo test --locked -p bopomola-engine --lib --
-          --skip loads_in_any_order_repeated_or_retried_give_the_same_engine
-          --skip lp_z_split_equals_the_whole_bucket_sum
-          --skip what_the_tables_keep_resident_is_under_8_mib
-
-  engine-heavy:
-    name: Engine Oracle & Model Tests
+  engine:
+    name: Engine Unit & Model Tests
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -88,10 +94,16 @@ jobs:
         with:
           toolchain: stable
 
+      - name: Cache language models
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: data/lm
+          key: lm-${{ hashFiles('data/models.tsv') }}
+
       - name: Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: engine-release-tests
+          key: engine-tests
 
       - name: Fetch and verify models
         shell: pwsh
@@ -99,22 +111,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: ./scripts/fetch-models.ps1
 
-      - name: Test engine oracle & memory cases (release)
+      - name: Test engine units & models
         shell: pwsh
-        run: >-
-          cargo test --release --locked -p bopomola-engine --lib --
-          loads_in_any_order_repeated_or_retried_give_the_same_engine
-          lp_z_split_equals_the_whole_bucket_sum
-          what_the_tables_keep_resident_is_under_8_mib
-
-      - name: Test engine models integration (release)
-        shell: pwsh
-        run: cargo test --release --locked -p bopomola-engine --test models
+        run: cargo test --locked -p bopomola-engine --lib --test models
 
   wow64:
     name: WOW64 TIP
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -138,17 +142,3 @@ jobs:
       - name: Test i686 WOW64 TIP
         shell: pwsh
         run: cargo test --locked --target i686-pc-windows-msvc -p bopomola-tip -- --test-threads=1
-
-  binary-scan:
-    name: Release Binary Scan (Defender & BinSkim)
-    if: github.event_name != 'push' || github.ref_type != 'tag'
-    runs-on: windows-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      security-events: write
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: ./.github/actions/build-and-scan

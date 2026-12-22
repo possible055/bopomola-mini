@@ -16,7 +16,6 @@ pub enum RerankThreads {
     Dual,
 }
 
-pub use compute::rowpool;
 pub use inference::RerankPending;
 pub use load::TinyLm;
 pub(crate) use rerank::fused_scores_and_eligible;
@@ -158,4 +157,8 @@ pub(in crate::tinylm) fn valid_params((alpha, tau, delta): (f64, f64, f64)) -> b
     alpha.is_finite() && !tau.is_nan() && (0.0..=MAX_DELTA).contains(&delta)
 }
 
+#[cfg(feature = "bench-isa")]
+pub use compute::backend::IsaOverride;
 pub use compute::backend::{ActiveBackend, Backend, BackendFallback, InferenceBackend};
+#[cfg(feature = "bench-isa")]
+pub use compute::bench::{BenchDims, BenchLoadError, BenchScratch, LinearOp};

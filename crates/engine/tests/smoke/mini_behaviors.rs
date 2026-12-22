@@ -1,5 +1,6 @@
 use bopomola_engine::engine::{Engine, Key, KeyKind, Layout, ResetMode, MOD_SHIFT};
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 
 fn engine_ms_raw_tiny() -> Engine {
     let mut e = Engine::with_lexicon(super::tiny_lex(), Layout::Standard);
@@ -9,13 +10,21 @@ fn engine_ms_raw_tiny() -> Engine {
     e
 }
 
-fn engine_ms_raw() -> Engine {
-    let lex_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/lexicon");
-    let mut e = Engine::new(&lex_dir, Layout::Standard).expect("load engine");
-    e.set_key_scheme(1).expect("MS Zhuyin key scheme");
-    e.set_english(true).expect("english mixed on");
-    e.set_english_raw_preedit(true).expect("raw preedit on");
-    e
+fn with_engine_ms_raw(f: impl FnOnce(&mut Engine)) {
+    static ENGINE: OnceLock<Mutex<Engine>> = OnceLock::new();
+    let mutex = ENGINE.get_or_init(|| {
+        let lex_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/lexicon");
+        let mut e = Engine::new(&lex_dir, Layout::Standard).expect("load engine");
+        e.set_key_scheme(1).expect("MS Zhuyin key scheme");
+        e.set_english(true).expect("english mixed on");
+        e.set_english_raw_preedit(true).expect("raw preedit on");
+        Mutex::new(e)
+    });
+    let mut e = mutex.lock().unwrap_or_else(|p| p.into_inner());
+    e.reset(ResetMode::Discard);
+    e.set_prediction(true).expect("reset prediction");
+    f(&mut e);
+    e.reset(ResetMode::Discard);
 }
 
 fn type_mixed_case(e: &mut Engine, text: &str) {
@@ -55,82 +64,85 @@ fn enter_commits_sentence_with_trailing_unfinished_syllable() {
 
 #[test]
 fn pending_exact_lowercase_english_at_top_tab_then_enter_fixes_token() {
-    let mut e = engine_ms_raw();
-    assert!(e.auto_table_loaded(), "english.tsv should load from data/lexicon");
+    with_engine_ms_raw(|e| {
+        assert!(e.auto_table_loaded(), "english.tsv should load from data/lexicon");
 
-    for prediction in [true, false] {
-        e.set_prediction(prediction).expect("toggle prediction");
+        for prediction in [true, false] {
+            e.set_prediction(prediction).expect("toggle prediction");
 
-        let out_a = e.key(Key::ch('a', 0)).expect("type a");
-        assert!(
-            !out_a.candidates.iter().any(|c| c == "a"),
-            "single letter should not add English candidate (prediction={prediction})"
-        );
+            let out_a = e.key(Key::ch('a', 0)).expect("type a");
+            assert!(
+                !out_a.candidates.iter().any(|c| c == "a"),
+                "single letter should not add English candidate (prediction={prediction})"
+            );
 
-        let out_ai = e.key(Key::ch('i', 0)).expect("type i");
-        assert_eq!(
-            out_ai.candidates.first().map(String::as_str),
-            Some("ai"),
-            "exact lowercase English should sit at top (prediction={prediction})"
-        );
-        assert_eq!(out_ai.selected, None);
+            let out_ai = e.key(Key::ch('i', 0)).expect("type i");
+            assert_eq!(
+                out_ai.candidates.first().map(String::as_str),
+                Some("ai"),
+                "exact lowercase English should sit at top (prediction={prediction})"
+            );
+            assert_eq!(out_ai.selected, None);
 
-        let out_tab = e.key(Key::new(KeyKind::Tab)).expect("Tab");
-        assert_eq!(out_tab.selected, Some(0), "Tab should select first candidate");
-        assert_eq!(out_tab.candidates.first().map(String::as_str), Some("ai"));
+            let out_tab = e.key(Key::new(KeyKind::Tab)).expect("Tab");
+            assert_eq!(out_tab.selected, Some(0), "Tab should select first candidate");
+            assert_eq!(out_tab.candidates.first().map(String::as_str), Some("ai"));
 
-        let out_enter = e.key(Key::new(KeyKind::Enter)).expect("Enter");
-        assert!(out_enter.handled);
-        assert_eq!(out_enter.preedit, "ai", "Enter should fix lowercase English token in preedit");
-        assert!(out_enter.commit.is_empty(), "fixing token should keep composition open");
-        assert!(out_enter.candidates.is_empty());
+            let out_enter = e.key(Key::new(KeyKind::Enter)).expect("Enter");
+            assert!(out_enter.handled);
+            assert_eq!(out_enter.preedit, "ai", "Enter should fix lowercase English token in preedit");
+            assert!(out_enter.commit.is_empty(), "fixing token should keep composition open");
+            assert!(out_enter.candidates.is_empty());
 
-        e.reset(ResetMode::Discard);
-    }
+            e.reset(ResetMode::Discard);
+        }
+    });
 }
 
 #[test]
 fn pending_exact_english_does_not_steal_space_or_tone_close() {
-    let mut e = engine_ms_raw();
-    assert!(e.auto_table_loaded());
+    with_engine_ms_raw(|e| {
+        assert!(e.auto_table_loaded());
 
-    for close in [Key::new(KeyKind::Space), Key::ch('3', 0)] {
-        let _ = e.key(Key::ch('a', 0)).expect("type a");
-        let out_ai = e.key(Key::ch('i', 0)).expect("type i");
-        assert_eq!(out_ai.candidates.first().map(String::as_str), Some("ai"));
+        for close in [Key::new(KeyKind::Space), Key::ch('3', 0)] {
+            let _ = e.key(Key::ch('a', 0)).expect("type a");
+            let out_ai = e.key(Key::ch('i', 0)).expect("type i");
+            assert_eq!(out_ai.candidates.first().map(String::as_str), Some("ai"));
 
-        let out = e.key(close).expect("close syllable");
-        assert!(out.handled);
-        assert_ne!(out.preedit, "ai", "closing key without Tab must stay Chinese");
-        assert!(
-            out.preedit.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
-            "expected Han output, got {:?}",
-            out.preedit
-        );
-        e.reset(ResetMode::Discard);
-    }
+            let out = e.key(close).expect("close syllable");
+            assert!(out.handled);
+            assert_ne!(out.preedit, "ai", "closing key without Tab must stay Chinese");
+            assert!(
+                out.preedit.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
+                "expected Han output, got {:?}",
+                out.preedit
+            );
+            e.reset(ResetMode::Discard);
+        }
+    });
 }
 
 #[test]
 fn finalized_english_preserves_exact_typed_casing() {
-    let mut e = engine_ms_raw();
-    assert!(e.auto_table_loaded());
+    with_engine_ms_raw(|e| {
+        assert!(e.auto_table_loaded());
 
-    for typed in ["google", "MacOS", "API"] {
-        type_mixed_case(&mut e, typed);
-        let out_sp = e.key(Key::new(KeyKind::Space)).expect("Space");
-        assert_eq!(out_sp.preedit, typed, "Space must keep exact casing for {typed}");
+        for typed in ["google", "MacOS", "API"] {
+            type_mixed_case(e, typed);
+            let out_sp = e.key(Key::new(KeyKind::Space)).expect("Space");
+            assert_eq!(out_sp.preedit, typed, "Space must keep exact casing for {typed}");
 
-        if typed == "google" {
-            let cands = e.key(Key::new(KeyKind::Down)).expect("open candidates");
-            assert!(cands.candidates.iter().any(|c| c == "Google"), "alternate casing Google must be selectable");
-            assert!(cands.candidates.iter().any(|c| c == "GOOGLE"), "alternate casing GOOGLE must be selectable");
-            let _ = e.key(Key::new(KeyKind::Esc)).expect("close candidates");
+            if typed == "google" {
+                let cands = e.key(Key::new(KeyKind::Down)).expect("open candidates");
+                assert!(cands.candidates.iter().any(|c| c == "Google"), "alternate casing Google must be selectable");
+                assert!(cands.candidates.iter().any(|c| c == "GOOGLE"), "alternate casing GOOGLE must be selectable");
+                let _ = e.key(Key::new(KeyKind::Esc)).expect("close candidates");
+            }
+
+            let out_ent = e.key(Key::new(KeyKind::Enter)).expect("Enter");
+            assert_eq!(out_ent.commit, typed, "Enter must commit exact casing for {typed}");
+            assert!(out_ent.preedit.is_empty());
+            e.reset(ResetMode::Discard);
         }
-
-        let out_ent = e.key(Key::new(KeyKind::Enter)).expect("Enter");
-        assert_eq!(out_ent.commit, typed, "Enter must commit exact casing for {typed}");
-        assert!(out_ent.preedit.is_empty());
-        e.reset(ResetMode::Discard);
-    }
+    });
 }

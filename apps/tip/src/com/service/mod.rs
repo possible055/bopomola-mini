@@ -21,7 +21,8 @@ use crate::ui::candidate as cand;
 use crate::ui::langbar::LangBarButton;
 use crate::ui::modehint;
 use bopomola_protocol::Out;
-use keyboard::pending::PendingKeyMeta;
+use keyboard::pending::{Outcome, PendingKeyMeta};
+use keyboard::rules::mode_hint_enabled;
 use layout::LayoutRetry;
 use std::cell::{Cell, RefCell};
 #[cfg(test)]
@@ -221,6 +222,30 @@ impl TextService {
         }
     }
 
+    pub(in crate::com::service) fn reset_comp_state(&self) -> Option<Comp> {
+        self.last_char_kind.set(LastCharKind::Unknown);
+        self.clear_anchor_cache();
+        self.clear_layout_retry();
+        *self.last_preedit.borrow_mut() = (Vec::new(), 0, None);
+        self.comp.borrow_mut().take()
+    }
+
+    pub(in crate::com::service) fn end_stale_comp(&self, ec: u32, ctx: &ITfContext, tid: u32) -> bool {
+        if let Some(stale) = self.reset_comp_state() {
+            end_stale(ec, ctx, tid, stale);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(in crate::com::service) fn abort_comp_on_apply_err(&self, ec: u32, me: u64) {
+        if let Some(open) = self.reset_comp_state() {
+            let _ = doc::end_composition(ec, &open);
+        }
+        client::release(me);
+    }
+
     pub(in crate::com::service) fn clear_layout_retry(&self) {
         if let Ok(mut slot) = self.layout_retry.try_borrow_mut() {
             let _old = slot.take();
@@ -368,6 +393,106 @@ impl TextService_Impl {
         }
     }
 
+    pub(in crate::com::service) fn finish_sync_outcome(
+        &self,
+        mut o: Outcome,
+        granted_ok: bool,
+        release_me: Option<u64>,
+        prewarm: bool,
+        mode_hint_ascii: Option<bool>,
+    ) -> bool {
+        if o.still_pending {
+            if prewarm {
+                cand::prewarm();
+            }
+            self.poll_sync();
+            self.sync_langbar_if_simplified_mismatched();
+            return true;
+        }
+        if o.entered_pending {
+            if granted_ok {
+                if prewarm {
+                    cand::prewarm();
+                }
+                if !o.keep_ui {
+                    self.page_keys_open.set(o.page_keys_open);
+                    self.sel_open.set(o.sel_open);
+                    self.apply_row_action(o.action);
+                }
+                self.poller.borrow_mut().enter_pending_key(client::now_ms());
+                self.poll_sync();
+                self.sync_layout_sink_for_comp();
+                self.sync_langbar_if_simplified_mismatched();
+                return true;
+            }
+            self.clear_pending_key_meta();
+            self.clear_anchor_cache();
+            client::transfer_pending_to_late();
+            self.cand_closed();
+            self.poll_ended();
+            self.sync_layout_sink_for_comp();
+            self.sync_langbar_if_simplified_mismatched();
+            return false;
+        }
+        if o.pass {
+            self.cand_closed();
+            self.poll_ended();
+            self.sync_layout_sink_for_comp();
+            self.sync_openclose_if_idle_ascii();
+            self.sync_langbar_if_simplified_mismatched();
+            return o.eaten && granted_ok;
+        }
+        let mode_hint = o.mode_hint.take();
+        if o.ran || o.eaten {
+            if prewarm && o.eaten {
+                cand::prewarm();
+            }
+            if granted_ok {
+                if !o.keep_ui {
+                    self.page_keys_open.set(o.page_keys_open);
+                    self.sel_open.set(o.sel_open);
+                    self.apply_row_action(o.action);
+                }
+            } else {
+                self.cand_closed();
+            }
+        }
+        if granted_ok {
+            if let (Some(ascii), Some(hint_target)) = (mode_hint_ascii, mode_hint) {
+                if mode_hint_enabled(client::last_config()) {
+                    modehint::show(hint_target, ascii);
+                }
+            }
+        }
+        if o.ran {
+            if !granted_ok {
+                self.reset_comp_state();
+                if let Some(me) = release_me {
+                    client::release(me);
+                }
+            }
+            let comp_open = granted_ok && self.comp.borrow().is_some();
+            self.poller.borrow_mut().key_answered(
+                o.pending && comp_open,
+                o.pred_pending && comp_open,
+                client::now_ms(),
+            );
+            self.poll_sync();
+            self.sync_layout_sink_for_comp();
+            if !comp_open {
+                self.sync_openclose_if_idle_ascii();
+            }
+        } else if o.eaten {
+            self.poll_ended();
+            self.sync_layout_sink_for_comp();
+            self.sync_openclose_if_idle_ascii();
+        } else {
+            self.sync_layout_sink_for_comp();
+        }
+        self.sync_langbar_if_simplified_mismatched();
+        o.eaten && granted_ok
+    }
+
     pub(in crate::com::service) fn abandon_pending_key(&self, release_ctx: Option<u64>) {
         self.clear_pending_key_meta();
         client::transfer_pending_to_late();
@@ -443,7 +568,7 @@ pub(in crate::com::service) fn read_mods() -> Mods {
 /// Avoid leaking live desktop modifier or Caps Lock state into unit tests.
 #[cfg(test)]
 pub(in crate::com::service) fn read_mods() -> Mods {
-    Mods::default()
+    TEST_MODS.with(Cell::get)
 }
 
 /// Whether the keyboard is on another thread right now, read from the foreground queue itself.
@@ -471,6 +596,8 @@ pub(in crate::com::service) fn keyboard_elsewhere_now() -> bool {
 #[cfg(test)]
 thread_local! {
     pub(in crate::com::service) static TEST_KEYBOARD_ELSEWHERE: Cell<bool> = const { Cell::new(false) };
+    pub(in crate::com::service) static TEST_MODS: Cell<Mods> =
+        const { Cell::new(Mods { shift: false, ctrl: false, alt: false, win: false, caps: false }) };
 }
 
 /// A compartment holding a non-zero number.

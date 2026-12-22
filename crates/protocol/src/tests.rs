@@ -74,7 +74,7 @@ fn open_out(n: usize, first: u32, total: u32) -> Out {
 
 fn clients() -> Vec<ClientMsg> {
     vec![
-        ClientMsg::Hello { build_hash: BUILD_HASH, pid: 1234, tid: 5678, app_id: w("notepad.exe") },
+        ClientMsg::Hello { pid: 1234, tid: 5678, app_id: w("notepad.exe") },
         ClientMsg::Key {
             ctx: u64::MAX,
             key: Key { kind: 1, ch: 's' as u32, modifiers: 1 | 2 | 16 },
@@ -112,10 +112,8 @@ fn servers() -> Vec<ServerMsg> {
     with_candidates.candidate_total = 30;
     with_candidates.candidate_vertical = 1;
     vec![
-        ServerMsg::Welcome { build_hash: 42, config: cfg() },
+        ServerMsg::Welcome { config: cfg() },
         ServerMsg::Refuse { reason: REFUSE_LIMIT },
-        ServerMsg::NotReady,
-        ServerMsg::Busy,
         ServerMsg::Out(out()),
         ServerMsg::Out(with_candidates),
         ServerMsg::Polled(Polled { config_gen: 1, pending: false, pred_pending: false, what: PollResult::Idle }),
@@ -243,28 +241,31 @@ fn types_are_white_listed_per_direction() {
 
 #[test]
 fn proto_version_and_refuse_and_reserved_type() {
-    assert_eq!(PROTO, 19);
+    assert_eq!(PROTO, 20);
     let f = encode_server(7, &ServerMsg::Refuse { reason: REFUSE_PROTO }).unwrap();
-    let mut want = vec![20, 0, 0, 0, 19, 0, 0x82, 0];
+    let mut want = vec![20, 0, 0, 0, 20, 0, 0x82, 0];
     want.extend_from_slice(&7u64.to_le_bytes());
     want.extend_from_slice(&1u32.to_le_bytes());
     assert!(f == want);
-    for old_proto in (4u16..=18u16).chain([20u16]) {
-        let mut hello = encode_client(9, &ClientMsg::Hello { build_hash: 1, pid: 2, tid: 3, app_id: vec![] }).unwrap();
+    for old_proto in (4u16..=19u16).chain([21u16]) {
+        let mut hello = encode_client(9, &ClientMsg::Hello { pid: 2, tid: 3, app_id: vec![] }).unwrap();
         set_proto(&mut hello, old_proto);
         assert!(matches!(HostSession::default().accept(&hello), Accept::VersionMismatch(9)));
         let mut refuse = f.clone();
         set_proto(&mut refuse, old_proto);
         assert!(decode_server(&refuse) == Some((7, ServerMsg::Refuse { reason: REFUSE_PROTO })));
     }
-    for body in [&[][..], &[1, 2, 3][..]] {
-        let mut f = encode_server(1, &ServerMsg::Busy).unwrap();
-        f[6..8].copy_from_slice(&0x86u16.to_le_bytes());
-        f.extend_from_slice(body);
-        let n = f.len() as u32;
-        f[..4].copy_from_slice(&n.to_le_bytes());
-        assert!(header(&f).is_some() && decode_server(&f).is_none());
-        assert!(decode_client(&f).is_none());
+    for reserved_ty in [0x83u16, 0x84, 0x86] {
+        for body in [&[][..], &[1, 2, 3][..]] {
+            let mut f = vec![0, 0, 0, 0, (PROTO & 0xFF) as u8, (PROTO >> 8) as u8, 0, 0];
+            f[6..8].copy_from_slice(&reserved_ty.to_le_bytes());
+            f.extend_from_slice(&1u64.to_le_bytes());
+            f.extend_from_slice(body);
+            let n = f.len() as u32;
+            f[..4].copy_from_slice(&n.to_le_bytes());
+            assert!(header(&f).is_some() && decode_server(&f).is_none());
+            assert!(decode_client(&f).is_none());
+        }
     }
 }
 
@@ -314,8 +315,8 @@ fn client_config_rejects_every_out_of_range_field() {
         m_cfg.loaded_packs_mask = mask;
         let frame = encode_server(1, &ServerMsg::Config(m_cfg)).unwrap();
         assert!(decode_server(&frame) == Some((1, ServerMsg::Config(m_cfg))));
-        let fw = encode_server(1, &ServerMsg::Welcome { build_hash: 1, config: m_cfg }).unwrap();
-        assert!(decode_server(&fw) == Some((1, ServerMsg::Welcome { build_hash: 1, config: m_cfg })));
+        let fw = encode_server(1, &ServerMsg::Welcome { config: m_cfg }).unwrap();
+        assert!(decode_server(&fw) == Some((1, ServerMsg::Welcome { config: m_cfg })));
     }
     let bad: [fn(&mut ClientConfig); 21] = [
         |c| c.key_scheme = 2,
@@ -345,7 +346,7 @@ fn client_config_rejects_every_out_of_range_field() {
         mutate(&mut c);
         let f = encode_server(1, &ServerMsg::Config(c)).unwrap();
         assert!(decode_server(&f).is_none(), "bad ClientConfig {i}");
-        let fw = encode_server(1, &ServerMsg::Welcome { build_hash: 1, config: c }).unwrap();
+        let fw = encode_server(1, &ServerMsg::Welcome { config: c }).unwrap();
         assert!(decode_server(&fw).is_none(), "bad Welcome ClientConfig {i}");
     }
     // Invalid bool bytes in ClientConfig (english, shift_toggle, cjk_spacing, prediction, browser_first_syllable, abbreviation, candidate_vertical, demote_sensitive, rerank, ctrl_punct, simplified_output, mode_hint).
@@ -359,14 +360,12 @@ fn client_config_rejects_every_out_of_range_field() {
 #[test]
 fn bounded_strings_and_page_delta_checks() {
     // Hello app_id > 256 or control char / lone surrogate rejected.
-    let big_app = encode_client(
-        1,
-        &ClientMsg::Hello { build_hash: 1, pid: 1, tid: 1, app_id: vec![b'a' as u16; APP_ID_MAX_UTF16 + 1] },
-    )
-    .unwrap();
+    let big_app =
+        encode_client(1, &ClientMsg::Hello { pid: 1, tid: 1, app_id: vec![b'a' as u16; APP_ID_MAX_UTF16 + 1] })
+            .unwrap();
     assert!(decode_client(&big_app).is_none(), "app_id > 256");
     for bad in [vec![0u16], vec![0xD800u16], w("a\nb"), w("a\u{2028}b"), w("a\u{2029}b")] {
-        let f = encode_client(1, &ClientMsg::Hello { build_hash: 1, pid: 1, tid: 1, app_id: bad.clone() }).unwrap();
+        let f = encode_client(1, &ClientMsg::Hello { pid: 1, tid: 1, app_id: bad.clone() }).unwrap();
         assert!(decode_client(&f).is_none(), "bad app_id");
         let fk = encode_client(
             1,
@@ -558,27 +557,6 @@ fn decode_all(f: &[u8]) {
     if f.len() >= 4 {
         let _ = frame_len(f[..4].try_into().unwrap());
     }
-}
-
-#[test]
-fn build_hash_for_distinguishes_versions_and_handles_empty_build_id() {
-    let zero = fnv1a(b"0.0.0");
-    let h_121 = build_hash_for(None, "1.2.1");
-    let h_122 = build_hash_for(None, "1.2.2");
-    assert_ne!(h_121, h_122);
-    assert_ne!(h_121, zero);
-    assert_ne!(h_122, zero);
-
-    // Empty SHANJIE_BUILD_ID falls back to version instead of hashing "".
-    assert_eq!(build_hash_for(Some(""), "1.2.1"), h_121);
-    assert_eq!(build_hash_for(Some(""), "1.2.2"), h_122);
-    assert_ne!(build_hash_for(Some(""), "1.2.2"), fnv1a(b""));
-
-    // Non-empty SHANJIE_BUILD_ID overrides version and distinguishes commit SHAs.
-    let h_sha1 = build_hash_for(Some("v1.3.0-aaaa1111"), "1.3.0");
-    let h_sha2 = build_hash_for(Some("v1.3.0-bbbb2222"), "1.3.0");
-    assert_ne!(h_sha1, build_hash_for(None, "1.3.0"));
-    assert_ne!(h_sha1, h_sha2);
 }
 
 #[test]

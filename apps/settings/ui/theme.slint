@@ -3,44 +3,59 @@ import { Palette } from "std-widgets.slint";
 export global Theme {
     out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
 
-    out property <color> canvas: root.dark ? #131314 : #f0f4f9;
-    out property <color> surface: root.dark ? #1e1f20 : #ffffff;
-    out property <color> surface-nested: root.dark ? #282a2c : #f8fafd;
+    out property <color> canvas: root.dark ? #202020 : #f3f3f3;
+    out property <color> sidebar-bg: root.dark ? #191919 : #eceef2;
+    out property <color> sidebar-divider: root.dark ? #2e2e2e : #e0e3e8;
+    out property <color> surface: root.dark ? #2b2b2b : #ffffff;
+    out property <color> surface-nested: root.dark ? #333333 : #f7f8fa;
+    out property <color> card-border: root.dark ? #383838 : #e5e7eb;
 
-    out property <color> primary: root.dark ? #a8c7fa : #0b57d0;
-    out property <color> on-primary: root.dark ? #062e6f : #ffffff;
+    out property <color> primary: root.dark ? #60cdff : #005fb8;
+    out property <color> on-primary: root.dark ? #000000 : #ffffff;
 
-    out property <color> secondary-container: root.dark ? #004a77 : #d3e3fd;
-    out property <color> on-secondary-container: root.dark ? #c2e7ff : #041e49;
+    out property <color> secondary-container: root.dark ? #003e66 : #e3effc;
+    out property <color> on-secondary-container: root.dark ? #cce8ff : #003c75;
 
-    out property <color> on-surface: root.dark ? #e3e3e3 : #1f1f1f;
-    out property <color> on-surface-variant: root.dark ? #c4c7c5 : #444746;
+    out property <color> nav-active-bg: root.dark ? #ffffff12 : #0000000c;
+    out property <color> nav-hover-bg: root.dark ? #ffffff0a : #00000007;
+    out property <color> nav-pressed-bg: root.dark ? #ffffff16 : #00000012;
 
-    out property <color> outline: root.dark ? #8e918f : #747775;
-    out property <color> outline-variant: root.dark ? #333537 : #e1e3e1;
-    out property <color> switch-track-off: root.dark ? #282a2c : #e1e3e1;
+    out property <color> tooltip-bg: root.dark ? #2c2c2c : #ffffff;
+    out property <color> tooltip-border: root.dark ? #454545 : #d8dce2;
 
-    out property <color> state-hover: root.dark ? #e3e3e314 : #1f1f1f12;
-    out property <color> state-pressed: root.dark ? #e3e3e324 : #1f1f1f1f;
-    out property <color> focus-ring: root.dark ? #a8c7fa88 : #0b57d066;
+    out property <color> on-surface: root.dark ? #f3f3f3 : #1a1a1a;
+    out property <color> on-surface-variant: root.dark ? #b8b8b8 : #5c5c5c;
 
-    out property <color> error: root.dark ? #f2b8b5 : #b3261e;
-    out property <color> on-error: root.dark ? #601410 : #ffffff;
-    out property <color> error-container: root.dark ? #8c1d18 : #f9dedc;
-    out property <color> on-error-container: root.dark ? #f9dedc : #410e0b;
+    out property <color> outline: root.dark ? #6e6e6e : #8a8d91;
+    out property <color> outline-variant: root.dark ? #3a3a3a : #e2e5ea;
+    out property <color> switch-track-off: root.dark ? #2b2b2b : #f3f3f3;
 
-    out property <color> status-ok: root.dark ? #6dd58c : #146c2e;
-    out property <color> status-warn: root.dark ? #ffb951 : #b06000;
+    out property <color> state-hover: root.dark ? #ffffff0f : #0000000a;
+    out property <color> state-pressed: root.dark ? #ffffff1a : #00000014;
+    out property <color> focus-ring: root.dark ? #60cdff88 : #005fb866;
 
-    out property <color> snackbar-bg: root.dark ? #e3e3e3 : #303030;
-    out property <color> snackbar-fg: root.dark ? #1f1f1f : #f2f2f2;
+    out property <color> error: root.dark ? #ff99a4 : #c42b1c;
+    out property <color> on-error: root.dark ? #3a070c : #ffffff;
+    out property <color> error-container: root.dark ? #5c191e : #fde7e9;
+    out property <color> on-error-container: root.dark ? #ffd6da : #6e1414;
 
-    out property <length> radius-card: 12px;
-    out property <length> radius-control: 8px;
-    out property <length> radius-pill: 999px;
+    out property <color> status-ok: root.dark ? #6ccb5f : #0f7b0f;
+    out property <color> status-warn: root.dark ? #fce100 : #9d5d00;
 
-    out property <length> combo-width: 210px;
+    out property <color> snackbar-bg: root.dark ? #f3f3f3 : #2c2c2c;
+    out property <color> snackbar-fg: root.dark ? #1a1a1a : #f5f5f5;
+
+    out property <length> radius-card: 8px;
+    out property <length> radius-control: 6px;
+    out property <length> radius-small: 4px;
+    out property <length> radius-pill: 10px;
+
+    out property <length> sidebar-expanded-width: 204px;
+    out property <length> sidebar-collapsed-width: 56px;
+    out property <length> content-max-width: 760px;
+
+    out property <length> combo-width: 212px;
     out property <length> page-padding-x: 24px;
     out property <length> page-padding-y: 20px;
-    out property <length> card-spacing: 14px;
+    out property <length> card-spacing: 12px;
 }

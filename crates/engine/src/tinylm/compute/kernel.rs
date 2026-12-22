@@ -13,6 +13,16 @@ pub(in crate::tinylm) enum Kernel {
     Avx512,
 }
 
+pub(in crate::tinylm) fn kernel_name(kernel: Kernel) -> &'static str {
+    match kernel {
+        Kernel::Scalar => "scalar",
+        #[cfg(target_arch = "x86_64")]
+        Kernel::Avx2 => "avx2",
+        #[cfg(target_arch = "x86_64")]
+        Kernel::Avx512 => "avx512",
+    }
+}
+
 /// The kernel this CPU runs, never chosen by the caller or the environment.
 pub(in crate::tinylm) fn selected_kernel() -> Kernel {
     #[cfg(target_arch = "x86_64")]
@@ -58,6 +68,7 @@ pub(in crate::tinylm) fn check_gemm_strided(
 }
 
 /// c (m x n) += a (m x k) . b, with b (k x n), or b (n x k) transposed when `trans_b`. All row-major.
+#[cfg(test)]
 pub(in crate::tinylm) fn gemm(
     be: Backend,
     a: &[f32],
@@ -130,7 +141,22 @@ pub(in crate::tinylm) fn restore_rows(q: &[u8], scales: &[f32], cols: usize, out
     restore_rows_loop(q, scales, cols, out);
 }
 
+pub(in crate::tinylm) fn restore_rows_with(kernel: Kernel, q: &[u8], scales: &[f32], cols: usize, out: &mut [f32]) {
+    if kernel == Kernel::Scalar {
+        assert!(
+            q.len() == out.len() && cols.checked_mul(scales.len()) == Some(q.len()),
+            "restore: lengths do not match"
+        );
+        if cols != 0 {
+            restore_rows_loop(q, scales, cols, out);
+        }
+        return;
+    }
+    restore_rows(q, scales, cols, out);
+}
+
 /// Chunked int8 matrix product restoring `Q8_TILE_ROWS` rows of `b` at a time into `tile`.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(in crate::tinylm) fn gemm_q8_with_tile(
     kernel: Kernel,
@@ -173,6 +199,7 @@ pub(in crate::tinylm) fn gemm_q8_with_tile(
 }
 
 /// Portable int8 product with a heap-allocated 128-row FP32 restore tile.
+#[cfg(test)]
 pub(in crate::tinylm) fn gemm_q8(
     kernel: Kernel,
     a: &[f32],

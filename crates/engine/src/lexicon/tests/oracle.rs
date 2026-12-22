@@ -449,22 +449,29 @@ fn builder_finish_equals_the_c837ac4f_oracle() {
     {
         always.feed_overlay(t, l);
     }
-    let old = always.finish(Some(&table)).unwrap().with_protected(&read("rerank-protect.tsv")).unwrap();
+    let old_base = always.finish(Some(&table)).unwrap();
+    let mut b_no_pack = Builder::default();
+    b_no_pack.feed_base(&base);
+    for (t, l) in
+        [(&overlay[..], OverlayLayer::Overlay), (&sandhi[..], OverlayLayer::Sandhi), (&names[..], OverlayLayer::Names)]
+    {
+        b_no_pack.feed_overlay(t, l);
+    }
+    assert_same_lexicon(&b_no_pack.finish(Some(&table)).unwrap(), &old_base, "shipped data fed as text, mask 0");
+    let old = old_base.with_protected(&read("rerank-protect.tsv")).unwrap();
     let (new, _) = engine::load_lexicon_packs_detailed(&dir, None).unwrap();
     assert!(new.core.variants.len() > 10 && new.core.n_ents() > 500_000, "the shipped data");
     assert_same_lexicon(&new, &old, "shipped data, the loader");
     assert_allocated_exactly(&new, "shipped data, the loader");
-    for mask in [0, engine::PACK_ALL] {
-        let pack_text = engine::read_packs_detailed(&packs, mask).unwrap();
-        let layers = [
-            (&overlay[..], OverlayLayer::Overlay),
-            (&sandhi[..], OverlayLayer::Sandhi),
-            (&names[..], OverlayLayer::Names),
-            (&pack_text[..], OverlayLayer::PackOther),
-        ];
-        let (old2, new2) = oracle_and_new(&base, &layers, Some(&table));
-        assert_same_lexicon(&new2.unwrap(), &old2.unwrap(), &format!("shipped data fed as text, mask {mask}"));
-    }
+    let pack_text = engine::read_packs_detailed(&packs, engine::PACK_ALL).unwrap();
+    let layers = [
+        (&overlay[..], OverlayLayer::Overlay),
+        (&sandhi[..], OverlayLayer::Sandhi),
+        (&names[..], OverlayLayer::Names),
+        (&pack_text[..], OverlayLayer::PackOther),
+    ];
+    let (old2, new2) = oracle_and_new(&base, &layers, Some(&table));
+    assert_same_lexicon(&new2.unwrap(), &old2.unwrap(), "shipped data fed as text, mask PACK_ALL");
 
     // (a) one reading group of 40 rows, interleaved with 40 rows of another reading; the duplicate is an overlay row after its base row
     let (base, overlay) = synthetic_a(true);

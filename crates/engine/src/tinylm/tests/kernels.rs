@@ -108,59 +108,63 @@ fn guarded_q8(
 /// also the old portable product bit for bit. Prints which kernels ran.
 #[test]
 fn kernels_agree_bit_for_bit() {
-    // 2 to 6, 12 and 20: every remainder modulo 4 (the NEON width) and the tails of 4 and 12 modulo 16 (the dot product's block)
-    let sizes = [0usize, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 15, 16, 17, 20, 31, 32, 33, 384, 1536];
+    let sizes = [0usize, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 15, 16, 17, 20, 31, 32, 33];
+    let large_pairs = [(384usize, 384usize), (384, 1536), (1536, 384), (384, 17), (17, 384), (1536, 17), (17, 1536)];
     let mut st = 7u64;
     let mut ran = vec![0usize; kernels().len()];
     let mut case = 0usize;
+    let mut check = |trans_b: bool, m: usize, k: usize, n: usize| {
+        let a: Vec<f32> = (0..m * k).map(|_| rnd(&mut st, 1.0)).collect();
+        let b: Vec<f32> = (0..k * n).map(|_| rnd(&mut st, 1.0)).collect();
+        let c0: Vec<f32> = (0..m * n)
+            .map(|q| if case.is_multiple_of(4) && q.is_multiple_of(3) { -0.0 } else { rnd(&mut st, 1.0) })
+            .collect();
+        let pad = 64 + case % 4;
+        case += 1;
+        let want = guarded(Kernel::Scalar, &a, &b, &c0, (m, k, n), trans_b, pad).unwrap();
+        if !trans_b {
+            let mut old = c0.clone();
+            old_plain(&a, &b, &mut old, (m, k, n), false);
+            assert!(
+                old.iter().map(|x| x.to_bits()).eq(want.iter().copied()),
+                "scalar vs the old product, m={m} k={k} n={n}"
+            );
+        }
+        for (q, (kernel, name)) in kernels().into_iter().enumerate() {
+            if let Some(got) = guarded(kernel, &a, &b, &c0, (m, k, n), trans_b, pad) {
+                assert!(got == want, "{name} vs scalar, trans_b={trans_b} m={m} k={k} n={n}");
+                ran[q] += 1;
+            }
+        }
+        let mut c = c0.clone();
+        gemm(Backend::Plain, &a, &b, &mut c, (m, k, n), trans_b);
+        assert!(
+            c.iter().map(|x| x.to_bits()).eq(want.iter().copied()),
+            "dispatch vs scalar, trans_b={trans_b} m={m} k={k} n={n}"
+        );
+        let (rows, len) = if trans_b { (n, k) } else { (k, n) };
+        let bq: Vec<u8> = (0..k * n).map(|_| (rnd(&mut st, 128.0) as i32).clamp(-128, 127) as i8 as u8).collect();
+        let sc: Vec<f32> = (0..rows).map(|_| rnd(&mut st, 0.01).abs() + 1e-4).collect();
+        let mut bx = vec![0f32; k * n];
+        restore_rows(&bq, &sc, len, &mut bx);
+        let want_q = guarded(Kernel::Scalar, &a, &bx, &c0, (m, k, n), trans_b, pad).unwrap();
+        for (kernel, name) in kernels() {
+            if let Some(got) = guarded_q8(kernel, &a, &bq, &sc, &c0, (m, k, n), trans_b, 64 + case % 16) {
+                assert!(got == want_q, "q8 {name} vs f32 scalar, trans_b={trans_b} m={m} k={k} n={n}");
+            }
+        }
+    };
     for trans_b in [false, true] {
         for &m in &[0usize, 1, 2, 9] {
             for &k in &sizes {
                 for &n in &sizes {
-                    let a: Vec<f32> = (0..m * k).map(|_| rnd(&mut st, 1.0)).collect();
-                    let b: Vec<f32> = (0..k * n).map(|_| rnd(&mut st, 1.0)).collect();
-                    // c starts at -0.0 in one case of four: an empty sum must still turn it into +0.0 on every kernel
-                    let c0: Vec<f32> = (0..m * n)
-                        .map(|q| if case.is_multiple_of(4) && q.is_multiple_of(3) { -0.0 } else { rnd(&mut st, 1.0) })
-                        .collect();
-                    let pad = 64 + case % 4; // the matrices start 0, 1, 2 or 3 elements off
-                    case += 1;
-                    let want = guarded(Kernel::Scalar, &a, &b, &c0, (m, k, n), trans_b, pad).unwrap();
-                    if !trans_b {
-                        let mut old = c0.clone();
-                        old_plain(&a, &b, &mut old, (m, k, n), false);
-                        assert!(
-                            old.iter().map(|x| x.to_bits()).eq(want.iter().copied()),
-                            "scalar vs the old product, m={m} k={k} n={n}"
-                        );
-                    }
-                    for (q, (kernel, name)) in kernels().into_iter().enumerate() {
-                        if let Some(got) = guarded(kernel, &a, &b, &c0, (m, k, n), trans_b, pad) {
-                            assert!(got == want, "{name} vs scalar, trans_b={trans_b} m={m} k={k} n={n}");
-                            ran[q] += 1;
-                        }
-                    }
-                    // the dispatch itself (what `Backend::Plain` runs)
-                    let mut c = c0.clone();
-                    gemm(Backend::Plain, &a, &b, &mut c, (m, k, n), trans_b);
-                    assert!(
-                        c.iter().map(|x| x.to_bits()).eq(want.iter().copied()),
-                        "dispatch vs scalar, trans_b={trans_b} m={m} k={k} n={n}"
-                    );
-                    // the int8 product (`gemm_q8`) against the f32 product on the restored b, every kernel, b and its scales 0 to 15 elements off
-                    let (rows, len) = if trans_b { (n, k) } else { (k, n) };
-                    let bq: Vec<u8> =
-                        (0..k * n).map(|_| (rnd(&mut st, 128.0) as i32).clamp(-128, 127) as i8 as u8).collect();
-                    let sc: Vec<f32> = (0..rows).map(|_| rnd(&mut st, 0.01).abs() + 1e-4).collect();
-                    let mut bx = vec![0f32; k * n];
-                    restore_rows(&bq, &sc, len, &mut bx);
-                    let want_q = guarded(Kernel::Scalar, &a, &bx, &c0, (m, k, n), trans_b, pad).unwrap();
-                    for (kernel, name) in kernels() {
-                        if let Some(got) = guarded_q8(kernel, &a, &bq, &sc, &c0, (m, k, n), trans_b, 64 + case % 16) {
-                            assert!(got == want_q, "q8 {name} vs f32 scalar, trans_b={trans_b} m={m} k={k} n={n}");
-                        }
-                    }
+                    check(trans_b, m, k, n);
                 }
+            }
+        }
+        for &m in &[1usize, 9] {
+            for &(k, n) in &large_pairs {
+                check(trans_b, m, k, n);
             }
         }
     }

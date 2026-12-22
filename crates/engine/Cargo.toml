@@ -7,6 +7,18 @@ publish = false
 [lib]
 crate-type = ["rlib"]
 
+[features]
+bench-isa = []
+
+[[bin]]
+name = "shanjie-eval"
+path = "src/bin/shanjie-eval.rs"
+
+[[bin]]
+name = "shanjie-bench"
+path = "src/bin/shanjie-bench/main.rs"
+required-features = ["bench-isa"]
+
 [dependencies]
 bopomola-shuangpin = { path = "../shuangpin" }
 

@@ -42,9 +42,6 @@ pub struct RerankJob {
     /// the last L characters of `Engine::left_full` (docs/spec/semantic-rerank.md §5.2; nothing longer is copied into a job).
     pub(in crate::engine) left: String,
     pub(in crate::engine) stretches: Vec<Stretch>,
-    /// docs/spec/semantic-rerank.md §2.4: the engine's row-split pool when the job was made (`Engine::set_rerank_pool`; `None`: one thread),
-    /// copied here because the job never reads the engine again. `run` puts it in its thread's scope.
-    pub(in crate::engine) pool: Option<&'static crate::tinylm::rowpool::Pool>,
     /// docs/spec/prediction.md §3.3 step 8: counts this job in `model`'s pending rerank jobs from the moment it is made until it has run (or is
     /// dropped unrun), so the prediction row leaves the model alone meanwhile. Holds no text.
     pub(in crate::engine) pending: crate::tinylm::RerankPending,
@@ -120,9 +117,6 @@ impl RerankJob {
     /// order (put together here, once per stretch): the gate, the colloquial term, the fusion, delta and the learning term all take the new first
     /// candidate as the anchor, and the chosen position is mapped back to a `paths` index (a position outside `order` is no choice: the new first).
     /// An error of the small model keeps `paths[0]`, the decoder's first, before any mapping. With an empty `order` every list is the stretch's own.
-    ///
-    /// The small model's not-transposed products go to the job's row-split pool when it has one (docs/spec/semantic-rerank.md §2.4): the same
-    /// bits as on one thread.
     pub fn run(&self) -> RerankResult {
         match self.run_inner() {
             RerankOutcome::Completed(res) => res,
@@ -145,7 +139,7 @@ impl RerankJob {
         }
         let _active = crate::tinylm::RerankPending::new(&self.model);
         let _ran = Ran(&self.pending);
-        crate::tinylm::rowpool::scope(self.pool, || self.run_scoped())
+        self.run_scoped()
     }
 
     pub(in crate::engine) fn run_scoped(&self) -> RerankOutcome {

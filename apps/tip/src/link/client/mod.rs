@@ -1,4 +1,3 @@
-mod compatibility;
 mod connection;
 mod pending;
 #[cfg(test)]
@@ -21,25 +20,15 @@ use windows::Win32::System::Pipes::PeekNamedPipe;
 use windows::Win32::UI::WindowsAndMessaging::KillTimer;
 
 #[cfg(test)]
-pub(crate) use compatibility::apply_welcome;
-#[cfg(test)]
-use compatibility::{poll_snapshot_allowed, sanitize_mismatched_config, sanitize_mismatched_out};
-#[cfg(test)]
 use connection::{
-    config_for_shift_tap_with, menu_action_conn, menu_action_with_prev_conn, poll_conn, refresh_live_config_conn,
-    ClientPort, ConnState, Step, ZeroU16,
+    config_for_shift_tap_with, menu_action_conn, menu_action_with_prev_conn, poll_conn, poll_snapshot_allowed,
+    refresh_live_config_conn, ClientPort, ConnState, Step, ZeroU16,
 };
 #[cfg(not(test))]
 use connection::{
     config_for_shift_tap_with, menu_action_with_prev_conn, poll_conn, refresh_live_config_conn, ClientPort, ConnState,
     Step, ZeroU16,
 };
-#[cfg(test)]
-use pending::{
-    busy_retry_delay, escape_pending_key_conn, has_retry_roundtrip_budget, key_attempt_conn, peek_pending_key_conn,
-    reap_pending_key_conn, transfer_pending_to_late_conn, KeyAttempt,
-};
-#[cfg(not(test))]
 use pending::{
     escape_pending_key_conn, key_attempt_conn, peek_pending_key_conn, reap_pending_key_conn,
     transfer_pending_to_late_conn, KeyAttempt,
@@ -119,9 +108,6 @@ impl ClientPort for WinPort<'_> {
         }
         .map_err(|e| pipeio::win32(&e))?;
         Ok(classify_peek_bytes(bytes_read as usize, total_avail as usize, hdr4))
-    }
-    fn sleep_ms(&mut self, ms: u64) {
-        std::thread::sleep(Duration::from_millis(ms));
     }
     fn mark_active(&mut self) {
         *self.last = Instant::now();
@@ -219,19 +205,19 @@ fn call_msg(link: &mut Link, m: ClientMsg) -> Result<(Out, bool), Step> {
     core.call_msg(&mut port, m)
 }
 
-fn call_action(m: ClientMsg) -> Reply {
+fn call_action(m: ClientMsg) -> Option<Out> {
     if blocked() {
-        return Reply::Pass;
+        return None;
     }
     LINK.try_with(|cell| {
-        let Ok(mut slot) = cell.try_borrow_mut() else { return Reply::Pass };
-        let Some(link) = slot.as_mut() else { return Reply::Pass };
+        let Ok(mut slot) = cell.try_borrow_mut() else { return None };
+        let link = slot.as_mut()?;
         match call_msg(link, m) {
             Ok((o, keep)) => {
                 if !keep {
                     *slot = None;
                 }
-                Reply::Out(o)
+                Some(o)
             }
             Err(step) => {
                 *slot = None;
@@ -239,11 +225,11 @@ fn call_action(m: ClientMsg) -> Reply {
                     Step::Write(e) | Step::Read { code: e, .. } => failed(e),
                     Step::Answer(m) => refused(&m),
                 }
-                Reply::Pass
+                None
             }
         }
     })
-    .unwrap_or(Reply::Pass)
+    .unwrap_or(None)
 }
 
 #[cfg(test)]
@@ -252,14 +238,14 @@ fn call(link: &mut Link, ctx: u64, k: Key, allow_learning: bool, left_context: &
 }
 
 /// Mouse pick of candidate/prediction index `index` for `ctx`; never reconnects on pipe failure.
-pub fn pick(ctx: u64, index: u32) -> Reply {
+pub fn pick(ctx: u64, index: u32) -> Option<Out> {
     call_action(ClientMsg::Pick { ctx, index, allow_learning: true })
 }
 
 /// Candidate page turn (`delta` in {-1, +1}) for `ctx`; rejects out-of-range deltas locally.
-pub fn page(ctx: u64, delta: i8) -> Reply {
+pub fn page(ctx: u64, delta: i8) -> Option<Out> {
     if delta != -1 && delta != 1 {
-        return Reply::Pass;
+        return None;
     }
     call_action(ClientMsg::Page { ctx, delta })
 }
@@ -361,7 +347,7 @@ pub fn transfer_pending_to_late() {
 }
 
 /// Switches engine ASCII mode (`T_SET_ASCII`) for an open composition in `ctx`; never reconnects on write failure.
-pub fn set_ascii(ctx: u64, on: bool) -> Reply {
+pub fn set_ascii(ctx: u64, on: bool) -> Option<Out> {
     call_action(ClientMsg::SetAscii { ctx, on, allow_learning: true })
 }
 
@@ -468,20 +454,11 @@ pub fn config() -> Option<ClientConfig> {
     LINK.try_with(|cell| cell.try_borrow().ok().and_then(|slot| slot.as_ref().map(|l| l.core.config))).ok().flatten()
 }
 
-/// The live connection's `ClientConfig` if connected, else the most recent sanitized `ClientConfig` observed on this thread
+/// The live connection's `ClientConfig` if connected, else the most recent `ClientConfig` observed on this thread
 /// (preserves `cjk_spacing` / `shift_toggle` across 60 s idle pipe closes without waking the host).
 #[cfg(windows)]
 pub fn last_config() -> Option<ClientConfig> {
     config().or_else(|| LAST_CONFIG.try_with(|c| c.try_borrow().ok().and_then(|g| *g)).ok().flatten())
-}
-
-/// True iff this thread's live connection observed `Welcome.build_hash != proto::BUILD_HASH`.
-#[cfg(windows)]
-pub fn version_mismatch() -> bool {
-    LINK.try_with(|cell| {
-        cell.try_borrow().ok().is_some_and(|slot| slot.as_ref().is_some_and(|l| l.core.version_mismatch))
-    })
-    .unwrap_or(false)
 }
 
 #[cfg(all(windows, test))]

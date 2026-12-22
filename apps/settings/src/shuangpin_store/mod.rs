@@ -90,17 +90,16 @@ pub(crate) use imp::{import, installed_name, reset};
 
 mod imp {
     use super::*;
-    use crate::clear_offline::mark_delete;
     use bopomola_config::registry as reg;
     use bopomola_config::{RegistryStore, VAL_SHUANGPIN_CUSTOM_GEN, VAL_SHUANGPIN_CUSTOM_NAME, VAL_SHUANGPIN_SCHEME};
     use bopomola_protocol::ids::IDS;
-    use bopomola_winutil::fs::{self, disk_dir_is_plain, disk_file_info, CallerSids, OwnedHandle, OwnedSd};
+    use bopomola_winutil::fs::{self, CallerSids, OwnedHandle, OwnedSd};
     use bopomola_winutil::pipeio;
     use std::path::{Path, PathBuf};
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{
-        ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER,
-        ERROR_NOT_SUPPORTED, ERROR_PATH_NOT_FOUND, GENERIC_READ, GENERIC_WRITE, HANDLE,
+        ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, ERROR_PATH_NOT_FOUND, GENERIC_READ,
+        GENERIC_WRITE, HANDLE,
     };
     use windows::Win32::Security::Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -109,14 +108,14 @@ mod imp {
         SetKernelObjectSecurity, LABEL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
     };
     use windows::Win32::Storage::FileSystem::{
-        CreateDirectoryW, CreateFileW, FileAttributeTagInfo, FileRenameInfo, FileRenameInfoEx, FlushFileBuffers,
+        CreateFileW, FileAttributeTagInfo, FileRenameInfo, FileRenameInfoEx, FlushFileBuffers,
         GetFileInformationByHandleEx, GetFileSizeEx, GetFileType, GetFinalPathNameByHandleW, ReadFile,
         SetFileInformationByHandle, WriteFile, CREATE_NEW, DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_CREATION_DISPOSITION, FILE_FLAGS_AND_ATTRIBUTES,
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES,
-        FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_MODE, FILE_SHARE_NONE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        FILE_TYPE_DISK, FILE_WRITE_ATTRIBUTES, GETFINALPATHNAMEBYHANDLE_FLAGS, OPEN_EXISTING, READ_CONTROL,
-        SYNCHRONIZE, VOLUME_NAME_DOS, WRITE_DAC, WRITE_OWNER,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_SHARE_DELETE,
+        FILE_SHARE_MODE, FILE_SHARE_NONE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK, FILE_WRITE_ATTRIBUTES,
+        GETFINALPATHNAMEBYHANDLE_FLAGS, OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE, VOLUME_NAME_DOS, WRITE_DAC,
+        WRITE_OWNER,
     };
     use windows::Win32::System::Registry::{HKEY, KEY_READ, KEY_WRITE};
 
@@ -162,10 +161,6 @@ mod imp {
     ) -> Result<OwnedHandle, u32> {
         let w = fs::wide_nul(path).ok_or(ERROR_PATH_NOT_FOUND.0)?;
         create(&w, access, share, OPEN_EXISTING, flags, None)
-    }
-
-    fn missing(code: u32) -> bool {
-        code == ERROR_FILE_NOT_FOUND.0 || code == ERROR_PATH_NOT_FOUND.0
     }
 
     fn tag_info(h: HANDLE) -> Option<FILE_ATTRIBUTE_TAG_INFO> {
@@ -280,20 +275,6 @@ mod imp {
         Ok(bytes)
     }
 
-    fn dir_ok(h: &OwnedHandle, sids: Option<&CallerSids>) -> bool {
-        disk_dir_is_plain(h.0) && sids.is_none_or(|s| fs::handle_owner_sid(h.0).as_deref().is_some_and(|o| s.owns(o)))
-    }
-
-    fn file_ok(h: &OwnedHandle, sids: &CallerSids) -> bool {
-        let Some(info) = disk_file_info(h.0) else {
-            return false;
-        };
-        (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0) == 0
-            && (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0) == 0
-            && info.nNumberOfLinks == 1
-            && fs::handle_owner_sid(h.0).as_deref().is_some_and(|o| sids.owns(o))
-    }
-
     /// The pinned `<LocalAppData>\<timing_dir>` (Layers 1 and 2) and the caller's SIDs.
     struct Pinned {
         _base: OwnedHandle,
@@ -306,74 +287,16 @@ mod imp {
 
     /// Opens Layers 1 and 2; with `create`, makes Layer 2 (protected DACL) when absent. `Ok(None)`: Layer 2 absent and not created.
     fn pin(local_app_data: &Path, timing_dir_name: &str, create_dir: bool) -> Result<Option<Pinned>, StoreErr> {
-        if timing_dir_name.is_empty()
-            || timing_dir_name.contains(['\\', '/', ':'])
-            || timing_dir_name == "."
-            || timing_dir_name == ".."
-        {
-            return Err(StoreErr);
-        }
         let sids = CallerSids::current().ok_or(StoreErr)?;
-        let base = fs::open_nolink(
-            local_app_data,
-            FILE_READ_ATTRIBUTES.0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            true,
-        )
-        .ok_or(StoreErr)?;
-        if !dir_ok(&base, None) {
-            return Err(StoreErr);
-        }
-        let dir = local_app_data.join(timing_dir_name);
-        if create_dir {
-            let sd = sids.strict_sd().ok_or(StoreErr)?;
-            let sa = SECURITY_ATTRIBUTES {
-                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-                lpSecurityDescriptor: sd.0 .0,
-                bInheritHandle: false.into(),
-            };
-            let w = fs::wide_nul(&dir).ok_or(StoreErr)?;
-            // SAFETY: NUL-terminated path and live `SECURITY_ATTRIBUTES`.
-            if let Err(e) = unsafe { CreateDirectoryW(PCWSTR(w.as_ptr()), Some(&sa)) } {
-                if win32_of(&e) != ERROR_ALREADY_EXISTS.0 {
-                    return Err(StoreErr);
-                }
-            }
-        }
-        // Pinned: no `FILE_SHARE_DELETE`, so Layer 2 cannot be swapped for a junction while it is open.
-        let pinned = match open_path(
-            &dir,
-            FILE_READ_ATTRIBUTES.0 | READ_CONTROL.0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-        ) {
-            Ok(h) => h,
-            Err(code) if missing(code) && !create_dir => return Ok(None),
-            Err(_) => return Err(StoreErr),
+        let base = fs::open_plain_base_dir(local_app_data).ok_or(StoreErr)?;
+        let create_sd = if create_dir { Some(sids.strict_sd().ok_or(StoreErr)?) } else { None };
+        let Some((dir, pinned)) =
+            fs::open_or_create_pinned_subdir(local_app_data, timing_dir_name, &sids, create_sd.as_ref())
+                .map_err(|_| StoreErr)?
+        else {
+            return Ok(None);
         };
-        if !dir_ok(&pinned, Some(&sids)) {
-            return Err(StoreErr);
-        }
         Ok(Some(Pinned { _base: base, _dir: pinned, dir, sids }))
-    }
-
-    /// Deletes `dir\name` through its own verified handle; absent counts as done.
-    fn delete_checked(p: &Pinned, name: &str) -> Result<(), StoreErr> {
-        let h = match open_path(
-            &p.dir.join(name),
-            DELETE.0 | FILE_READ_ATTRIBUTES.0 | READ_CONTROL.0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            FILE_FLAG_OPEN_REPARSE_POINT,
-        ) {
-            Ok(h) => h,
-            Err(code) if missing(code) => return Ok(()),
-            Err(_) => return Err(StoreErr),
-        };
-        if file_ok(&h, &p.sids) && mark_delete(h.0) {
-            Ok(())
-        } else {
-            Err(StoreErr)
-        }
     }
 
     fn label_sd() -> Option<OwnedSd> {
@@ -450,7 +373,9 @@ mod imp {
     pub(super) fn store_in(local_app_data: &Path, timing_dir_name: &str, bytes: &[u8]) -> Result<(), ImportError> {
         let p =
             pin(local_app_data, timing_dir_name, true).map_err(|_| ImportError::Store)?.ok_or(ImportError::Store)?;
-        delete_checked(&p, TMP_FILE_NAME).map_err(|_| ImportError::Store)?;
+        if !fs::delete_checked_file(&p.dir, TMP_FILE_NAME, &p.sids) {
+            return Err(ImportError::Store);
+        }
         let sd = p.sids.strict_sd().ok_or(ImportError::Store)?;
         let label = label_sd().ok_or(ImportError::Store)?;
         let sa = SECURITY_ATTRIBUTES {
@@ -478,7 +403,7 @@ mod imp {
         .map_err(|_| ImportError::Store)?;
         let dat = p.dir.join(CUSTOM_FILE_NAME);
         let res = (|| -> Result<(), StoreErr> {
-            if !file_ok(&h_tmp, &p.sids) {
+            if !fs::file_is_plain_owned(h_tmp.0, &p.sids) {
                 return Err(StoreErr);
             }
             // SAFETY: `h_tmp` has `WRITE_OWNER` (needed for the label); `label` is a live descriptor.
@@ -494,17 +419,17 @@ mod imp {
                 FILE_FLAG_OPEN_REPARSE_POINT,
             ) {
                 Ok(probe) => {
-                    if !file_ok(&probe, &p.sids) {
+                    if !fs::file_is_plain_owned(probe.0, &p.sids) {
                         return Err(StoreErr);
                     }
                 }
-                Err(code) if missing(code) => {}
+                Err(code) if fs::is_missing_win32(code) => {}
                 Err(_) => return Err(StoreErr),
             }
             rename_by_handle(h_tmp.0, &dat)
         })();
         if res.is_err() {
-            let _ = mark_delete(h_tmp.0);
+            let _ = fs::mark_delete(h_tmp.0);
             drop(h_tmp);
             return Err(ImportError::Store);
         }
@@ -514,7 +439,7 @@ mod imp {
     }
 
     fn write_shuangpin_import_under(reg_root: HKEY, reg_subkey: &str, name: Option<&str>) -> Result<(), u32> {
-        let cur = reg::read_settings_under(reg_root, reg_subkey);
+        let cur = reg::read_settings_under(reg_root, reg_subkey)?;
         let next_gen = cur.shuangpin_custom_gen.wrapping_add(1).max(1);
         reg::write_dword_under(reg_root, reg_subkey, VAL_SHUANGPIN_CUSTOM_GEN, next_gen)?;
         match name {
@@ -567,7 +492,10 @@ mod imp {
             return ResetOutcome { registry_written: false, files_removed: false };
         }
         let files_removed = match pin(local_app_data, timing_dir_name, false) {
-            Ok(Some(p)) => delete_checked(&p, CUSTOM_FILE_NAME).is_ok() & delete_checked(&p, TMP_FILE_NAME).is_ok(),
+            Ok(Some(p)) => {
+                fs::delete_checked_file(&p.dir, CUSTOM_FILE_NAME, &p.sids)
+                    & fs::delete_checked_file(&p.dir, TMP_FILE_NAME, &p.sids)
+            }
             Ok(None) => true,
             Err(StoreErr) => false,
         };
@@ -593,7 +521,7 @@ mod imp {
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             false,
         )?;
-        if !file_ok(&h, &p.sids) {
+        if !fs::file_is_plain_owned(h.0, &p.sids) {
             return None;
         }
         let bytes = read_bounded(h.0).ok()?;

@@ -40,9 +40,9 @@ impl Drop for WatchHandle {
 
 /// Single-value read/write abstraction over user settings persistence.
 pub trait SettingsStore: Send + Sync {
-    fn load(&self) -> Settings;
+    fn load(&self) -> Result<Settings, StoreError>;
     fn write(&self, key: SettingKey, value: u32) -> Result<(), StoreError>;
-    fn app_profiles(&self) -> AppProfiles;
+    fn app_profiles(&self) -> Result<AppProfiles, StoreError>;
     fn set_app_profile(&self, exe: &str, mode: Option<ProfileMode>) -> Result<(), StoreError>;
     fn watch(&self, on_change: Box<dyn Fn() + Send>) -> WatchHandle;
 }
@@ -97,10 +97,10 @@ impl Default for MemoryStore {
 }
 
 impl SettingsStore for MemoryStore {
-    fn load(&self) -> Settings {
+    fn load(&self) -> Result<Settings, StoreError> {
         let g = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let raw_profiles = g.app_profiles.iter().map(|(k, &v)| (k.clone(), u32::from(v)));
-        Settings::from_lookup(|name| g.values.get(name).copied(), raw_profiles)
+        Ok(Settings::from_lookup(|name| g.values.get(name).copied(), raw_profiles))
     }
 
     fn write(&self, key: SettingKey, value: u32) -> Result<(), StoreError> {
@@ -114,8 +114,8 @@ impl SettingsStore for MemoryStore {
         Ok(())
     }
 
-    fn app_profiles(&self) -> AppProfiles {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).app_profiles.clone()
+    fn app_profiles(&self) -> Result<AppProfiles, StoreError> {
+        Ok(self.state.lock().unwrap_or_else(|e| e.into_inner()).app_profiles.clone())
     }
 
     fn set_app_profile(&self, exe: &str, mode: Option<ProfileMode>) -> Result<(), StoreError> {
@@ -174,7 +174,7 @@ mod tests {
 
         store.write(SettingKey::Layout, 2).unwrap();
         store.write(SettingKey::ModeHint, 0).unwrap();
-        let s = store.load();
+        let s = store.load().unwrap();
         assert_eq!(s.layout, 2);
         assert!(!s.mode_hint);
         assert!(s.prediction, "prediction defaults on");
@@ -190,8 +190,8 @@ mod tests {
         let store = MemoryStore::with_defaults();
         assert!(store.set_app_profile("bad name.exe", Some(ProfileMode::Chat)).is_err());
         store.set_app_profile("Discord.EXE", Some(ProfileMode::Chat)).unwrap();
-        assert_eq!(store.app_profiles().get("discord.exe"), Some(&0));
+        assert_eq!(store.app_profiles().unwrap().get("discord.exe"), Some(&0));
         store.set_app_profile("discord.exe", None).unwrap();
-        assert!(store.app_profiles().is_empty());
+        assert!(store.app_profiles().unwrap().is_empty());
     }
 }

@@ -36,7 +36,7 @@ pub fn sanitize_app_profile_name(raw: &str) -> Option<String> {
 include!(concat!(env!("OUT_DIR"), "/version.rs"));
 
 /// Bump on any wire-format change.
-pub const PROTO: u16 = 19;
+pub const PROTO: u16 = 20;
 /// The most candidates one `Out` may carry (expanded grid up to 5 x 9 = 45; fits well inside `MAX_LEN`).
 pub const CAND_MAX: usize = 45;
 /// The longest candidate text of an `Out`, in UTF-16 units.
@@ -72,8 +72,6 @@ pub const T_GET_BACKEND: u16 = 13;
 // Host to client.
 pub const T_WELCOME: u16 = 0x81;
 pub const T_REFUSE: u16 = 0x82;
-pub const T_NOT_READY: u16 = 0x83;
-pub const T_BUSY: u16 = 0x84;
 pub const T_OUT: u16 = 0x85;
 pub const T_POLLED: u16 = 0x87;
 pub const T_CONFIG: u16 = 0x88;
@@ -166,30 +164,6 @@ impl MenuAction {
             _ => None,
         }
     }
-}
-
-/// Computes the FNV-1a build hash from an optional `SHANJIE_BUILD_ID` and a fallback
-/// version string (`APP_VERSION_STR`). Empty `SHANJIE_BUILD_ID` falls back to `version`.
-pub const fn build_hash_for(build_id: Option<&str>, version: &str) -> u64 {
-    match build_id {
-        Some(s) if !s.is_empty() => fnv1a(s.as_bytes()),
-        _ => fnv1a(version.as_bytes()),
-    }
-}
-
-/// Identifies a build. Compared, never a reason to refuse: FNV-1a of `SHANJIE_BUILD_ID` when the
-/// build sets a non-empty value, else of `APP_VERSION_STR` (parsed from `SHANJIE_VERSION`).
-pub const BUILD_HASH: u64 = build_hash_for(option_env!("SHANJIE_BUILD_ID"), APP_VERSION_STR);
-
-const fn fnv1a(b: &[u8]) -> u64 {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    let mut i = 0;
-    while i < b.len() {
-        h ^= b[i] as u64;
-        h = h.wrapping_mul(0x0100_0000_01b3);
-        i += 1;
-    }
-    h
 }
 
 /// No protocol version in the name so mismatched clients still connect and receive `Refuse { REFUSE_PROTO }`.
@@ -296,7 +270,6 @@ pub struct Key {
 pub enum ClientMsg {
     /// The first message of a connection (its protocol version is the header's). `pid`, `tid` and `app_id` are information, never authority.
     Hello {
-        build_hash: u64,
         pid: u32,
         tid: u32,
         app_id: Vec<u16>,
@@ -378,15 +351,12 @@ pub struct Out {
 #[derive(PartialEq)]
 pub enum ServerMsg {
     Welcome {
-        build_hash: u64,
         config: ClientConfig,
     },
     /// The layout of this message never changes across protocol versions: it is read whatever the header's version says.
     Refuse {
         reason: u32,
     },
-    NotReady,
-    Busy,
     Out(Out),
     Polled(Polled),
     Config(ClientConfig),

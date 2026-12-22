@@ -1,4 +1,4 @@
-use super::{Error, Lexicon, Syls, WordBuf};
+use super::{Error, Lexicon, WordBuf};
 use crate::{flypy, fuzzy, BEAM, PER_KEY};
 use std::collections::{HashMap, HashSet};
 
@@ -11,78 +11,6 @@ pub trait Learner {
 
 pub struct NoLearning;
 impl Learner for NoLearning {}
-
-pub struct GlobalBoost<'a> {
-    lex: &'a Lexicon,
-    top: HashMap<Syls, String>,
-}
-impl<'a> GlobalBoost<'a> {
-    pub fn new(lex: &'a Lexicon) -> Self {
-        GlobalBoost { lex, top: HashMap::new() }
-    }
-}
-impl Learner for GlobalBoost<'_> {
-    fn bonus(&mut self, _prev: &str, key: &[String], word: &str) -> f64 {
-        if self.top.get(key).map(String::as_str) != Some(word) {
-            return 0.0;
-        }
-        self.lex.best_score(key) - self.lex.word_score(key, word) + 0.01
-    }
-    fn observe(&mut self, _prev: &str, syls: &[String], right: &str) {
-        self.top.insert(syls.to_vec(), right.to_string());
-    }
-}
-
-pub struct ContextKeyed<'a> {
-    lex: &'a Lexicon,
-    mem: HashMap<(String, Syls), String>,
-}
-impl<'a> ContextKeyed<'a> {
-    pub fn new(lex: &'a Lexicon) -> Self {
-        ContextKeyed { lex, mem: HashMap::new() }
-    }
-}
-impl Learner for ContextKeyed<'_> {
-    fn bonus(&mut self, prev: &str, key: &[String], word: &str) -> f64 {
-        if self.mem.get(&(prev.to_string(), key.to_vec())).map(String::as_str) != Some(word) {
-            return 0.0;
-        }
-        self.lex.best_score(key) - self.lex.word_score(key, word) + 0.01
-    }
-    fn observe(&mut self, prev: &str, syls: &[String], right: &str) {
-        self.mem.insert((prev.to_string(), syls.to_vec()), right.to_string());
-    }
-}
-
-pub struct Promotion<'a> {
-    base: GlobalBoost<'a>,
-    count: HashMap<(Syls, String), u32>,
-}
-impl<'a> Promotion<'a> {
-    const TEMP_BONUS: f64 = 0.5;
-    const PROMOTE_AT: u32 = 3;
-    pub fn new(lex: &'a Lexicon) -> Self {
-        Promotion { base: GlobalBoost::new(lex), count: HashMap::new() }
-    }
-}
-impl Learner for Promotion<'_> {
-    fn bonus(&mut self, prev: &str, key: &[String], word: &str) -> f64 {
-        let c = self.count.get(&(key.to_vec(), word.to_string())).copied().unwrap_or(0);
-        if c >= Self::PROMOTE_AT {
-            // Side effect kept from the prototype: bonus() itself promotes.
-            self.base.top.insert(key.to_vec(), word.to_string());
-            return self.base.bonus(prev, key, word);
-        }
-        if c > 0 {
-            Self::TEMP_BONUS
-        } else {
-            0.0
-        }
-    }
-    fn observe(&mut self, _prev: &str, syls: &[String], right: &str) {
-        *self.count.entry((syls.to_vec(), right.to_string())).or_insert(0) += 1;
-    }
-}
 
 /// Beam N-best, best first. Each hypothesis is (score, words).
 pub fn decode(lex: &Lexicon, syls: &[String], learner: &mut dyn Learner) -> Result<Vec<(f64, Vec<String>)>, Error> {

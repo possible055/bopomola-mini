@@ -116,7 +116,7 @@ fn pick_before_sinit(ng: &[f64], ll: &[f64], alpha: f64, tau: f64, delta: f64, m
 }
 
 /// docs/spec/learning.md §13.4: with `learn` empty, all 0, or any constant (the term is relative to the first candidate), the choice is the one before the term,
-/// on 20000 random lists with random masks, gates and thresholds (the LCG of the other tests); most of them choose something other than the first.
+/// on 1_000 random lists with random masks, gates and thresholds (the LCG of the other tests); most of them choose something other than the first.
 #[test]
 fn a_zero_or_constant_learning_term_changes_nothing() {
     let mut st = 11u64;

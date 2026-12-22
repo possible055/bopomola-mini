@@ -400,7 +400,7 @@ impl DebugTracer {
         &self,
         start_ts_us: u64,
         dur_us: u64,
-        force: bool,
+        low_memory: bool,
         did_trim: bool,
         before: ProcessResources,
         after: ProcessResources,
@@ -410,7 +410,7 @@ impl DebugTracer {
         }
         let mut o = self.base_event("memory_trim", start_ts_us, "trim");
         o.u64("dur_us", dur_us);
-        o.bool("force", force);
+        o.bool("low_memory", low_memory);
         o.bool("did_trim", did_trim);
         o.obj("res_before", |r| write_resources(r, &before));
         o.obj("res_after", |r| write_resources(r, &after));

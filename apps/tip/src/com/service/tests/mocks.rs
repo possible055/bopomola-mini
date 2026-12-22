@@ -88,6 +88,7 @@ pub(super) enum AsyncReadMode {
 pub(super) struct MockContext {
     pub(super) dim: ITfDocumentMgr,
     pub(super) sync_read_requests: Cell<u32>,
+    pub(super) grant_sync_write: Cell<bool>,
     pub(super) advise_count: Cell<u32>,
     pub(super) unadvise_count: Cell<u32>,
     pub(super) next_cookie: Cell<u32>,
@@ -104,6 +105,7 @@ impl MockContext {
         Self {
             dim,
             sync_read_requests: Cell::new(0),
+            grant_sync_write: Cell::new(false),
             advise_count: Cell::new(0),
             unadvise_count: Cell::new(0),
             next_cookie: Cell::new(1),
@@ -188,6 +190,11 @@ impl ITfContext_Impl for MockContext_Impl {
     ) -> Result<HRESULT> {
         if dwflags == doc::SYNC_READ {
             self.sync_read_requests.set(self.sync_read_requests.get() + 1);
+        }
+        if dwflags == doc::SYNC_WRITE && self.grant_sync_write.get() {
+            // SAFETY: live edit session invoked synchronously, as `TF_ES_SYNC` does.
+            unsafe { pes.ok()?.DoEditSession(1)? };
+            return Ok(S_OK);
         }
         if dwflags == doc::ASYNC_READ {
             self.async_read_requests.set(self.async_read_requests.get() + 1);
@@ -722,9 +729,9 @@ impl Drop for TestHwndGuard {
     }
 }
 
-pub(super) fn create_test_edit_hwnd(password: bool) -> TestHwndGuard {
+pub(super) fn create_test_edit_hwnd(masked: bool) -> TestHwndGuard {
     let cls: Vec<u16> = "Edit".encode_utf16().chain([0]).collect();
-    let style = if password { WS_POPUP | WINDOW_STYLE(ES_PASSWORD as u32) } else { WS_POPUP };
+    let style = if masked { WS_POPUP | WINDOW_STYLE(ES_PASSWORD as u32) } else { WS_POPUP };
     // SAFETY: creates a hidden Edit control on the current thread.
     let hwnd = unsafe {
         CreateWindowExW(

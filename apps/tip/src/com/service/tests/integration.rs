@@ -6,10 +6,11 @@ use super::mocks::{
 use crate::com::service::candidates::PollSession;
 use crate::com::service::keyboard::pending::TimerReapOutcome;
 use crate::com::service::mode::{GUID_PRESERVEDKEY_SIMPLIFIED, GUID_PRESERVEDKEY_SIMPLIFIED_UP};
-use crate::com::service::{TextService, TextService_Impl};
+use crate::com::service::{TextService, TextService_Impl, TEST_MODS};
 use crate::document::doc::Comp;
 use crate::document::layout_retry::CompAnchorCache;
 use crate::input::cjk_spacing::LastCharKind;
+use crate::input::keys::Mods;
 use crate::input::shift_tap;
 use crate::link::poll::{self, RowAction};
 use crate::tsf::{com_identity_key, same_com_identity};
@@ -97,6 +98,63 @@ fn on_key_down_passthrough_updates_last_char_kind_identically_to_test_key_down()
         assert_eq!(svc_test.last_char_kind.get(), LastCharKind::Han);
         assert_eq!(svc_key.last_char_kind.get(), svc_test.last_char_kind.get());
     }
+}
+
+#[test]
+fn ctrl_a_ends_the_composition_and_reaches_the_host_unless_the_window_is_open() {
+    let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    const VK_A: WPARAM = WPARAM(0x41);
+    let dim: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
+    let ctx_obj = ComObject::new(MockContext::new(dim));
+    let ctx: ITfContext = ctx_obj.to_interface();
+    let range: ITfRange = ComObject::new(MockRange { ctx: ctx.clone() }).to_interface();
+    let composition: ITfComposition = ComObject::new(MockComposition { range }).to_interface();
+    let svc = ComObject::new(TextService::new());
+    svc.active.set(true);
+    let compose = |sel_open: bool| {
+        *svc.comp.borrow_mut() = Some(Comp { composition: composition.clone(), ctx: ctx.clone() });
+        *svc.last_preedit.borrow_mut() = (vec![0x4F60], 1, None);
+        svc.sel_open.set(sel_open);
+    };
+    let test_key = || svc.OnTestKeyDown(Ref::from(&ctx), VK_A, LPARAM(0)).unwrap();
+    let key = || svc.OnKeyDown(Ref::from(&ctx), VK_A, LPARAM(0)).unwrap();
+    let settled = || svc.comp.borrow().is_none() && svc.last_preedit.borrow().0.is_empty() && !svc.sel_open.get();
+    let ctrl = Mods { ctrl: true, ..Mods::default() };
+
+    ctx_obj.grant_sync_write.set(true);
+    for mods in [ctrl, Mods { caps: true, ..ctrl }] {
+        TEST_MODS.with(|m| m.set(mods));
+        compose(false);
+        assert_eq!(test_key(), FALSE, "the host must receive the key to select all");
+        assert!(settled(), "OnTestKeyDown ends the composition");
+        assert_eq!(key(), FALSE, "nothing is left to end");
+
+        compose(false);
+        assert_eq!(key(), FALSE, "a host may skip OnTestKeyDown");
+        assert!(settled());
+
+        compose(true);
+        assert_eq!(test_key(), TRUE);
+        assert!(svc.comp.borrow().is_some(), "with the window open OnKeyDown does the work");
+        assert_eq!(key(), TRUE);
+        assert!(settled());
+    }
+
+    TEST_MODS.with(|m| m.set(Mods { shift: true, ..ctrl }));
+    compose(false);
+    assert_eq!(test_key(), TRUE);
+    assert!(svc.comp.borrow().is_some(), "Ctrl+Shift+A is not select all");
+
+    TEST_MODS.with(|m| m.set(ctrl));
+    ctx_obj.grant_sync_write.set(false);
+    assert_eq!(test_key(), TRUE, "a refused session falls back to OnKeyDown");
+    assert!(svc.comp.borrow().is_some());
+    assert_eq!(key(), FALSE);
+    assert!(settled());
+
+    TEST_MODS.with(|m| m.set(Mods::default()));
+    svc.deactivate().unwrap();
+    cand::destroy();
 }
 
 #[test]

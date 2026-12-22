@@ -101,7 +101,7 @@ impl Fixture {
     }
 
     fn reg_settings(&self) -> bopomola_config::Settings {
-        reg::read_settings_under(self.hkcu.0, &self.reg_rel)
+        reg::read_settings_under(self.hkcu.0, &self.reg_rel).unwrap()
     }
 }
 

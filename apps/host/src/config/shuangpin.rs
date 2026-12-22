@@ -1,11 +1,8 @@
 use bopomola_protocol::ids::IDS;
-use bopomola_winutil::fs::{self, disk_dir_is_plain, disk_file_info, CallerSids};
+use bopomola_winutil::fs::{self, CallerSids};
 use std::path::Path;
 use windows::Win32::Foundation::GENERIC_READ;
-use windows::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, READ_CONTROL,
-};
+use windows::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL};
 
 /// The custom scheme's file name under `<IDS.data_dir>` (shared with `bopomola-mini-settings.exe` and the uninstaller's `DeleteSettings`).
 pub const CUSTOM_FILE_NAME: &str = "shuangpin-custom.dat";
@@ -20,42 +17,16 @@ pub fn read_custom_scheme() -> Option<Vec<u8>> {
 
 /// Parameterized read under `local_app_data\<timing_dir_name>\shuangpin-custom.dat` (testable on temporary directories).
 pub(crate) fn read_custom_scheme_in(local_app_data: &Path, timing_dir_name: &str) -> Option<Vec<u8>> {
-    if timing_dir_name.is_empty()
-        || timing_dir_name.contains(['\\', '/', ':'])
-        || timing_dir_name == "."
-        || timing_dir_name == ".."
-    {
-        return None;
-    }
     let sids = CallerSids::current()?;
-    let base = fs::open_nolink(
-        local_app_data,
-        FILE_READ_ATTRIBUTES.0,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        true,
-    )?;
-    if !disk_dir_is_plain(base.0) {
-        return None;
-    }
-    let timing = local_app_data.join(timing_dir_name);
-    // Pinned: no `FILE_SHARE_DELETE`, so the directory cannot be swapped for a junction while the file is opened.
-    let pin =
-        fs::open_nolink(&timing, FILE_READ_ATTRIBUTES.0 | READ_CONTROL.0, FILE_SHARE_READ | FILE_SHARE_WRITE, true)?;
-    if !disk_dir_is_plain(pin.0) || fs::handle_owner_sid(pin.0).as_deref().is_none_or(|o| !sids.owns(o)) {
-        return None;
-    }
+    let _base = fs::open_plain_base_dir(local_app_data)?;
+    let (timing, _pin) = fs::open_or_create_pinned_subdir(local_app_data, timing_dir_name, &sids, None).ok()??;
     let fh = fs::open_nolink(
         &timing.join(CUSTOM_FILE_NAME),
         GENERIC_READ.0 | READ_CONTROL.0,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         false,
     )?;
-    let info = disk_file_info(fh.0)?;
-    if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0) != 0
-        || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0
-        || info.nNumberOfLinks != 1
-        || fs::handle_owner_sid(fh.0).as_deref().is_none_or(|o| !sids.owns(o))
-    {
+    if !fs::file_is_plain_owned(fh.0, &sids) {
         return None;
     }
     fs::read_bounded(fh.0, MAX_BYTES)

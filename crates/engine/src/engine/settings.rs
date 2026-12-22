@@ -136,17 +136,6 @@ impl Engine {
         self.lex.max_len.max(NEWWORD_MAX)
     }
 
-    /// docs/spec/semantic-rerank.md §2.4: the row-split pool of the jobs made from now on (`None`: one thread). A job already made keeps
-    /// the value it was made with. Changes no decoding and no output.
-    pub fn set_rerank_pool(&mut self, pool: Option<&'static crate::tinylm::rowpool::Pool>) {
-        self.rerank_pool = pool;
-    }
-
-    /// The row-split pool of the jobs (`set_rerank_pool`).
-    pub fn rerank_pool(&self) -> Option<&'static crate::tinylm::rowpool::Pool> {
-        self.rerank_pool
-    }
-
     /// Whether `key`, `pick` and `apply_rerank` leave the prediction row to `take_pred_job`, `PredJob::run` and `apply_pred_job` (default off: the row is
     /// computed inside the call, as it always was). It changes nothing the row has now: a row that is owed stays owed and a job already made stays valid.
     pub fn set_pred_async(&mut self, on: bool) {

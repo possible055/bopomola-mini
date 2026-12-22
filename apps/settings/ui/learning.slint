@@ -1,10 +1,7 @@
-import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { PageHeader, SectionCard, RowDivider, ActionButton, ButtonKind } from "components.slint";
+import { PageScroll, PageHeader, SectionCard, RowDivider, ActionButton, ButtonKind } from "components.slint";
 
-export component LearningPage inherits ScrollView {
-    horizontal-scrollbar-policy: always-off;
-
+export component LearningPage inherits PageScroll {
     in property <string> memory-status: "檢查中…";
     in property <bool> memory-status-ok: false;
     in property <string> action-feedback: "";
@@ -15,164 +12,154 @@ export component LearningPage inherits ScrollView {
     callback refresh-status();
     callback clear-learning();
 
-    VerticalLayout {
-        width: root.visible-width;
-        padding-left: Theme.page-padding-x;
-        padding-right: Theme.page-padding-x;
-        padding-top: Theme.page-padding-y;
-        padding-bottom: 56px;
-        spacing: Theme.card-spacing;
-        alignment: start;
+    PageHeader {
+        title: "選字記憶";
+    }
 
-        PageHeader {
-            title: "選字記憶";
-        }
+    SectionCard {
+        title: "狀態與位置";
 
-        SectionCard {
-            title: "狀態與位置";
+        VerticalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-top: 10px;
+            padding-bottom: 12px;
+            spacing: 12px;
 
-            VerticalLayout {
-                padding-left: 16px;
-                padding-right: 16px;
-                padding-top: 10px;
-                padding-bottom: 12px;
-                spacing: 12px;
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
 
-                HorizontalLayout {
-                    spacing: 10px;
-                    alignment: start;
+                Rectangle {
+                    width: 10px;
+                    height: 10px;
+                    border-radius: 5px;
+                    y: (parent.height - self.height) / 2;
+                    background: root.busy ? Theme.primary : (root.memory-status-ok ? Theme.status-ok : Theme.status-warn);
+                }
 
-                    Rectangle {
-                        width: 10px;
-                        height: 10px;
-                        border-radius: 5px;
-                        y: (parent.height - self.height) / 2;
-                        background: root.busy ? Theme.primary : (root.memory-status-ok ? Theme.status-ok : Theme.status-warn);
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.memory-status;
+                    color: Theme.on-surface;
+                    font-size: 13.5px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+
+            Rectangle {
+                border-radius: Theme.radius-control;
+                background: Theme.surface-nested;
+
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 6px;
+
+                    Text {
+                        text: "%LOCALAPPDATA%\\BopoMolaMini\\learning\\";
+                        color: Theme.primary;
+                        font-family: "Consolas";
+                        font-size: 12.5px;
+                        wrap: word-wrap;
                     }
 
                     Text {
-                        horizontal-stretch: 1;
-                        text: root.memory-status;
-                        color: Theme.on-surface;
-                        font-size: 13.5px;
-                        font-weight: 500;
-                        vertical-alignment: center;
+                        text: "獨立儲存，與原版善解不共用";
+                        color: Theme.on-surface-variant;
+                        font-size: 12px;
                         wrap: word-wrap;
-                    }
-                }
-
-                Rectangle {
-                    border-radius: Theme.radius-control;
-                    background: Theme.surface-nested;
-
-                    VerticalLayout {
-                        padding: 12px;
-                        spacing: 6px;
-
-                        Text {
-                            text: "%LOCALAPPDATA%\\BopoMolaMini\\learning\\";
-                            color: Theme.primary;
-                            font-family: "Consolas";
-                            font-size: 12.5px;
-                            wrap: word-wrap;
-                        }
-
-                        Text {
-                            text: "獨立儲存，與原版善解不共用";
-                            color: Theme.on-surface-variant;
-                            font-size: 12px;
-                            wrap: word-wrap;
-                        }
                     }
                 }
             }
         }
+    }
 
-        SectionCard {
-            title: "記憶管理";
+    SectionCard {
+        title: "記憶管理";
 
-            VerticalLayout {
-                padding-left: 16px;
-                padding-right: 16px;
-                padding-top: 10px;
-                padding-bottom: 12px;
-                spacing: 12px;
+        VerticalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-top: 10px;
+            padding-bottom: 12px;
+            spacing: 12px;
 
-                HorizontalLayout {
-                    spacing: 10px;
-                    alignment: start;
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
 
-                    ActionButton {
-                        text: "重新整理";
-                        kind: ButtonKind.outlined;
-                        enabled: !root.busy;
-                        clicked => {
-                            root.confirm-clear = false;
-                            root.refresh-status();
-                        }
-                    }
-
-                    ActionButton {
-                        text: "清除記憶";
-                        kind: ButtonKind.danger;
-                        enabled: !root.busy && !root.confirm-clear;
-                        clicked => { root.confirm-clear = true; }
+                ActionButton {
+                    text: "重新整理";
+                    kind: ButtonKind.outlined;
+                    enabled: !root.busy;
+                    clicked => {
+                        root.confirm-clear = false;
+                        root.refresh-status();
                     }
                 }
 
-                if root.confirm-clear: Rectangle {
-                    border-radius: Theme.radius-control;
-                    background: Theme.surface-nested;
-                    border-width: 1px;
-                    border-color: Theme.outline-variant;
-
-                    VerticalLayout {
-                        padding: 12px;
-                        spacing: 10px;
-
-                        Text {
-                            text: "確定要清除所有選字記憶嗎？此操作無法復原。";
-                            color: Theme.on-surface;
-                            font-size: 13px;
-                            font-weight: 500;
-                            wrap: word-wrap;
-                        }
-
-                        HorizontalLayout {
-                            spacing: 8px;
-                            alignment: start;
-
-                            ActionButton {
-                                text: "確認清除";
-                                kind: ButtonKind.danger;
-                                enabled: !root.busy;
-                                clicked => {
-                                    root.confirm-clear = false;
-                                    root.clear-learning();
-                                }
-                            }
-
-                            ActionButton {
-                                text: "取消";
-                                kind: ButtonKind.outlined;
-                                enabled: !root.busy;
-                                clicked => { root.confirm-clear = false; }
-                            }
-                        }
-                    }
+                ActionButton {
+                    text: "清除記憶";
+                    kind: ButtonKind.danger;
+                    enabled: !root.busy && !root.confirm-clear;
+                    clicked => { root.confirm-clear = true; }
                 }
+            }
 
-                if root.action-feedback != "": VerticalLayout {
+            if root.confirm-clear: Rectangle {
+                border-radius: Theme.radius-control;
+                background: Theme.surface-nested;
+                border-width: 1px;
+                border-color: Theme.outline-variant;
+
+                VerticalLayout {
+                    padding: 12px;
                     spacing: 10px;
-
-                    RowDivider {}
 
                     Text {
-                        text: root.action-feedback;
+                        text: "確定要清除所有選字記憶嗎？此操作無法復原。";
                         color: Theme.on-surface;
                         font-size: 13px;
+                        font-weight: 500;
                         wrap: word-wrap;
                     }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+
+                        ActionButton {
+                            text: "確認清除";
+                            kind: ButtonKind.danger;
+                            enabled: !root.busy;
+                            clicked => {
+                                root.confirm-clear = false;
+                                root.clear-learning();
+                            }
+                        }
+
+                        ActionButton {
+                            text: "取消";
+                            kind: ButtonKind.outlined;
+                            enabled: !root.busy;
+                            clicked => { root.confirm-clear = false; }
+                        }
+                    }
+                }
+            }
+
+            if root.action-feedback != "": VerticalLayout {
+                spacing: 10px;
+
+                RowDivider {}
+
+                Text {
+                    text: root.action-feedback;
+                    color: Theme.on-surface;
+                    font-size: 13px;
+                    wrap: word-wrap;
                 }
             }
         }

@@ -411,10 +411,6 @@ pub struct Engine {
     pub(in crate::engine) appended: usize,
     /// Test-purpose clock (day number); `None` uses the local calendar day.
     pub(in crate::engine) today: Option<i64>,
-    /// Test-purpose injection: the next learning pass panics (docs/spec/learning.md §13.1).
-    pub(in crate::engine) learn_panic: bool,
-    /// Test-purpose injection: the next ⌘⌫ forget panics after changing memory (docs/spec/learning.md §13.1).
-    pub(in crate::engine) forget_panic: bool,
     /// S7c-2a: the small character model, from `load_tinylm`; dropped when another n-gram model is loaded (its `.sjtl` names
     /// the n-gram model's hash).
     pub(in crate::engine) tinylm: Option<Arc<TinyLm>>,
@@ -454,9 +450,6 @@ pub struct Engine {
     pub(in crate::engine) generation: u64,
     /// The job of the last refresh, until `take_rerank_job` or the next change.
     pub(in crate::engine) rerank_job: Option<RerankJob>,
-    /// docs/spec/semantic-rerank.md §2.4: the row-split pool the jobs of this engine use (`set_rerank_pool`, from
-    /// `shanjie_engine_set_rerank_threads`); `None` (the default) is one thread. Not shared with engines made from this one's parts.
-    pub(in crate::engine) rerank_pool: Option<&'static crate::tinylm::rowpool::Pool>,
     /// zhen-mixed: the switch (default off; `set_english`).
     pub(in crate::engine) english: bool,
     /// Show an unfinished syllable's raw key record (default off); parsing and key dispatch are unchanged.

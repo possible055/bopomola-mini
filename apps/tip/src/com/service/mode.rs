@@ -6,12 +6,12 @@ use super::keyboard::rules::{
     run_toggle_doc_english_mode, simplified_hotkey_eligible, simplified_state_mismatched, take_deferred_langbar_sync,
     SimplifiedHotkeyKeyDownAction, SimplifiedHotkeyPostPrivacyAction, ToggleDocModePort,
 };
-use super::{ctx_id, end_stale, read_mods, TextService_Impl};
+use super::{ctx_id, read_mods, TextService_Impl};
 use crate::document::doc;
 use crate::input::appinfo;
 use crate::input::cjk_spacing::{self, LastCharKind};
 use crate::input::keys::{self, Mods};
-use crate::link::client::{self, Reply};
+use crate::link::client;
 use crate::tsf::same_com_identity;
 use crate::ui::candidate as cand;
 use crate::ui::langbar::{self, LangBarButton, LearningPause};
@@ -185,16 +185,14 @@ impl TextService_Impl {
     }
 
     pub(in crate::com::service) fn is_simplified_hotkey_eligible(&self, ctx: &ITfContext) -> bool {
-        if !client::may_connect()
-            || !client::may_menu_action()
-            || !client::allow_learning_process()
-            || client::version_mismatch()
-        {
-            return false;
-        }
         // SAFETY: live `ITfContext`; read-only TSF view/window query.
         let edit_kind = unsafe { crate::input::privacy_gate::classify_context_edit(ctx) };
-        simplified_hotkey_eligible(true, true, true, false, edit_kind)
+        simplified_hotkey_eligible(
+            client::may_connect(),
+            client::may_menu_action(),
+            client::allow_learning_process(),
+            edit_kind,
+        )
     }
 
     pub(in crate::com::service) fn handle_simplified_hotkey_down(
@@ -370,26 +368,13 @@ impl TextService_Impl {
                 let (o2, ctx2) = (outcome.clone(), ctx.clone());
                 let granted = doc::request(&ctx, tid, doc::SYNC_WRITE, move |ec| {
                     let svc = svc.get();
-                    let end_stale_local = || {
-                        let stale = svc.comp.borrow_mut().take();
-                        *svc.last_preedit.borrow_mut() = (Vec::new(), 0, None);
-                        svc.clear_anchor_cache();
-                        svc.clear_layout_retry();
-                        if let Some(s) = stale {
-                            end_stale(ec, &ctx2, tid, s);
-                        }
-                        svc.last_char_kind.set(LastCharKind::Unknown);
-                    };
-                    let out = match client::set_ascii(me, new_on) {
-                        Reply::Out(o) => o,
-                        Reply::Pass | Reply::Pending => {
-                            end_stale_local();
-                            o2.set(Outcome { pass: true, ..Default::default() });
-                            return Ok(());
-                        }
+                    let Some(out) = client::set_ascii(me, new_on) else {
+                        svc.end_stale_comp(ec, &ctx2, tid);
+                        o2.set(Outcome { pass: true, ..Default::default() });
+                        return Ok(());
                     };
                     if out.took_over {
-                        end_stale_local();
+                        svc.end_stale_comp(ec, &ctx2, tid);
                     }
                     if out.core_error {
                         o2.set(Outcome { ran: true, ..Default::default() });
@@ -402,15 +387,7 @@ impl TextService_Impl {
                             svc.record_last_preedit(&out, hl_applied);
                         }
                         Err(_) => {
-                            let open = svc.comp.borrow_mut().take();
-                            *svc.last_preedit.borrow_mut() = (Vec::new(), 0, None);
-                            svc.clear_anchor_cache();
-                            svc.clear_layout_retry();
-                            if let Some(c) = open {
-                                let _ = doc::end_composition(ec, &c);
-                            }
-                            svc.last_char_kind.set(LastCharKind::Unknown);
-                            client::release(me);
+                            svc.abort_comp_on_apply_err(ec, me);
                             o2.set(Outcome { ran: true, ..Default::default() });
                             return Ok(());
                         }

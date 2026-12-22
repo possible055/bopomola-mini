@@ -2,7 +2,7 @@ use super::{lex_dir, lm_dir, Engine, Key, KeyKind, Layout, ResetMode};
 use bopomola_engine::engine::{MOD_CONTROL, MOD_SHIFT};
 use std::sync::OnceLock;
 
-fn shared_standard_lm() -> &'static bopomola_engine::engine::Shared {
+pub(super) fn shared_standard_lm() -> &'static bopomola_engine::engine::Shared {
     static SHARED: OnceLock<bopomola_engine::engine::Shared> = OnceLock::new();
     SHARED.get_or_init(|| {
         let mut e = Engine::new(&lex_dir(), Layout::Standard).expect("load lexicon");

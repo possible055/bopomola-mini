@@ -1,9 +1,9 @@
 use super::dual::{Dual, MIN_ROWS};
 use crate::tinylm::cancel;
 use crate::tinylm::compute::kernel::{
-    bias_rows_into, check_gemm_q8, gelu_into, gemm, gemm_strided_kernel, layer_norm_into, restore_rows, selected_kernel,
+    bias_rows_into, check_gemm_q8, gelu_into, gemm_kernel, gemm_strided_kernel, kernel_name, layer_norm_into,
+    restore_rows_with, selected_kernel,
 };
-use crate::tinylm::compute::rowpool;
 use crate::tinylm::inference::{ensure_len, mul_checked, Scratch, Q8_TILE_ROWS};
 use crate::tinylm::load::TinyLm;
 use crate::tinylm::trace;
@@ -130,15 +130,16 @@ impl TinyLm {
                 let off = at
                     .checked_add(mul_checked(id, d))
                     .unwrap_or_else(|| panic!("{}", crate::block_cache::IO_PANIC_MSG));
+                let kernel = self.plain_kernel();
                 if d <= 512 {
                     let mut row_q = [0u8; 512];
                     let dst = &mut row_q[..d];
                     self.raw.read_exact_at(off, dst);
-                    restore_rows(dst, &scales[id..id + 1], d, out);
+                    restore_rows_with(kernel, dst, &scales[id..id + 1], d, out);
                 } else {
                     let mut row_q = vec![0u8; d];
                     self.raw.read_exact_at(off, &mut row_q);
-                    restore_rows(&row_q, &scales[id..id + 1], d, out);
+                    restore_rows_with(kernel, &row_q, &scales[id..id + 1], d, out);
                 }
             }
         }
@@ -155,7 +156,7 @@ impl TinyLm {
         self.mul_with_worker::<2>(be, a, w, c, (m, k, n), None)
     }
 
-    pub(super) fn mul_with_worker<const AVX2_PASSES: usize>(
+    pub(in crate::tinylm) fn mul_with_worker<const AVX2_PASSES: usize>(
         &self,
         be: Backend,
         a: &[f32],
@@ -214,14 +215,12 @@ impl TinyLm {
         };
         let t_gemm = trace::start();
         let od = if be == Backend::OneDnn { Some(self.runtime.onednn().ok_or(TinyLmError::Format)?) } else { None };
-        let kernel = selected_kernel();
+        let kernel = self.plain_kernel();
+        let restore_kernel = if od.is_some() { selected_kernel() } else { kernel };
         if let Some(worker) = dual.filter(|_| n >= 2 && n % 2 == 0) {
             check_gemm_q8(a, q, scales, c, (m, k, n), false);
-            worker.linear(od, a, q, scales, c, &mut ws.f32_tile, (m, k, n))?;
+            worker.linear(od, kernel, a, q, scales, c, &mut ws.f32_tile, (m, k, n))?;
             trace::record(|st| st.dual_linear_calls += 1);
-        } else if let Some(pool) = rowpool::current().filter(|_| od.is_none()) {
-            let ran = pool.gemm_q8(kernel, a, q, scales, c, (m, k, n));
-            assert!(ran, "the selected kernel is one this CPU has");
         } else {
             check_gemm_q8(a, q, scales, c, (m, k, n), false);
             if m > 0 && n > 0 {
@@ -230,7 +229,7 @@ impl TinyLm {
                     let p1 = (p0 + Q8_TILE_ROWS).min(k);
                     let kb = p1 - p0;
                     let tile = ws.f32_tile.ensure_len(mul_checked(kb, n));
-                    restore_rows(&q[p0 * n..p1 * n], &scales[p0..p1], n, tile);
+                    restore_rows_with(restore_kernel, &q[p0 * n..p1 * n], &scales[p0..p1], n, tile);
                     if let Some(od) = od {
                         od.sgemm_strided(a, p0, k, tile, c, 0, n, (m, kb, n), false);
                     } else {
@@ -242,11 +241,9 @@ impl TinyLm {
         }
         if t_gemm.is_some() {
             let dt = trace::elapsed_us(t_gemm);
-            let used_od = od.is_some();
+            let active_kernel = if od.is_some() { "onednn" } else { kernel_name(kernel) };
             trace::record(|st| {
-                if used_od {
-                    st.kernel = "onednn";
-                }
+                st.kernel = active_kernel;
                 st.linear_gemm_us += dt;
                 st.linear_gemm_calls += 1;
             });
@@ -266,11 +263,13 @@ impl TinyLm {
         dual: Option<&mut Dual<'_>>,
     ) -> Result<(), TinyLmError> {
         let od = if be == Backend::OneDnn { Some(self.runtime.onednn().ok_or(TinyLmError::Format)?) } else { None };
+        let kernel = self.plain_kernel();
         let run = |a: &[f32], c: &mut [f32], rows| {
             if let Some(od) = od {
                 od.sgemm_strided(a, 0, k, b, c, 0, n, (rows, k, n), transpose);
             } else {
-                gemm(be, a, b, c, (rows, k, n), transpose);
+                let ran = gemm_kernel(kernel, a, b, c, (rows, k, n), transpose);
+                assert!(ran, "the selected kernel is one this CPU has");
             }
             Ok(())
         };
@@ -307,7 +306,7 @@ impl TinyLm {
         self.mul_logits_with_worker::<2>(be, a, c, dims, None)
     }
 
-    pub(super) fn mul_logits_with_worker<const AVX2_PASSES: usize>(
+    pub(in crate::tinylm) fn mul_logits_with_worker<const AVX2_PASSES: usize>(
         &self,
         be: Backend,
         a: &[f32],
@@ -359,7 +358,8 @@ impl TinyLm {
                 }
                 let od =
                     if be == Backend::OneDnn { Some(self.runtime.onednn().ok_or(TinyLmError::Format)?) } else { None };
-                let kernel = selected_kernel();
+                let kernel = self.plain_kernel();
+                let restore_kernel = if od.is_some() { selected_kernel() } else { kernel };
                 let per = Q8_TILE_ROWS;
                 let chunk_rows_raw = ((512usize << 10) / k.max(1)).clamp(per, 1024);
                 let chunk_rows = (chunk_rows_raw / per) * per;
@@ -393,6 +393,7 @@ impl TinyLm {
                     if let Some(worker) = dual.as_deref_mut().filter(|_| cur_rows >= 2 * per) {
                         worker.logits(
                             od,
+                            kernel,
                             a,
                             q_chunk,
                             &scales[chunk0..chunk0 + cur_rows],
@@ -410,7 +411,13 @@ impl TinyLm {
                             let r1 = chunk0 + local_r1;
                             let rows_in_tile = local_r1 - local_r0;
                             let t = ws.f32_tile.ensure_len(mul_checked(rows_in_tile, k));
-                            restore_rows(&q_chunk[local_r0 * k..local_r1 * k], &scales[r0..r1], k, t);
+                            restore_rows_with(
+                                restore_kernel,
+                                &q_chunk[local_r0 * k..local_r1 * k],
+                                &scales[r0..r1],
+                                k,
+                                t,
+                            );
                             if let Some(od) = od {
                                 od.sgemm_strided(a, 0, k, t, c, r0, n, (m, k, rows_in_tile), true);
                             } else {

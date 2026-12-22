@@ -298,8 +298,6 @@ impl Engine {
             last_full: None,
             appended: 0,
             today: None,
-            learn_panic: false,
-            forget_panic: false,
             tinylm: None,
             rerank_on: false,
             colloquial: None,
@@ -314,7 +312,6 @@ impl Engine {
             fuzzy_skips: 0,
             generation: next_generation(),
             rerank_job: None,
-            rerank_pool: None,
             english: false,
             english_raw_preedit: false,
             shadow_key: [None; 3],
@@ -424,6 +421,23 @@ impl Engine {
     /// they are.
     pub fn load_tinylm(&mut self, path: &Path) -> Result<(), EngineError> {
         self.load_tinylm_with_backend(path, crate::tinylm::InferenceBackend::Rust, crate::tinylm::RerankThreads::Single)
+    }
+
+    #[cfg(feature = "bench-isa")]
+    pub(crate) fn load_tinylm_with_bench_backend(
+        &mut self,
+        path: &Path,
+        request: crate::tinylm::InferenceBackend<'_>,
+        isa: crate::tinylm::IsaOverride,
+        threads: crate::tinylm::RerankThreads,
+    ) -> Result<(), crate::tinylm::BenchLoadError> {
+        self.catch_up_pred();
+        self.invalidate();
+        let st = self.lm.as_ref().ok_or(crate::tinylm::BenchLoadError::Engine(EngineError::LoadFailed))?;
+        let mut model = TinyLm::load_with_bench_backend(path, &st.lm, self.asset_mode, request, isa)?;
+        model.set_rerank_threads(threads);
+        self.set_tinylm(Some(Arc::new(model)));
+        Ok(())
     }
 
     pub(crate) fn load_tinylm_with_backend(

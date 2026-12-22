@@ -224,6 +224,9 @@ pub fn query_dword(key: HKEY, name: &str) -> (u32, u32) {
             Some(&mut cb),
         )
     };
+    if rc == ERROR_MORE_DATA {
+        return (ERROR_UNSUPPORTED_TYPE.0, 0);
+    }
     if rc != ERROR_SUCCESS {
         return (rc.0, 0);
     }
@@ -308,9 +311,11 @@ pub fn delete_value_under(root: HKEY, subkey_path: &str, name: &str) -> Result<(
     }
 }
 
-pub fn read_app_profiles(settings_key: HKEY) -> Vec<(String, u32)> {
-    let Ok(sub) = open_layer_nolink(settings_key, schema::SUBKEY_APP_PROFILES, KEY_READ) else {
-        return Vec::new();
+pub fn read_app_profiles(settings_key: HKEY) -> Result<Vec<(String, u32)>, u32> {
+    let sub = match open_layer_nolink(settings_key, schema::SUBKEY_APP_PROFILES, KEY_READ) {
+        Ok(sub) => sub,
+        Err(rc) if is_missing_rc(rc) => return Ok(Vec::new()),
+        Err(rc) => return Err(rc),
     };
     let mut out = Vec::new();
     let mut name_buf = vec![0u16; 256];
@@ -335,32 +340,57 @@ pub fn read_app_profiles(settings_key: HKEY) -> Vec<(String, u32)> {
         if rc == ERROR_NO_MORE_ITEMS {
             break;
         }
-        if rc == ERROR_SUCCESS && ty == REG_DWORD.0 && data_len == 4 {
-            out.push((String::from_utf16_lossy(&name_buf[..name_len as usize]), data));
+        if rc == ERROR_SUCCESS {
+            if ty == REG_DWORD.0 && data_len == 4 {
+                out.push((String::from_utf16_lossy(&name_buf[..name_len as usize]), data));
+            } else {
+                return Err(ERROR_UNSUPPORTED_TYPE.0);
+            }
+        } else {
+            return Err(rc.0);
         }
     }
-    out
+    Ok(out)
 }
 
-fn read_app_profiles_under(root: HKEY, subkey_path: &str) -> AppProfiles {
-    let Ok(key) = open_path_nolink(root, subkey_path, KEY_READ) else {
-        return AppProfiles::new();
+fn read_app_profiles_under(root: HKEY, subkey_path: &str) -> Result<AppProfiles, u32> {
+    let key = match open_path_nolink(root, subkey_path, KEY_READ) {
+        Ok(key) => key,
+        Err(rc) if is_missing_rc(rc) => return Ok(AppProfiles::new()),
+        Err(rc) => return Err(rc),
     };
-    schema::sanitize_app_profiles(read_app_profiles(key.0))
+    Ok(schema::sanitize_app_profiles(read_app_profiles(key.0)?))
 }
 
-pub fn read_settings_under(root: HKEY, subkey_path: &str) -> Settings {
-    let Ok(key) = open_path_nolink(root, subkey_path, KEY_READ) else {
-        return Settings::default();
+pub fn read_settings_under(root: HKEY, subkey_path: &str) -> Result<Settings, u32> {
+    let key = match open_path_nolink(root, subkey_path, KEY_READ) {
+        Ok(key) => key,
+        Err(rc) if is_missing_rc(rc) => return Ok(Settings::default()),
+        Err(rc) => return Err(rc),
     };
-    let profiles = read_app_profiles(key.0);
-    Settings::from_lookup(
+    let profiles = read_app_profiles(key.0)?;
+    let query_err = std::cell::Cell::new(None);
+    let settings = Settings::from_lookup(
         |name| {
+            if query_err.get().is_some() {
+                return None;
+            }
             let (rc, data) = query_dword(key.0, name);
-            (rc == ERROR_SUCCESS.0).then_some(data)
+            if rc == ERROR_SUCCESS.0 {
+                Some(data)
+            } else if rc == ERROR_FILE_NOT_FOUND.0 {
+                None
+            } else {
+                query_err.set(Some(rc));
+                None
+            }
         },
         profiles,
-    )
+    );
+    match query_err.get() {
+        Some(rc) => Err(rc),
+        None => Ok(settings),
+    }
 }
 
 fn is_missing_rc(rc: u32) -> bool {
@@ -416,11 +446,9 @@ impl RegistryStore {
 }
 
 impl SettingsStore for RegistryStore {
-    fn load(&self) -> Settings {
-        match open_hkcu(KEY_READ) {
-            Ok(hkcu) => read_settings_under(hkcu.0, &self.subkey),
-            Err(_) => Settings::default(),
-        }
+    fn load(&self) -> Result<Settings, StoreError> {
+        let hkcu = open_hkcu(KEY_READ).map_err(map_win32_err)?;
+        read_settings_under(hkcu.0, &self.subkey).map_err(map_win32_err)
     }
 
     fn write(&self, key: SettingKey, value: u32) -> Result<(), StoreError> {
@@ -429,11 +457,9 @@ impl SettingsStore for RegistryStore {
         write_dword_under(hkcu.0, &self.subkey, key.reg_name(), sanitized).map_err(map_win32_err)
     }
 
-    fn app_profiles(&self) -> AppProfiles {
-        match open_hkcu(KEY_READ) {
-            Ok(hkcu) => read_app_profiles_under(hkcu.0, &self.subkey),
-            Err(_) => AppProfiles::new(),
-        }
+    fn app_profiles(&self) -> Result<AppProfiles, StoreError> {
+        let hkcu = open_hkcu(KEY_READ).map_err(map_win32_err)?;
+        read_app_profiles_under(hkcu.0, &self.subkey).map_err(map_win32_err)
     }
 
     fn set_app_profile(&self, exe: &str, mode: Option<ProfileMode>) -> Result<(), StoreError> {
@@ -442,7 +468,7 @@ impl SettingsStore for RegistryStore {
         let subkey = format!(r"{}\{}", self.subkey, schema::SUBKEY_APP_PROFILES);
         match mode {
             Some(m) => {
-                let current = read_app_profiles_under(hkcu.0, &self.subkey);
+                let current = read_app_profiles_under(hkcu.0, &self.subkey).map_err(map_win32_err)?;
                 if !current.contains_key(&clean) && current.len() >= APP_PROFILES_MAX {
                     return Err(StoreError::LimitReached);
                 }
@@ -582,5 +608,48 @@ impl SettingsStore for RegistryStore {
                 let _ = jh.join();
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::Registry::{RegDeleteTreeW, REG_OPTION_VOLATILE};
+
+    #[test]
+    fn read_settings_distinguishes_missing_keys_from_corrupt_types() {
+        let hkcu = open_hkcu(KEY_READ | KEY_WRITE).unwrap();
+        let subkey = format!(r"Software\BopoMolaMiniTest_{}", std::process::id());
+        let wsub = wide_nul(&subkey);
+        unsafe {
+            let _ = RegDeleteTreeW(hkcu.0, PCWSTR(wsub.as_ptr()));
+        }
+        assert!(read_settings_under(hkcu.0, &subkey).unwrap() == Settings::default());
+
+        let mut h = HKEY::default();
+        let rc = unsafe {
+            RegCreateKeyExW(
+                hkcu.0,
+                PCWSTR(wsub.as_ptr()),
+                None,
+                PCWSTR::null(),
+                REG_OPTION_VOLATILE,
+                KEY_READ | KEY_WRITE,
+                None,
+                &mut h,
+                None,
+            )
+        };
+        assert_eq!(rc, ERROR_SUCCESS);
+        let _guard = RegKey(h);
+
+        write_sz_under(hkcu.0, &subkey, SettingKey::Layout.reg_name(), "not-a-dword").unwrap();
+        assert!(read_settings_under(hkcu.0, &subkey) == Err(ERROR_UNSUPPORTED_TYPE.0));
+        write_sz_under(hkcu.0, &subkey, SettingKey::Layout.reg_name(), "x").unwrap();
+        assert!(read_settings_under(hkcu.0, &subkey) == Err(ERROR_UNSUPPORTED_TYPE.0));
+
+        unsafe {
+            let _ = RegDeleteTreeW(hkcu.0, PCWSTR(wsub.as_ptr()));
+        }
     }
 }

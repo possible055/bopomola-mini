@@ -1,5 +1,4 @@
 use crate::ui::gfx;
-use windows::core::w;
 use windows::Win32::Foundation::{POINT, RECT, TRUE};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
@@ -186,13 +185,13 @@ pub(super) fn render_icon_bgra(size: i32, ascii: bool, simplified: bool, light_t
 
             let format = dw
                 .CreateTextFormat(
-                    w!("Microsoft JhengHei UI"),
+                    gfx::FONT,
                     None,
                     DWRITE_FONT_WEIGHT_SEMI_BOLD,
                     DWRITE_FONT_STYLE_NORMAL,
                     DWRITE_FONT_STRETCH_NORMAL,
                     m.font_size,
-                    w!("zh-TW"),
+                    gfx::LOCALE,
                 )
                 .ok()?;
             let _ = format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);

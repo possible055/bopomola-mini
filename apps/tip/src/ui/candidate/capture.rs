@@ -88,11 +88,13 @@ pub fn capture(
     }
     // SAFETY: live interfaces; out parameters are locals.
     unsafe {
-        if privacy_gate::classify_context_edit(ctx) == privacy_gate::HwndEditKind::Password {
-            return None;
-        }
+        let allow_e_fail = match privacy_gate::classify_context_edit(ctx) {
+            privacy_gate::HwndEditKind::Password => return None,
+            privacy_gate::HwndEditKind::RichEditNonPassword => true,
+            privacy_gate::HwndEditKind::Other => false,
+        };
         let range = composition.GetRange().ok()?;
-        if privacy_gate::sample_range(ec, ctx, &range, false).suppress_cand {
+        if privacy_gate::sample_range(ec, ctx, &range, allow_e_fail).suppress_cand {
             return None;
         }
         let doc_mgr = ctx.GetDocumentMgr().ok();

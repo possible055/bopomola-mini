@@ -69,12 +69,11 @@ fn connect_and_hello_detailed(me: &Facts) -> Result<(Pipe, u64, ClientConfig), O
     let (pid, tid) = (std::process::id(), unsafe { GetCurrentThreadId() });
     let seq = 1u64;
     let hello =
-        proto::encode_client(seq, &ClientMsg::Hello { build_hash: proto::BUILD_HASH, pid, tid, app_id: Vec::new() })
-            .ok_or(OpenPipeErr::Other)?;
+        proto::encode_client(seq, &ClientMsg::Hello { pid, tid, app_id: Vec::new() }).ok_or(OpenPipeErr::Other)?;
     pipe.write_all(&hello, deadline).map_err(|_| OpenPipeErr::Other)?;
     let frame = pipe.read_frame(deadline).map_err(|_| OpenPipeErr::Other)?;
     match proto::decode_server(&frame).ok_or(OpenPipeErr::Other)? {
-        (s, ServerMsg::Welcome { config, .. }) if s == seq => Ok((pipe, seq, config)),
+        (s, ServerMsg::Welcome { config }) if s == seq => Ok((pipe, seq, config)),
         _ => Err(OpenPipeErr::Other),
     }
 }

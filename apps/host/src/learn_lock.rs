@@ -1,16 +1,13 @@
 use bopomola_protocol::ids::IDS;
-use bopomola_winutil::fs::{self, disk_dir_is_plain, disk_file_info, CallerSids, OwnedHandle};
+use bopomola_winutil::fs::{self, CallerSids, OwnedHandle};
 use bopomola_winutil::pipeio;
 use std::path::{Path, PathBuf};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_SHARING_VIOLATION, GENERIC_READ, GENERIC_WRITE, HANDLE,
-};
+use windows::Win32::Foundation::{ERROR_SHARING_VIOLATION, GENERIC_READ, GENERIC_WRITE};
 use windows::Win32::Security::{SetKernelObjectSecurity, DACL_SECURITY_INFORMATION, SECURITY_ATTRIBUTES};
 use windows::Win32::Storage::FileSystem::{
-    CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_NONE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, OPEN_ALWAYS, READ_CONTROL, WRITE_DAC,
+    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_NONE, OPEN_ALWAYS, READ_CONTROL,
+    WRITE_DAC,
 };
 
 pub(crate) struct CacheDir {
@@ -19,27 +16,13 @@ pub(crate) struct CacheDir {
 }
 
 pub(crate) fn cache_dir() -> Option<CacheDir> {
-    let mut path = fs::local_app_data_dir()?;
-    let base =
-        fs::open_nolink(&path, FILE_READ_ATTRIBUTES.0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, true)?;
-    if !disk_dir_is_plain(base.0) {
-        return None;
-    }
+    let base_path = fs::local_app_data_dir()?;
+    let base = fs::open_plain_base_dir(&base_path)?;
     let sids = CallerSids::current()?;
-    let mut pin = |name: &str| {
-        path.push(name);
-        if let Err(e) = std::fs::create_dir(&path) {
-            if e.kind() != std::io::ErrorKind::AlreadyExists {
-                return None;
-            }
-        }
-        let h =
-            fs::open_nolink(&path, FILE_READ_ATTRIBUTES.0 | READ_CONTROL.0, FILE_SHARE_READ | FILE_SHARE_WRITE, true)?;
-        (disk_dir_is_plain(h.0) && sids.owns(&fs::handle_owner_sid(h.0)?)).then_some(h)
-    };
-    let app = pin(IDS.data_dir)?;
-    let cache = pin("cache")?;
-    Some(CacheDir { path, _guards: [base, app, cache] })
+    let sd = sids.strict_sd()?;
+    let (app_path, app) = fs::open_or_create_pinned_subdir(&base_path, IDS.data_dir, &sids, Some(&sd)).ok()??;
+    let (cache_path, cache) = fs::open_or_create_pinned_subdir(&app_path, "cache", &sids, Some(&sd)).ok()??;
+    Some(CacheDir { path: cache_path, _guards: [base, app, cache] })
 }
 
 pub const LOCK_FILE_NAME: &str = "host.lock";
@@ -48,21 +31,7 @@ pub const LEARNING_SUBDIR: &str = "learning";
 /// Process-lifetime exclusive lock on `%LOCALAPPDATA%\<IDS.timing_dir>\host.lock`.
 /// Intentionally does not derive `Debug` (R2).
 pub struct HostLock {
-    handle: HANDLE,
-}
-
-// SAFETY: A Win32 file handle is process-wide kernel state, not thread-affine; `CloseHandle` may run on any thread.
-unsafe impl Send for HostLock {}
-
-impl Drop for HostLock {
-    fn drop(&mut self) {
-        if !self.handle.is_invalid() {
-            // SAFETY: exclusively owned valid handle opened by `acquire_in_base`.
-            unsafe {
-                let _ = CloseHandle(self.handle);
-            }
-        }
-    }
+    _handle: OwnedHandle,
 }
 
 /// Outcome of acquiring the cross-session learning lock.
@@ -84,39 +53,18 @@ pub fn acquire_default() -> LockOutcome {
 
 /// Parameterized lock acquisition under `local_app_data\<timing_dir_name>\host.lock` (testable on temp dirs).
 pub fn acquire_in_base(local_app_data: &Path, timing_dir_name: &str) -> LockOutcome {
-    if timing_dir_name.is_empty()
-        || timing_dir_name.contains(['\\', '/', ':'])
-        || timing_dir_name == "."
-        || timing_dir_name == ".."
-    {
-        return LockOutcome::Failed;
-    }
     let Some(sids) = CallerSids::current() else {
         return LockOutcome::Failed;
     };
     let Some(sd) = sids.strict_sd() else {
         return LockOutcome::Failed;
     };
-
-    // Layer 1: verify `<local_app_data>` is a real non-reparse disk directory.
-    // Include `FILE_SHARE_DELETE` on Layer 1 (`%LOCALAPPDATA%`, matching `core/src/learn_store.rs`)
-    // so we never block unrelated operations on the user's LocalAppData directory; Layer 2 (`<timing_dir>`)
-    // remains pinned WITHOUT `FILE_SHARE_DELETE` to prevent junction TOCTOU.
-    let Some(_base_guard) = fs::open_nolink(
-        local_app_data,
-        FILE_READ_ATTRIBUTES.0,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        true,
-    ) else {
+    let Some(_base_guard) = fs::open_plain_base_dir(local_app_data) else {
         return LockOutcome::Failed;
     };
-    if !disk_dir_is_plain(_base_guard.0) {
-        return LockOutcome::Failed;
-    }
-
-    // Layer 2: create (if absent) and pin `<local_app_data>\<timing_dir_name>` without `FILE_SHARE_DELETE`.
-    let timing_dir = local_app_data.join(timing_dir_name);
-    let Some(timing_w) = fs::wide_nul(&timing_dir) else {
+    let Ok(Some((timing_dir, _dir_guard))) =
+        fs::open_or_create_pinned_subdir(local_app_data, timing_dir_name, &sids, Some(&sd))
+    else {
         return LockOutcome::Failed;
     };
     let sa = SECURITY_ATTRIBUTES {
@@ -124,31 +72,11 @@ pub fn acquire_in_base(local_app_data: &Path, timing_dir_name: &str) -> LockOutc
         lpSecurityDescriptor: sd.0 .0,
         bInheritHandle: false.into(),
     };
-    // SAFETY: NUL-terminated path and live `SECURITY_ATTRIBUTES`.
-    if let Err(e) = unsafe { CreateDirectoryW(PCWSTR(timing_w.as_ptr()), Some(&sa)) } {
-        if pipeio::win32(&e) != ERROR_ALREADY_EXISTS.0 {
-            return LockOutcome::Failed;
-        }
-    }
-    // Pin `<timing_dir>` without `FILE_SHARE_DELETE` so it cannot be swapped for a junction while opening `host.lock`.
-    let Some(_dir_guard) =
-        fs::open_nolink(&timing_dir, FILE_READ_ATTRIBUTES.0 | READ_CONTROL.0, FILE_SHARE_READ | FILE_SHARE_WRITE, true)
-    else {
-        return LockOutcome::Failed;
-    };
-    if !disk_dir_is_plain(_dir_guard.0) {
-        return LockOutcome::Failed;
-    }
-    if fs::handle_owner_sid(_dir_guard.0).as_deref().is_none_or(|o| !sids.owns(o)) {
-        return LockOutcome::Failed;
-    }
-
-    // Layer 3: acquire exclusive `host.lock` (`share_mode = 0`, `FILE_FLAG_OPEN_REPARSE_POINT`, strict DACL).
     let lock_path = timing_dir.join(LOCK_FILE_NAME);
     let Some(lock_w) = fs::wide_nul(&lock_path) else {
         return LockOutcome::Failed;
     };
-    // SAFETY: NUL-terminated path and live `SECURITY_ATTRIBUTES`; handle owned by `HostLock` on success.
+    // SAFETY: NUL-terminated path and live `SECURITY_ATTRIBUTES`; handle owned by `OwnedHandle`.
     let lock_h = match unsafe {
         CreateFileW(
             PCWSTR(lock_w.as_ptr()),
@@ -160,30 +88,19 @@ pub fn acquire_in_base(local_app_data: &Path, timing_dir_name: &str) -> LockOutc
             None,
         )
     } {
-        Ok(h) => h,
+        Ok(h) => OwnedHandle(h),
         Err(e) if pipeio::win32(&e) == ERROR_SHARING_VIOLATION.0 => return LockOutcome::AlreadyHeld,
         Err(_) => return LockOutcome::Failed,
     };
-    let lock = HostLock { handle: lock_h };
-    let Some(lock_info) = disk_file_info(lock.handle) else {
-        return LockOutcome::Failed;
-    };
-    if (lock_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0) != 0
-        || (lock_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0
-        || lock_info.nNumberOfLinks != 1
-    {
+    if !fs::file_is_plain_owned(lock_h.0, &sids) {
         return LockOutcome::Failed;
     }
-    if fs::handle_owner_sid(lock.handle).as_deref().is_none_or(|o| !sids.owns(o)) {
-        return LockOutcome::Failed;
-    }
-    // Harden DACL on the verified open file handle (never `SetSecurityInfo` on a directory).
-    // SAFETY: `lock.handle` opened with `WRITE_DAC` and verified regular non-reparse single-link file owned by us.
-    if unsafe { SetKernelObjectSecurity(lock.handle, DACL_SECURITY_INFORMATION, sd.0) }.is_err() {
+    // SAFETY: `lock_h.0` opened with `WRITE_DAC` and verified regular non-reparse single-link file owned by us.
+    if unsafe { SetKernelObjectSecurity(lock_h.0, DACL_SECURITY_INFORMATION, sd.0) }.is_err() {
         return LockOutcome::Failed;
     }
 
-    LockOutcome::Acquired { lock, learning_dir: timing_dir.join(LEARNING_SUBDIR) }
+    LockOutcome::Acquired { lock: HostLock { _handle: lock_h }, learning_dir: timing_dir.join(LEARNING_SUBDIR) }
 }
 
 #[cfg(test)]

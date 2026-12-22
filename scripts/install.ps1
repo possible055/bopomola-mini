@@ -71,8 +71,16 @@ if (-not $FilesOnly -and -not $elevated) {
     throw 'Run install.ps1 as administrator, or use -CopyUpstreamLearning from a non-elevated session.'
 }
 
+function Stop-MiniHost {
+    if ($FilesOnly) { return }
+    $targetExe = Join-Path $InstallDir 'bopomola-mini-host.exe'
+    Get-Process -Name 'bopomola-mini-host' -ErrorAction SilentlyContinue |
+        Where-Object { -not $_.Path -or $_.Path -ieq $targetExe } |
+        Stop-Process -Force
+}
+
 if ($Uninstall) {
-    Get-Process -Name 'bopomola-mini-host' -ErrorAction SilentlyContinue | Stop-Process -Force
+    Stop-MiniHost
     $dll64 = Join-Path $InstallDir 'bopomola_mini_tip.dll'
     $dll32 = Join-Path $InstallDir 'bopomola_mini_tip32.dll'
     if (Test-Path -LiteralPath $dll64) {
@@ -83,7 +91,9 @@ if ($Uninstall) {
         $u32 = Start-Process -FilePath "$env:SystemRoot\SysWOW64\regsvr32.exe" -ArgumentList @('/s', '/u', "`"$dll32`"") -Wait -PassThru
         if ($u32.ExitCode -ne 0) { throw "regsvr32 /u x86 failed ($($u32.ExitCode))" }
     }
-    Remove-ItemProperty -Path $runKey -Name $runName -ErrorAction SilentlyContinue
+    if ((Test-Path -LiteralPath $runKey) -and $null -ne (Get-Item -LiteralPath $runKey).GetValue($runName)) {
+        Remove-ItemProperty -LiteralPath $runKey -Name $runName
+    }
     Write-Host "Unregistered BopoMola Mini. Remove $InstallDir manually after reboot if DLLs remain locked."
     exit 0
 }
@@ -115,11 +125,6 @@ foreach ($rel in $requiredDirs) {
     }
 }
 
-function Stop-MiniHost {
-    if ($FilesOnly) { return }
-    Get-Process -Name 'bopomola-mini-host' -ErrorAction SilentlyContinue | Stop-Process -Force
-}
-
 # Replaces a directory as a whole. Copy-Item onto a directory that exists would put the copy inside it (data\data) and
 # leave the old files in use. The old directory stays in place until the new copy is complete.
 function Copy-ReplaceDirectory([string]$Src, [string]$Dst) {
@@ -133,12 +138,13 @@ function Copy-ReplaceDirectory([string]$Src, [string]$Dst) {
             # Typing in any app starts the host again, and its open model files block the rename: stop it right before each try.
             for ($try = 1; ; $try++) {
                 Stop-MiniHost
-                Start-Sleep -Milliseconds 300
+                if (-not $FilesOnly) { Start-Sleep -Milliseconds 300 }
                 try {
                     Rename-Item -LiteralPath $Dst -NewName "$leaf.old-$suffix"
                     break
                 } catch {
                     if ($try -ge 5) { throw }
+                    if ($FilesOnly) { Start-Sleep -Milliseconds 20 }
                 }
             }
         }
@@ -168,7 +174,7 @@ function Copy-ReplaceLocked([string]$Src, [string]$Dst) {
             if ($renamed -and (Test-Path -LiteralPath $old -PathType Leaf) -and -not (Test-Path -LiteralPath $Dst)) {
                 Rename-Item -LiteralPath $old -NewName $leaf -Force -ErrorAction SilentlyContinue
             }
-            if ($renamed) { throw }
+            throw
         }
     }
     Copy-Item -LiteralPath $Src -Destination $Dst -Force
@@ -188,7 +194,7 @@ function Remove-LockedFile([string]$Path) {
         } catch {
             if ($try -ge 5) { throw }
             Stop-MiniHost
-            Start-Sleep -Milliseconds 300
+            Start-Sleep -Milliseconds $(if ($FilesOnly) { 20 } else { 300 })
         }
     }
     Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue

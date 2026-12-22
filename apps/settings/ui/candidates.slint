@@ -1,6 +1,7 @@
-import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { ComboBox, LineEdit } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import {
+    PageScroll,
     PageHeader,
     SectionCard,
     RowDivider,
@@ -18,9 +19,7 @@ export struct AppProfileEntry {
     mode-label: string,
 }
 
-export component CandidatesPage inherits ScrollView {
-    horizontal-scrollbar-policy: always-off;
-
+export component CandidatesPage inherits PageScroll {
     in property <int> layout-idx: 0;
     in-out property <bool> prediction: true;
     in-out property <bool> browser-first-syllable: false;
@@ -63,307 +62,297 @@ export component CandidatesPage inherits ScrollView {
         }
     }
 
-    VerticalLayout {
-        width: root.visible-width;
-        padding-left: Theme.page-padding-x;
-        padding-right: Theme.page-padding-x;
-        padding-top: Theme.page-padding-y;
-        padding-bottom: 56px;
-        spacing: Theme.card-spacing;
-        alignment: start;
+    PageHeader {
+        title: "選字與模型";
+    }
 
-        PageHeader {
-            title: "選字與模型";
-        }
+    SectionCard {
+        title: "預測與會意重排";
 
-        SectionCard {
-            title: "預測與會意重排";
+        SettingRow {
+            title: "聯想預測列";
+            subtitle: root.layout-idx == 2
+                ? "雙拼僅顯示英文補完"
+                : root.layout-idx == 3
+                ? "漢語拼音不適用"
+                : "";
+            enabled: root.layout-idx != 3;
 
-            SettingRow {
-                title: "聯想預測列";
-                subtitle: root.layout-idx == 2
-                    ? "雙拼僅顯示英文補完"
-                    : root.layout-idx == 3
-                    ? "漢語拼音不適用"
-                    : "";
+            M3Switch {
                 enabled: root.layout-idx != 3;
-
-                M3Switch {
-                    enabled: root.layout-idx != 3;
-                    checked <=> root.prediction;
-                    toggled => { root.set-bool("prediction", root.prediction); }
-                }
+                checked <=> root.prediction;
+                toggled => { root.set-bool("prediction", root.prediction); }
             }
+        }
 
-            RowDivider { indented: true; }
+        RowDivider { indented: true; }
 
-            SettingRow {
-                title: "瀏覽器首音節隱藏預測列";
-                subtitle: "限注音排列且未開簡碼";
-                indented: true;
+        SettingRow {
+            title: "瀏覽器首音節隱藏預測列";
+            subtitle: "限注音排列且未開簡碼";
+            indented: true;
+            enabled: (root.layout-idx == 0 || root.layout-idx == 1) && root.prediction && !root.abbreviation;
+
+            M3Switch {
                 enabled: (root.layout-idx == 0 || root.layout-idx == 1) && root.prediction && !root.abbreviation;
-
-                M3Switch {
-                    enabled: (root.layout-idx == 0 || root.layout-idx == 1) && root.prediction && !root.abbreviation;
-                    checked <=> root.browser-first-syllable;
-                    toggled => { root.set-bool("browser_first_syllable", root.browser-first-syllable); }
-                }
+                checked <=> root.browser-first-syllable;
+                toggled => { root.set-bool("browser_first_syllable", root.browser-first-syllable); }
             }
+        }
 
-            RowDivider { indented: true; }
+        RowDivider { indented: true; }
 
-            SettingRow {
-                title: "簡碼輸入";
-                subtitle: "限注音排列";
-                indented: true;
+        SettingRow {
+            title: "簡碼輸入";
+            subtitle: "限注音排列";
+            indented: true;
+            enabled: (root.layout-idx == 0 || root.layout-idx == 1) && root.prediction;
+
+            M3Switch {
                 enabled: (root.layout-idx == 0 || root.layout-idx == 1) && root.prediction;
-
-                M3Switch {
-                    enabled: (root.layout-idx == 0 || root.layout-idx == 1) && root.prediction;
-                    checked <=> root.abbreviation;
-                    toggled => { root.set-bool("abbreviation", root.abbreviation); }
-                }
+                checked <=> root.abbreviation;
+                toggled => { root.set-bool("abbreviation", root.abbreviation); }
             }
+        }
 
-            RowDivider {}
+        RowDivider {}
 
-            SettingRow {
-                title: "降低敏感詞排序";
+        SettingRow {
+            title: "降低敏感詞排序";
 
-                M3Switch {
-                    checked <=> root.demote-sensitive;
-                    toggled => { root.set-bool("demote_sensitive", root.demote-sensitive); }
-                }
+            M3Switch {
+                checked <=> root.demote-sensitive;
+                toggled => { root.set-bool("demote_sensitive", root.demote-sensitive); }
             }
+        }
 
-            RowDivider {}
+        RowDivider {}
 
-            SettingRow {
-                title: "會意重排（TinyLM）";
-                subtitle: "需先開啟「降低敏感詞排序」";
+        SettingRow {
+            title: "會意重排（TinyLM）";
+            subtitle: "需先開啟「降低敏感詞排序」";
+            enabled: root.demote-sensitive;
+
+            M3Switch {
                 enabled: root.demote-sensitive;
-
-                M3Switch {
-                    enabled: root.demote-sensitive;
-                    checked <=> root.rerank;
-                    toggled => { root.set-bool("rerank", root.rerank); }
-                }
+                checked <=> root.rerank;
+                toggled => { root.set-bool("rerank", root.rerank); }
             }
+        }
 
-            RowDivider { indented: true; }
+        RowDivider { indented: true; }
 
-            SettingRow {
-                title: "重排強度";
-                indented: true;
+        SettingRow {
+            title: "重排強度";
+            indented: true;
+            enabled: root.demote-sensitive && root.rerank;
+
+            ComboBox {
+                width: Theme.combo-width;
                 enabled: root.demote-sensitive && root.rerank;
+                model: ["保守", "標準", "積極"];
+                current-index <=> root.rerank-level-idx;
+                selected(_) => { root.set-int("rerank_level", root.rerank-level-idx); }
+            }
+        }
+    }
+
+    SectionCard {
+        title: "模糊音與容錯";
+
+        SettingRow {
+            title: "三聲變調容錯";
+
+            M3Switch {
+                checked <=> root.tone3-sandhi;
+                toggled => { root.set-bool("tone3_sandhi", root.tone3-sandhi); }
+            }
+        }
+
+        RowDivider {}
+
+        VerticalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-top: 10px;
+            padding-bottom: 10px;
+
+            FlexboxLayout {
+                spacing: 8px;
+                alignment: start;
+
+                FilterChip {
+                    text: "ㄣ / ㄥ";
+                    enabled: root.layout-idx != 3;
+                    selected <=> root.fuzzy-en-eng;
+                    toggled(c) => { root.toggle-fuzzy-bit(0, c); }
+                }
+                FilterChip {
+                    text: "ㄓ / ㄗ";
+                    enabled: root.layout-idx != 3;
+                    selected <=> root.fuzzy-zh-z;
+                    toggled(c) => { root.toggle-fuzzy-bit(1, c); }
+                }
+                FilterChip {
+                    text: "ㄔ / ㄘ";
+                    enabled: root.layout-idx != 3;
+                    selected <=> root.fuzzy-ch-c;
+                    toggled(c) => { root.toggle-fuzzy-bit(2, c); }
+                }
+                FilterChip {
+                    text: "ㄕ / ㄙ";
+                    enabled: root.layout-idx != 3;
+                    selected <=> root.fuzzy-sh-s;
+                    toggled(c) => { root.toggle-fuzzy-bit(3, c); }
+                }
+                FilterChip {
+                    text: "相鄰鍵誤按";
+                    enabled: root.layout-idx == 0;
+                    selected <=> root.fuzzy-adjacent;
+                    toggled(c) => { root.toggle-fuzzy-bit(4, c); }
+                }
+                FilterChip {
+                    text: "同欄單符";
+                    enabled: root.layout-idx == 0 || root.layout-idx == 1;
+                    selected <=> root.fuzzy-one-sym;
+                    toggled(c) => { root.toggle-fuzzy-bit(5, c); }
+                }
+            }
+        }
+    }
+
+    SectionCard {
+        title: "擴充詞包";
+
+        VerticalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-top: 8px;
+            padding-bottom: 10px;
+
+            FlexboxLayout {
+                spacing: 8px;
+                alignment: start;
+
+                FilterChip { text: "ACG"; selected <=> root.pack-acg; toggled(c) => { root.set-bool("pack_acg", c); } }
+                FilterChip { text: "名言／引語"; selected <=> root.pack-quotes; toggled(c) => { root.set-bool("pack_quotes", c); } }
+                FilterChip { text: "資訊科技"; selected <=> root.pack-it; toggled(c) => { root.set-bool("pack_it", c); } }
+                FilterChip { text: "流行語"; selected <=> root.pack-meme; toggled(c) => { root.set-bool("pack_meme", c); } }
+                FilterChip { text: "美妝"; selected <=> root.pack-beauty; toggled(c) => { root.set-bool("pack_beauty", c); } }
+                FilterChip { text: "醫療"; selected <=> root.pack-medical; toggled(c) => { root.set-bool("pack_medical", c); } }
+                FilterChip { text: "法律"; selected <=> root.pack-legal; toggled(c) => { root.set-bool("pack_legal", c); } }
+                FilterChip { text: "占星"; selected <=> root.pack-astro; toggled(c) => { root.set-bool("pack_astro", c); } }
+                FilterChip { text: "ACG 梗"; selected <=> root.pack-acgmeme; toggled(c) => { root.set-bool("pack_acgmeme", c); } }
+            }
+        }
+    }
+
+    SectionCard {
+        title: "語境模式";
+
+        SettingRow {
+            title: "預設模式";
+            subtitle: "依視窗自動切換聊天／書面";
+
+            ComboBox {
+                width: Theme.combo-width;
+                model: ["自動（聊天／書面）", "全部聊天", "全部書面"];
+                current-index <=> root.profile-mode-idx;
+                selected(_) => { root.set-int("profile_mode", root.profile-mode-idx); }
+            }
+        }
+
+        RowDivider {}
+
+        VerticalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-top: 12px;
+            padding-bottom: 10px;
+            spacing: 10px;
+
+            Text {
+                text: "個別應用程式規則";
+                color: Theme.on-surface;
+                font-size: 13.5px;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                LineEdit {
+                    horizontal-stretch: 1;
+                    min-width: 96px;
+                    placeholder-text: "例如：notepad.exe";
+                    text <=> root.new-app-exe;
+                    accepted(_) => { root.submit-app-profile(); }
+                }
 
                 ComboBox {
-                    width: Theme.combo-width;
-                    enabled: root.demote-sensitive && root.rerank;
-                    model: ["保守", "標準", "積極"];
-                    current-index <=> root.rerank-level-idx;
-                    selected(_) => { root.set-int("rerank_level", root.rerank-level-idx); }
+                    width: 104px;
+                    model: ["聊天", "書面"];
+                    current-index <=> root.new-app-mode-idx;
                 }
-            }
-        }
 
-        SectionCard {
-            title: "模糊音與容錯";
-
-            SettingRow {
-                title: "三聲變調容錯";
-
-                M3Switch {
-                    checked <=> root.tone3-sandhi;
-                    toggled => { root.set-bool("tone3_sandhi", root.tone3-sandhi); }
+                ActionButton {
+                    y: (parent.height - self.height) / 2;
+                    text: "新增／更新";
+                    kind: ButtonKind.filled;
+                    enabled: root.new-app-exe != "";
+                    clicked => { root.submit-app-profile(); }
                 }
             }
 
-            RowDivider {}
-
-            VerticalLayout {
-                padding-left: 16px;
-                padding-right: 16px;
-                padding-top: 10px;
-                padding-bottom: 10px;
-
-                FlexboxLayout {
-                    spacing: 8px;
-                    alignment: start;
-
-                    FilterChip {
-                        text: "ㄣ / ㄥ";
-                        enabled: root.layout-idx != 3;
-                        selected <=> root.fuzzy-en-eng;
-                        toggled(c) => { root.toggle-fuzzy-bit(0, c); }
-                    }
-                    FilterChip {
-                        text: "ㄓ / ㄗ";
-                        enabled: root.layout-idx != 3;
-                        selected <=> root.fuzzy-zh-z;
-                        toggled(c) => { root.toggle-fuzzy-bit(1, c); }
-                    }
-                    FilterChip {
-                        text: "ㄔ / ㄘ";
-                        enabled: root.layout-idx != 3;
-                        selected <=> root.fuzzy-ch-c;
-                        toggled(c) => { root.toggle-fuzzy-bit(2, c); }
-                    }
-                    FilterChip {
-                        text: "ㄕ / ㄙ";
-                        enabled: root.layout-idx != 3;
-                        selected <=> root.fuzzy-sh-s;
-                        toggled(c) => { root.toggle-fuzzy-bit(3, c); }
-                    }
-                    FilterChip {
-                        text: "相鄰鍵誤按";
-                        enabled: root.layout-idx == 0;
-                        selected <=> root.fuzzy-adjacent;
-                        toggled(c) => { root.toggle-fuzzy-bit(4, c); }
-                    }
-                    FilterChip {
-                        text: "同欄單符";
-                        enabled: root.layout-idx == 0 || root.layout-idx == 1;
-                        selected <=> root.fuzzy-one-sym;
-                        toggled(c) => { root.toggle-fuzzy-bit(5, c); }
-                    }
-                }
-            }
-        }
-
-        SectionCard {
-            title: "擴充詞包";
-
-            VerticalLayout {
-                padding-left: 16px;
-                padding-right: 16px;
-                padding-top: 8px;
-                padding-bottom: 10px;
-
-                FlexboxLayout {
-                    spacing: 8px;
-                    alignment: start;
-
-                    FilterChip { text: "ACG"; selected <=> root.pack-acg; toggled(c) => { root.set-bool("pack_acg", c); } }
-                    FilterChip { text: "名言／引語"; selected <=> root.pack-quotes; toggled(c) => { root.set-bool("pack_quotes", c); } }
-                    FilterChip { text: "資訊科技"; selected <=> root.pack-it; toggled(c) => { root.set-bool("pack_it", c); } }
-                    FilterChip { text: "流行語"; selected <=> root.pack-meme; toggled(c) => { root.set-bool("pack_meme", c); } }
-                    FilterChip { text: "美妝"; selected <=> root.pack-beauty; toggled(c) => { root.set-bool("pack_beauty", c); } }
-                    FilterChip { text: "醫療"; selected <=> root.pack-medical; toggled(c) => { root.set-bool("pack_medical", c); } }
-                    FilterChip { text: "法律"; selected <=> root.pack-legal; toggled(c) => { root.set-bool("pack_legal", c); } }
-                    FilterChip { text: "占星"; selected <=> root.pack-astro; toggled(c) => { root.set-bool("pack_astro", c); } }
-                    FilterChip { text: "ACG 梗"; selected <=> root.pack-acgmeme; toggled(c) => { root.set-bool("pack_acgmeme", c); } }
-                }
-            }
-        }
-
-        SectionCard {
-            title: "語境模式";
-
-            SettingRow {
-                title: "預設模式";
-                subtitle: "依視窗自動切換聊天／書面";
-
-                ComboBox {
-                    width: Theme.combo-width;
-                    model: ["自動（聊天／書面）", "全部聊天", "全部書面"];
-                    current-index <=> root.profile-mode-idx;
-                    selected(_) => { root.set-int("profile_mode", root.profile-mode-idx); }
-                }
-            }
-
-            RowDivider {}
-
-            VerticalLayout {
-                padding-left: 16px;
-                padding-right: 16px;
-                padding-top: 12px;
-                padding-bottom: 10px;
-                spacing: 10px;
+            if root.app-profiles.length == 0: Rectangle {
+                height: 40px;
+                border-radius: Theme.radius-control;
+                background: Theme.surface-nested;
 
                 Text {
-                    text: "個別應用程式規則";
-                    color: Theme.on-surface;
-                    font-size: 13.5px;
+                    text: "尚無規則";
+                    color: Theme.on-surface-variant;
+                    font-size: 12.5px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
                 }
+            }
 
-                HorizontalLayout {
-                    spacing: 8px;
+            if root.app-profiles.length > 0: Rectangle {
+                border-radius: Theme.radius-control;
+                background: Theme.surface-nested;
 
-                    LineEdit {
-                        horizontal-stretch: 1;
-                        min-width: 96px;
-                        placeholder-text: "例如：notepad.exe";
-                        text <=> root.new-app-exe;
-                        accepted(_) => { root.submit-app-profile(); }
-                    }
+                VerticalLayout {
+                    padding-top: 4px;
+                    padding-bottom: 4px;
 
-                    ComboBox {
-                        width: 104px;
-                        model: ["聊天", "書面"];
-                        current-index <=> root.new-app-mode-idx;
-                    }
+                    for entry[idx] in root.app-profiles: VerticalLayout {
+                        if idx > 0: RowDivider {}
 
-                    ActionButton {
-                        y: (parent.height - self.height) / 2;
-                        text: "新增／更新";
-                        kind: ButtonKind.filled;
-                        enabled: root.new-app-exe != "";
-                        clicked => { root.submit-app-profile(); }
-                    }
-                }
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 8px;
+                            padding-top: 6px;
+                            padding-bottom: 6px;
+                            spacing: 10px;
 
-                if root.app-profiles.length == 0: Rectangle {
-                    height: 40px;
-                    border-radius: Theme.radius-control;
-                    background: Theme.surface-nested;
+                            Text {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                text: entry.exe;
+                                color: Theme.on-surface;
+                                font-size: 13px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
 
-                    Text {
-                        text: "尚無規則";
-                        color: Theme.on-surface-variant;
-                        font-size: 12.5px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                }
+                            ModeBadge {
+                                y: (parent.height - self.height) / 2;
+                                text: entry.mode-label;
+                            }
 
-                if root.app-profiles.length > 0: Rectangle {
-                    border-radius: Theme.radius-control;
-                    background: Theme.surface-nested;
-
-                    VerticalLayout {
-                        padding-top: 4px;
-                        padding-bottom: 4px;
-
-                        for entry[idx] in root.app-profiles: VerticalLayout {
-                            if idx > 0: RowDivider {}
-
-                            HorizontalLayout {
-                                padding-left: 14px;
-                                padding-right: 8px;
-                                padding-top: 6px;
-                                padding-bottom: 6px;
-                                spacing: 10px;
-
-                                Text {
-                                    horizontal-stretch: 1;
-                                    min-width: 0px;
-                                    text: entry.exe;
-                                    color: Theme.on-surface;
-                                    font-size: 13px;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                }
-
-                                ModeBadge {
-                                    y: (parent.height - self.height) / 2;
-                                    text: entry.mode-label;
-                                }
-
-                                IconButton {
-                                    y: (parent.height - self.height) / 2;
-                                    clicked => { root.remove-app-profile(entry.exe); }
-                                }
+                            IconButton {
+                                y: (parent.height - self.height) / 2;
+                                clicked => { root.remove-app-profile(entry.exe); }
                             }
                         }
                     }

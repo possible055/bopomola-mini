@@ -1,9 +1,15 @@
-use super::compatibility::{poll_snapshot_allowed, sanitize_mismatched_config, sanitize_mismatched_out};
-use super::pending::{busy_retry_delay, has_retry_roundtrip_budget, PeekFrameStatus, PendingKey};
+use super::pending::{PeekFrameStatus, PendingKey};
 use crate::link::poll::{Asked, Late, Seq, PENDING_KEY_WINDOW_MS, POLL_MS};
 use crate::pipeio::{ERR_BAD_DATA, ERR_TIMEOUT};
 use bopomola_protocol::{self as proto, ClientConfig, ClientMsg, Out, PollResult, ServerMsg};
 use std::time::Duration;
+
+/// Returns whether a polled `Out` snapshot is valid for `layout`:
+/// `proto::snapshot_ok(out)` must hold, and an open top-of-page candidate bar
+/// (`candidate_selected >= 0`) is allowed only for Flypy (`layout == 2`) and Pinyin (`layout == 3`).
+pub(crate) fn poll_snapshot_allowed(layout: u8, out: &Out) -> bool {
+    proto::snapshot_ok(out) && (out.candidate_selected < 0 || matches!(layout, 2 | 3))
+}
 
 /// §5.4's 500 ms deadline. The in-DLL engine measured a per-key p95 of 5.5 ms and a maximum of 12.5 ms (§3.13); 500 ms is far above both.
 pub const REPLY_MS: u64 = 500;
@@ -20,22 +26,13 @@ pub(crate) struct ConnState {
     pub(crate) config: ClientConfig,
     /// The polls, config refreshes, and focus-abandoned `PendingKey` answers of this connection whose answers are still to come; gone with the connection.
     pub(crate) late: Late,
-    /// True when `Welcome.build_hash != proto::BUILD_HASH` (old DLL talking to upgraded host, or vice versa).
-    pub(crate) version_mismatch: bool,
     /// In-flight key awaiting late `Out(seq)` after a 0-byte `ERR_TIMEOUT`.
     pub(crate) pending_key: Option<PendingKey>,
 }
 
 impl ConnState {
     pub(crate) fn new() -> Self {
-        Self {
-            seq: 0,
-            composing: false,
-            config: ClientConfig::default(),
-            late: Late::default(),
-            version_mismatch: false,
-            pending_key: None,
-        }
+        Self { seq: 0, composing: false, config: ClientConfig::default(), late: Late::default(), pending_key: None }
     }
 
     /// True iff no composition is open AND no `PendingKey` is in flight, so the 60 s idle timer may close the pipe.
@@ -87,9 +84,8 @@ impl ConnState {
         };
         match self.answer_counted(port, seq, deadline_ms) {
             Ok(ServerMsg::Config(cfg)) => {
-                let sanitized = if self.version_mismatch { sanitize_mismatched_config(cfg) } else { cfg };
-                self.config = sanitized;
-                port.on_config_updated(sanitized);
+                self.config = cfg;
+                port.on_config_updated(cfg);
                 port.mark_active();
                 true
             }
@@ -101,12 +97,9 @@ impl ConnState {
         }
     }
 
-    pub(super) fn finish_out(&mut self, port: &mut impl ClientPort, mut o: Out) -> (Out, bool) {
+    pub(super) fn finish_out(&mut self, port: &mut impl ClientPort, o: Out) -> (Out, bool) {
         port.on_timeouts_reset();
         port.mark_active();
-        if self.version_mismatch {
-            sanitize_mismatched_out(&mut o);
-        }
         self.composing = !o.preedit.is_empty();
         let keep = if o.config_gen != self.config.config_gen { self.get_config_on(port) } else { true };
         (o, keep)
@@ -115,26 +108,11 @@ impl ConnState {
     pub(crate) fn call_msg(&mut self, port: &mut impl ClientPort, m: ClientMsg) -> Result<(Out, bool), Step> {
         let m = ZeroClientMsg(m);
         let deadline_ms = port.now_ms().saturating_add(REPLY_MS);
-        let mut attempt: u32 = 0;
-        loop {
-            let seq = self.send(port, &m.0, deadline_ms).map_err(Step::Write)?;
-            match self.answer_counted(port, seq, deadline_ms) {
-                Ok(ServerMsg::Out(o)) => return Ok(self.finish_out(port, o)),
-                Ok(ServerMsg::Busy) => {
-                    let remaining = Duration::from_millis(deadline_ms.saturating_sub(port.now_ms()));
-                    if let Some(wait) = busy_retry_delay(attempt, remaining) {
-                        port.sleep_ms(wait.as_millis() as u64);
-                        let after_sleep = Duration::from_millis(deadline_ms.saturating_sub(port.now_ms()));
-                        if has_retry_roundtrip_budget(after_sleep) {
-                            attempt = attempt.saturating_add(1);
-                            continue;
-                        }
-                    }
-                    return Err(Step::Answer(Box::new(ServerMsg::Busy)));
-                }
-                Ok(other) => return Err(Step::Answer(Box::new(other))),
-                Err((code, read)) => return Err(Step::Read { code, read, seq }),
-            }
+        let seq = self.send(port, &m.0, deadline_ms).map_err(Step::Write)?;
+        match self.answer_counted(port, seq, deadline_ms) {
+            Ok(ServerMsg::Out(o)) => Ok(self.finish_out(port, o)),
+            Ok(other) => Err(Step::Answer(Box::new(other))),
+            Err((code, read)) => Err(Step::Read { code, read, seq }),
         }
     }
 }
@@ -144,7 +122,6 @@ pub(crate) trait ClientPort {
     fn write_frame(&mut self, frame: &[u8], deadline_ms: u64) -> Result<(), u32>;
     fn read_frame_counted(&mut self, deadline_ms: u64) -> Result<Vec<u8>, (u32, usize)>;
     fn peek_pipe(&mut self) -> Result<PeekFrameStatus, u32>;
-    fn sleep_ms(&mut self, ms: u64);
     fn mark_active(&mut self);
     fn on_timeouts_reset(&mut self);
     fn on_failed(&mut self, code: u32);
@@ -195,20 +172,16 @@ pub(crate) fn menu_action_conn(
     if core.pending_key.is_some() {
         return (None, true);
     }
-    if core.version_mismatch && action == proto::MenuAction::ToggleSimplifiedOutput {
-        return (None, true);
-    }
     let deadline_ms = port.now_ms().saturating_add(REPLY_MS);
     let Ok(seq) = core.send(port, &ClientMsg::MenuAction { action }, deadline_ms) else {
         return (None, false);
     };
     match core.answer_counted(port, seq, deadline_ms) {
         Ok(ServerMsg::Config(cfg)) => {
-            let effective = if core.version_mismatch { sanitize_mismatched_config(cfg) } else { cfg };
-            core.config = effective;
-            port.on_config_updated(effective);
+            core.config = cfg;
+            port.on_config_updated(cfg);
             port.mark_active();
-            (Some(effective), true)
+            (Some(cfg), true)
         }
         Ok(m) => {
             port.on_refused(&m);
@@ -249,7 +222,7 @@ pub(crate) fn refresh_live_config_conn(core: &mut ConnState, port: &mut impl Cli
 /// Unified non-spawning config refresh for lone-Shift release (shared by production `config_for_shift_tap` and unit tests):
 /// - If `slot` is connected and alive, refreshes via `refresh` (40 ms timeout); on dead pipe or failed refresh, drops `slot`.
 /// - If `slot` is `None` (fresh window, dead pipe, or 60 s idle close), connects to an ALREADY running host
-///   via `connect_existing` (never launches `shanjie-host.exe` / `CreateProcessW`).
+///   via `connect_existing` (never launches the host / `CreateProcessW`).
 pub(crate) fn config_for_shift_tap_with<T, C>(
     slot: &mut Option<T>,
     ctx: &mut C,
@@ -285,25 +258,15 @@ pub(crate) fn poll_conn(core: &mut ConnState, port: &mut impl ClientPort, ctx: u
             if p.config_gen != core.config.config_gen && !core.get_config_on(port) {
                 return Asked::Failed;
             }
-            let pred_pending = !core.version_mismatch && p.pred_pending;
             match p.what {
-                PollResult::Snapshot { snap, mut out } => {
+                PollResult::Snapshot { snap, out } => {
                     if !poll_snapshot_allowed(core.config.layout, &out) {
                         return Asked::Failed;
                     }
-                    if core.version_mismatch {
-                        sanitize_mismatched_out(&mut out);
-                    }
-                    Asked::Snapshot { snap, out, pending: p.pending, pred_pending }
+                    Asked::Snapshot { snap, out, pending: p.pending, pred_pending: p.pred_pending }
                 }
-                PollResult::Idle => Asked::Idle { pending: p.pending, pred_pending },
-                PollResult::Running => {
-                    if core.version_mismatch && !p.pending {
-                        Asked::Idle { pending: false, pred_pending: false }
-                    } else {
-                        Asked::Running
-                    }
-                }
+                PollResult::Idle => Asked::Idle { pending: p.pending, pred_pending: p.pred_pending },
+                PollResult::Running => Asked::Running,
             }
         }
         Ok(m) => {

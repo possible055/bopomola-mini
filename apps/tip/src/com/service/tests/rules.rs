@@ -3,7 +3,6 @@ use crate::com::service::TextService;
 use crate::com::timers;
 use crate::input::keys::{self, Mods};
 use crate::input::shift_tap::IdleModeHintTracker;
-use crate::link::client;
 use bopomola_protocol::ClientConfig;
 use std::cell::Cell;
 use windows_core::ComObject;
@@ -344,11 +343,7 @@ fn post_key_idle_hint_uses_welcome_shift_toggle_even_when_pre_connect_config_was
     let idle_due_1 = keys::is_typing_key(0x41, typing_mods) && tracker.on_typing_key(true, false, 1_000);
     assert!(idle_due_1);
     assert_eq!(tracker.last_typing_ms(), Some(1_000));
-    let (welcome_on, mismatch_on) = client::apply_welcome(
-        bopomola_protocol::BUILD_HASH,
-        ClientConfig { shift_toggle: true, ..ClientConfig::default() },
-    );
-    assert!(!mismatch_on);
+    let welcome_on = ClientConfig { shift_toggle: true, ..ClientConfig::default() };
     assert!(should_show_post_key_idle_hint(idle_due_1, Some(welcome_on), false));
     let idle_due_2 = keys::is_typing_key(0x42, typing_mods) && tracker.on_typing_key(true, false, 1_050);
     assert!(!idle_due_2);
@@ -357,11 +352,7 @@ fn post_key_idle_hint_uses_welcome_shift_toggle_even_when_pre_connect_config_was
     tracker.on_focus_or_deactivate();
     let idle_due_3 = keys::is_typing_key(0x41, typing_mods) && tracker.on_typing_key(true, false, 2_000);
     assert!(idle_due_3);
-    let (welcome_off, mismatch_off) = client::apply_welcome(
-        bopomola_protocol::BUILD_HASH,
-        ClientConfig { shift_toggle: false, ..ClientConfig::default() },
-    );
-    assert!(!mismatch_off);
+    let welcome_off = ClientConfig { shift_toggle: false, ..ClientConfig::default() };
     assert!(!should_show_post_key_idle_hint(idle_due_3, Some(welcome_off), false));
 
     tracker.on_focus_or_deactivate();
@@ -369,25 +360,17 @@ fn post_key_idle_hint_uses_welcome_shift_toggle_even_when_pre_connect_config_was
     assert!(idle_due_4);
     assert!(should_show_post_key_idle_hint(idle_due_4, Some(welcome_on), false));
     assert!(!should_show_post_key_idle_hint(idle_due_4, Some(welcome_on), true));
-
-    let (welcome_mismatch, mismatch) = client::apply_welcome(
-        bopomola_protocol::BUILD_HASH ^ 1,
-        ClientConfig { shift_toggle: true, ..ClientConfig::default() },
-    );
-    assert!(mismatch && !welcome_mismatch.shift_toggle);
-    assert!(!should_show_post_key_idle_hint(idle_due_4, Some(welcome_mismatch), false));
 }
 
 #[test]
-fn simplified_hotkey_eligibility_enforces_all_five_security_gates() {
+fn simplified_hotkey_eligibility_enforces_all_four_security_gates() {
     use crate::input::privacy_gate::HwndEditKind;
-    assert!(simplified_hotkey_eligible(true, true, true, false, HwndEditKind::Other));
-    assert!(simplified_hotkey_eligible(true, true, true, false, HwndEditKind::RichEditNonPassword));
-    assert!(!simplified_hotkey_eligible(false, true, true, false, HwndEditKind::Other), "!may_connect refused");
-    assert!(!simplified_hotkey_eligible(true, false, true, false, HwndEditKind::Other), "!may_menu_action refused");
-    assert!(!simplified_hotkey_eligible(true, true, false, false, HwndEditKind::Other), "password manager refused");
-    assert!(!simplified_hotkey_eligible(true, true, true, true, HwndEditKind::Other), "version_mismatch refused");
-    assert!(!simplified_hotkey_eligible(true, true, true, false, HwndEditKind::Password), "ES_PASSWORD refused");
+    assert!(simplified_hotkey_eligible(true, true, true, HwndEditKind::Other));
+    assert!(simplified_hotkey_eligible(true, true, true, HwndEditKind::RichEditNonPassword));
+    assert!(!simplified_hotkey_eligible(false, true, true, HwndEditKind::Other), "!may_connect refused");
+    assert!(!simplified_hotkey_eligible(true, false, true, HwndEditKind::Other), "!may_menu_action refused");
+    assert!(!simplified_hotkey_eligible(true, true, false, HwndEditKind::Other), "password manager refused");
+    assert!(!simplified_hotkey_eligible(true, true, true, HwndEditKind::Password), "ES_PASSWORD refused");
 }
 
 #[test]

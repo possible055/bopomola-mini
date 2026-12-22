@@ -110,7 +110,7 @@ impl ScopeVerdict {
         !self.allow_learning
     }
 
-    /// Returns `true` when hint popups (`modehint`, `"空白：英文斷開"`) must be suppressed
+    /// Returns `true` when hint popups (`modehint`) must be suppressed
     /// (`PASSWORD_OR_PIN`, `ES_PASSWORD`, and `FAIL_CLOSED`; allows `NORMAL` and `PRIVATE_ONLY`).
     pub const fn blocks_hint(self) -> bool {
         self.suppress_cand || self.fail_closed

@@ -201,9 +201,6 @@ impl ClientPort for MockPipe {
             _ => Ok(PeekFrameStatus::Waiting),
         }
     }
-    fn sleep_ms(&mut self, ms: u64) {
-        self.now_ms += ms;
-    }
     fn mark_active(&mut self) {}
     fn on_timeouts_reset(&mut self) {
         self.timeouts = 0;
@@ -418,9 +415,10 @@ fn idle_pending_key_esc_5s_single_vs_double_timeout_and_broken_pipe() {
     assert!(p2.blocked(), "2nd consecutive 5s timeout must trip 10s breaker");
 
     // 3. BROKEN_OR_BAD during idle PendingKey reap closes pipe without incrementing TIMEOUTS.
-    for bad_read in
-        [MockRead::Err(ERR_BROKEN_PIPE, 0, 1), MockRead::Frame(proto::encode_server(1, &ServerMsg::NotReady).unwrap())]
-    {
+    for bad_read in [
+        MockRead::Err(ERR_BROKEN_PIPE, 0, 1),
+        MockRead::Frame(proto::encode_server(1, &ServerMsg::Cleared { ok: false }).unwrap()),
+    ] {
         let mut p3 = MockPipe::new(1_000);
         let mut slot3 = Some(ConnState::new());
         p3.reads.push_back(MockRead::Err(ERR_TIMEOUT, 0, 500));
@@ -537,25 +535,6 @@ fn pending_key_row9_transfer_to_late_lets_get_config_skip_late_out() {
 }
 
 #[test]
-fn persistent_busy_exhausts_within_reply_deadline_without_tripping_breaker() {
-    let mut p = MockPipe::new(1_000);
-    let mut core = ConnState::new();
-    core.composing = true;
-    for seq in 1..=64u64 {
-        p.reads.push_back(MockRead::Frame(proto::encode_server(seq, &ServerMsg::Busy).unwrap()));
-    }
-    let msg = ClientMsg::Key {
-        ctx: 7,
-        key: Key { kind: 1, ch: '8' as u32, modifiers: 0 },
-        allow_learning: true,
-        left_context: Vec::new(),
-    };
-    assert!(matches!(core.call_msg(&mut p, msg), Err(Step::Answer(b)) if matches!(*b, ServerMsg::Busy)));
-    assert!(p.now_ms <= 1_000 + REPLY_MS, "persistent Busy must stay bounded by REPLY_MS");
-    assert_eq!(p.timeouts, 0, "persistent Busy must never increment TIMEOUTS circuit breaker");
-}
-
-#[test]
 fn config_for_shift_tap_refreshes_live_reconnects_after_60s_idle_and_never_launches_host() {
     let run = |slot: &mut Option<ConnState>,
                pipe: &mut MockPipe,
@@ -658,24 +637,6 @@ fn poll_snapshot_allowed_restricts_open_bar_to_flypy_and_pinyin() {
     expanded.candidate_columns = 9;
     assert!(!poll_snapshot_allowed(2, &expanded), "expanded grid snapshot must fail for Flypy");
     assert!(!poll_snapshot_allowed(3, &expanded), "expanded grid snapshot must fail for Pinyin");
-}
-
-#[test]
-fn menu_action_short_circuits_toggle_simplified_on_version_mismatch_and_keeps_link() {
-    let mut p = MockPipe::new(1_000);
-    let mut core = ConnState::new();
-    core.version_mismatch = true;
-    core.config.simplified_output = false;
-
-    let (cfg, keep) = menu_action_conn(&mut core, &mut p, MenuAction::ToggleSimplifiedOutput);
-    assert!(cfg.is_none(), "version_mismatch must refuse ToggleSimplifiedOutput");
-    assert!(keep, "short-circuit must keep connection alive");
-    assert!(p.written.is_empty(), "zero frames may be written on pipe under version_mismatch");
-    assert_eq!(core.seq, 0, "seq must not advance on short-circuit");
-
-    let (res, keep2) = menu_action_with_prev_conn(&mut core, &mut p, MenuAction::ToggleSimplifiedOutput);
-    assert!(res.is_none() && keep2);
-    assert!(p.written.is_empty(), "menu_action_with_prev_conn must also write zero frames");
 }
 
 #[test]

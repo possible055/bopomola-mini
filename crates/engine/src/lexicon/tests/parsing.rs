@@ -68,25 +68,6 @@ fn per_key_expands_twelve_words() {
 }
 
 #[test]
-fn learners_follow_prototype() {
-    let l = lex("a 甲 -1.0\na 乙 -2.0\n");
-    let key = v(&["a"]);
-    let mut g = GlobalBoost::new(&l);
-    g.observe("<s>", &key, "乙");
-    assert!((g.bonus("x", &key, "乙") - 1.01).abs() < 1e-12);
-    let mut c = ContextKeyed::new(&l);
-    c.observe("p", &key, "乙");
-    assert_eq!(c.bonus("q", &key, "乙"), 0.0);
-    assert!(c.bonus("p", &key, "乙") > 1.0);
-    let mut p = Promotion::new(&l);
-    p.observe("", &key, "乙");
-    assert_eq!(p.bonus("", &key, "乙"), 0.5);
-    p.observe("", &key, "乙");
-    p.observe("", &key, "乙");
-    assert!((p.bonus("", &key, "乙") - 1.01).abs() < 1e-12);
-}
-
-#[test]
 fn python_round_and_repr() {
     assert_eq!(pyround(1.0, 3), "1.0");
     assert_eq!(pyround(0.0, 3), "0.0");
@@ -219,16 +200,6 @@ fn overlay_tie_sorts_base_first_then_file_order() {
     .unwrap();
     let a: Vec<String> = l.entries(&v(&["a"])).into_iter().map(|(w, _)| w.to_string()).collect();
     assert_eq!(a, ["戊", "甲", "乙", "丁", "丙"]);
-}
-
-#[test]
-fn learner_word_score_takes_last_duplicate() {
-    // dict(by_reading[key])[word]：同讀音重複的詞取最後一筆（-3.0），不是第一筆（-2.0）
-    let l = lex("a 甲 -1.0\na 乙 -2.0\na 乙 -3.0\n");
-    let key = v(&["a"]);
-    let mut g = GlobalBoost::new(&l);
-    g.observe("<s>", &key, "乙");
-    assert!((g.bonus("x", &key, "乙") - 2.01).abs() < 1e-12);
 }
 
 #[test]

@@ -15,9 +15,7 @@ pub(crate) use builder::{overlay_row, Builder, Ent, Reading, MANUAL_TAG};
 #[cfg(test)]
 pub(crate) use builder::{SRC_BASE, SRC_OVL_PACK};
 pub(crate) use core::{Core, CoreBytes, CoreParts, Tab};
-pub use decode::{
-    decode, decode_beam, decode_beam_toneless, ContextKeyed, GlobalBoost, Learner, NoLearning, Promotion,
-};
+pub use decode::{decode, decode_beam, decode_beam_toneless, Learner, NoLearning};
 pub(crate) use keys::{
     be64_prefix, gallop, key_at, key_at_cached, le32, le64, partition, reading_at, reading_at_cached, search,
     search_range, KeyIds, Keys,

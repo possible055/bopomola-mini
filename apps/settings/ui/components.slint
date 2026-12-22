@@ -1,3 +1,4 @@
+import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 
 export enum ButtonKind {
@@ -7,11 +8,39 @@ export enum ButtonKind {
     danger,
 }
 
+export component PageScroll inherits ScrollView {
+    horizontal-scrollbar-policy: always-off;
+    content-width: root.visible-width;
+    content-height: content.preferred-height;
+
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.visible-width;
+        height: content.preferred-height;
+
+        content := VerticalLayout {
+            width: min(parent.width, Theme.content-max-width);
+            height: self.preferred-height;
+            x: round((parent.width - self.width) / 2px) * 1px;
+            y: 0px;
+            padding-left: Theme.page-padding-x;
+            padding-right: Theme.page-padding-x;
+            padding-top: Theme.page-padding-y;
+            padding-bottom: 56px;
+            spacing: Theme.card-spacing;
+            alignment: start;
+
+            @children
+        }
+    }
+}
+
 export component BrandBadge inherits Rectangle {
-    in property <length> badge-size: 28px;
+    in property <length> badge-size: 24px;
     width: root.badge-size;
     height: root.badge-size;
-    border-radius: root.badge-size * 0.28;
+    border-radius: root.badge-size >= 36px ? 8px : 6px;
     background: Theme.primary;
 
     Text {
@@ -24,85 +53,16 @@ export component BrandBadge inherits Rectangle {
     }
 }
 
-export component NavItem inherits Rectangle {
-    in property <string> label;
-    in property <string> icon;
-    in property <bool> active: false;
-    callback clicked();
-
-    height: 40px;
-    border-radius: Theme.radius-pill;
-    background: root.active ? Theme.secondary-container : Colors.transparent;
-
-    Rectangle {
-        border-radius: Theme.radius-pill;
-        background: ta.pressed ? Theme.state-pressed : (ta.has-hover ? Theme.state-hover : Colors.transparent);
-        border-width: fs.has-focus ? 2px : 0px;
-        border-color: Theme.focus-ring;
-    }
-
-    HorizontalLayout {
-        padding-left: 16px;
-        padding-right: 16px;
-        spacing: 12px;
-        alignment: start;
-
-        Rectangle {
-            width: 18px;
-            height: 18px;
-            y: (parent.height - self.height) / 2;
-
-            Path {
-                width: 100%;
-                height: 100%;
-                viewbox-x: 0;
-                viewbox-y: 0;
-                viewbox-width: 24;
-                viewbox-height: 24;
-                commands: root.icon;
-                fill: Colors.transparent;
-                stroke: root.active ? Theme.on-secondary-container : Theme.on-surface-variant;
-                stroke-width: 1.8px;
-                stroke-line-cap: round;
-                stroke-line-join: round;
-            }
-        }
-
-        Text {
-            text: root.label;
-            color: root.active ? Theme.on-secondary-container : Theme.on-surface-variant;
-            font-size: 13.5px;
-            font-weight: root.active ? 600 : 500;
-            vertical-alignment: center;
-        }
-    }
-
-    fs := FocusScope {
-        key-pressed(event) => {
-            if (event.text == " " || event.text == "\n") {
-                root.clicked();
-                return accept;
-            }
-            return reject;
-        }
-    }
-
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
 export component PageHeader inherits VerticalLayout {
     in property <string> title;
     in property <string> description: "";
     spacing: 4px;
-    padding-bottom: 2px;
+    padding-bottom: 4px;
 
     Text {
         text: root.title;
         color: Theme.on-surface;
-        font-size: 20px;
+        font-size: 22px;
         font-weight: 600;
     }
 
@@ -118,9 +78,11 @@ export component SectionCard inherits Rectangle {
     in property <string> title: "";
     border-radius: Theme.radius-card;
     background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.card-border;
 
     VerticalLayout {
-        padding-top: root.title != "" ? 14px : 6px;
+        padding-top: root.title != "" ? 12px : 6px;
         padding-bottom: 6px;
         padding-left: 0px;
         padding-right: 0px;
@@ -162,7 +124,7 @@ export component SettingRow inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> indented: false;
 
-    min-height: root.subtitle != "" ? 56px : 46px;
+    min-height: root.subtitle != "" ? 56px : 48px;
     opacity: root.enabled ? 1.0 : 0.45;
 
     HorizontalLayout {
@@ -214,16 +176,16 @@ export component M3Switch inherits Rectangle {
     in property <bool> enabled: true;
     callback toggled();
 
-    width: 44px;
-    height: 24px;
+    width: 40px;
+    height: 20px;
     border-radius: Theme.radius-pill;
     background: root.checked ? Theme.primary : Theme.switch-track-off;
-    border-width: root.checked ? 0px : 1.5px;
+    border-width: root.checked ? 0px : 1px;
     border-color: Theme.outline;
 
     animate background { duration: 140ms; easing: ease-out; }
 
-    Rectangle {
+    if (root.enabled && ta.has-hover) || fs.has-focus: Rectangle {
         border-radius: Theme.radius-pill;
         background: (root.enabled && ta.has-hover) ? Theme.state-hover : Colors.transparent;
         border-width: fs.has-focus ? 2px : 0px;
@@ -231,15 +193,14 @@ export component M3Switch inherits Rectangle {
     }
 
     Rectangle {
-        property <length> d: root.checked ? 18px : 14px;
-        width: self.d;
-        height: self.d;
-        border-radius: self.d / 2;
-        x: root.checked ? (parent.width - self.d - 3px) : 5px;
-        y: (parent.height - self.d) / 2;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        x: root.checked ? 24px : 4px;
+        y: 4px;
         background: root.checked ? Theme.on-primary : Theme.outline;
 
-        animate x, width, height { duration: 140ms; easing: ease-out; }
+        animate x { duration: 140ms; easing: ease-out; }
     }
 
     fs := FocusScope {
@@ -273,14 +234,14 @@ export component FilterChip inherits Rectangle {
 
     height: 32px;
     border-radius: Theme.radius-control;
-    background: root.selected ? Theme.secondary-container : Colors.transparent;
+    background: root.selected ? Theme.secondary-container : Theme.surface-nested;
     border-width: root.selected ? 0px : 1px;
-    border-color: Theme.outline;
+    border-color: Theme.outline-variant;
     opacity: root.enabled ? 1.0 : 0.45;
 
     animate background { duration: 120ms; easing: ease-out; }
 
-    Rectangle {
+    if (root.enabled && (ta.pressed || ta.has-hover)) || fs.has-focus: Rectangle {
         border-radius: Theme.radius-control;
         background: !root.enabled ? Colors.transparent : (ta.pressed ? Theme.state-pressed : (ta.has-hover ? Theme.state-hover : Colors.transparent));
         border-width: fs.has-focus ? 2px : 0px;
@@ -296,7 +257,7 @@ export component FilterChip inherits Rectangle {
         if root.selected: Rectangle {
             width: 14px;
             height: 14px;
-            y: (parent.height - self.height) / 2;
+            y: 9px;
 
             Path {
                 width: 100%;
@@ -359,26 +320,26 @@ export component ActionButton inherits Rectangle {
     in property <bool> enabled: true;
     callback clicked();
 
-    height: 34px;
-    border-radius: Theme.radius-pill;
+    height: 32px;
+    border-radius: Theme.radius-control;
     opacity: root.enabled ? 1.0 : 0.45;
     background: root.kind == ButtonKind.filled ? Theme.primary
         : root.kind == ButtonKind.tonal ? Theme.secondary-container
         : root.kind == ButtonKind.danger ? Theme.error-container
-        : Colors.transparent;
+        : Theme.surface;
     border-width: root.kind == ButtonKind.outlined ? 1px : 0px;
-    border-color: Theme.outline;
+    border-color: Theme.outline-variant;
 
-    Rectangle {
-        border-radius: Theme.radius-pill;
+    if (root.enabled && (ta.pressed || ta.has-hover)) || fs.has-focus: Rectangle {
+        border-radius: Theme.radius-control;
         background: !root.enabled ? Colors.transparent : (ta.pressed ? Theme.state-pressed : (ta.has-hover ? Theme.state-hover : Colors.transparent));
         border-width: fs.has-focus ? 2px : 0px;
         border-color: Theme.focus-ring;
     }
 
     HorizontalLayout {
-        padding-left: 16px;
-        padding-right: 16px;
+        padding-left: 14px;
+        padding-right: 14px;
         alignment: center;
 
         Text {
@@ -386,9 +347,9 @@ export component ActionButton inherits Rectangle {
             color: root.kind == ButtonKind.filled ? Theme.on-primary
                 : root.kind == ButtonKind.tonal ? Theme.on-secondary-container
                 : root.kind == ButtonKind.danger ? Theme.on-error-container
-                : Theme.primary;
+                : Theme.on-surface;
             font-size: 13px;
-            font-weight: 600;
+            font-weight: 500;
             vertical-alignment: center;
         }
     }
@@ -416,14 +377,14 @@ export component IconButton inherits Rectangle {
     in property <color> icon-color: Theme.on-surface-variant;
     callback clicked();
 
-    width: 30px;
-    height: 30px;
-    border-radius: Theme.radius-pill;
+    width: 32px;
+    height: 32px;
+    border-radius: Theme.radius-control;
     background: ta.pressed ? Theme.state-pressed : (ta.has-hover ? Theme.state-hover : Colors.transparent);
 
     Path {
-        x: 7px;
-        y: 7px;
+        x: 8px;
+        y: 8px;
         width: 16px;
         height: 16px;
         viewbox-x: 0;
@@ -447,12 +408,12 @@ export component IconButton inherits Rectangle {
 export component ModeBadge inherits Rectangle {
     in property <string> text;
     height: 24px;
-    border-radius: Theme.radius-pill;
+    border-radius: Theme.radius-small;
     background: Theme.secondary-container;
 
     HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
+        padding-left: 8px;
+        padding-right: 8px;
         alignment: center;
 
         Text {
@@ -469,13 +430,13 @@ export component ExpansionRow inherits Rectangle {
     in property <string> title;
     in-out property <bool> expanded: false;
 
-    height: 40px;
+    height: 36px;
     border-radius: Theme.radius-control;
     background: ta.pressed ? Theme.state-pressed : (ta.has-hover ? Theme.state-hover : Colors.transparent);
 
     HorizontalLayout {
-        padding-left: 16px;
-        padding-right: 16px;
+        padding-left: 12px;
+        padding-right: 12px;
         spacing: 8px;
 
         Text {
@@ -490,7 +451,7 @@ export component ExpansionRow inherits Rectangle {
         Rectangle {
             width: 16px;
             height: 16px;
-            y: (parent.height - self.height) / 2;
+            y: 10px;
 
             Path {
                 width: 100%;

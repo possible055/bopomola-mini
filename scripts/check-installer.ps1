@@ -32,7 +32,7 @@ function Invoke-Setup([string]$File) {
     if ($process.ExitCode -ne 0) { throw "$File exited with $($process.ExitCode)" }
 }
 
-function Assert-Installed {
+function Assert-Installed([switch]$CheckRerank) {
     foreach ($key in $servers.Keys) {
         $registered = (Get-Item -LiteralPath "$key\InprocServer32").GetValue('')
         if ($registered -ne (Join-Path $app $servers[$key])) { throw "Incorrect COM server: $key" }
@@ -69,16 +69,18 @@ function Assert-Installed {
         $dest = Join-Path $app ([IO.Path]::GetRelativePath($dist, $file.FullName))
         if ((Get-Item -LiteralPath $dest).Length -ne $file.Length) { throw "Incorrect size: $dest" }
     }
-    $previousInstallDir = $env:BOPOMOLA_TEST_INSTALL_DIR
-    try {
-        $env:BOPOMOLA_TEST_INSTALL_DIR = $app
-        $result = & cargo test --locked --release -p bopomola-engine --test models -- --ignored --exact installed_onednn_rerank --nocapture
-        $result | Write-Host
-        if ($LASTEXITCODE -ne 0 -or -not ($result -match '^test result: ok\. 1 passed;')) {
-            throw 'Installed oneDNN rerank check failed or did not run'
+    if ($CheckRerank) {
+        $previousInstallDir = $env:BOPOMOLA_TEST_INSTALL_DIR
+        try {
+            $env:BOPOMOLA_TEST_INSTALL_DIR = $app
+            $result = & cargo test --locked --release -p bopomola-engine --test models -- --ignored --exact installed_onednn_rerank --nocapture
+            $result | Write-Host
+            if ($LASTEXITCODE -ne 0 -or -not ($result -match '^test result: ok\. 1 passed;')) {
+                throw 'Installed oneDNN rerank check failed or did not run'
+            }
+        } finally {
+            $env:BOPOMOLA_TEST_INSTALL_DIR = $previousInstallDir
         }
-    } finally {
-        $env:BOPOMOLA_TEST_INSTALL_DIR = $previousInstallDir
     }
 }
 
@@ -92,7 +94,7 @@ Assert-Installed
 $obsolete = Join-Path $app 'data\obsolete.tsv'
 New-Item -ItemType File -Path $obsolete | Out-Null
 Invoke-Setup $Installer
-Assert-Installed
+Assert-Installed -CheckRerank
 if (Test-Path -LiteralPath $obsolete) { throw 'Upgrade retained obsolete data' }
 
 Invoke-Setup (Join-Path $app 'unins000.exe')

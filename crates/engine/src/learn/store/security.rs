@@ -1,6 +1,6 @@
 use super::format::StoreError;
 use std::ffi::c_void;
-use std::mem::{size_of, zeroed};
+use std::mem::{size_of, zeroed, MaybeUninit};
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::ptr;
@@ -369,9 +369,14 @@ pub(super) fn verify_append_security(h: HANDLE, tok: &TokenIdentity) -> Result<(
         return Err(StoreError::Io);
     }
     for i in 0..acl_info.AceCount {
-        let mut ace_ptr: *mut c_void = ptr::null_mut();
+        let mut ace = MaybeUninit::<*mut c_void>::uninit();
         // SAFETY: `i < acl_info.AceCount` on a valid ACL.
-        if unsafe { GetAce(dacl, i, &mut ace_ptr) } == 0 || ace_ptr.is_null() {
+        if unsafe { GetAce(dacl, i, ace.as_mut_ptr()) } == 0 {
+            return Err(StoreError::Io);
+        }
+        // SAFETY: `GetAce` succeeded, so it wrote the pointer.
+        let ace_ptr = unsafe { ace.assume_init() };
+        if ace_ptr.is_null() {
             return Err(StoreError::Io);
         }
         // SAFETY: Every ACE begins with an `ACE_HEADER`.

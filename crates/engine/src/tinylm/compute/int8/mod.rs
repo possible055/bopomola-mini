@@ -20,7 +20,7 @@ struct Packet {
 }
 
 #[derive(Clone, Copy)]
-enum Isa {
+pub(in crate::tinylm) enum Isa {
     Avx2,
     AvxVnni,
     Avx512,
@@ -39,6 +39,19 @@ impl Isa {
             Some(Self::Avx2)
         }
     }
+
+    #[cfg(feature = "bench-isa")]
+    pub(in crate::tinylm) fn supported(self) -> bool {
+        match self {
+            Self::Avx2 => is_x86_feature_detected!("avx2"),
+            Self::AvxVnni => is_x86_feature_detected!("avx2") && is_x86_feature_detected!("avxvnni"),
+            Self::Avx512 => {
+                is_x86_feature_detected!("avx2")
+                    && is_x86_feature_detected!("avx512vnni")
+                    && is_x86_feature_detected!("avx512vl")
+            }
+        }
+    }
 }
 
 pub(in crate::tinylm) struct Packed {
@@ -49,6 +62,20 @@ pub(in crate::tinylm) struct Packed {
 impl Packed {
     pub(in crate::tinylm) fn load(model: &TinyLm, dir: Option<&Path>) -> Result<Self, BackendFallback> {
         let isa = Isa::detect().ok_or(BackendFallback::UnsupportedCpu)?;
+        Ok(Self { isa, cache: Cache::open(model, dir)? })
+    }
+
+    #[cfg(feature = "bench-isa")]
+    pub(in crate::tinylm) fn load_with_isa(
+        model: &TinyLm,
+        dir: Option<&Path>,
+        isa: Option<Isa>,
+    ) -> Result<Self, BackendFallback> {
+        let isa = match isa {
+            Some(req) if req.supported() => req,
+            Some(_) => return Err(BackendFallback::UnsupportedCpu),
+            None => Isa::detect().ok_or(BackendFallback::UnsupportedCpu)?,
+        };
         Ok(Self { isa, cache: Cache::open(model, dir)? })
     }
 

@@ -1,6 +1,4 @@
-use std::path::Path;
-
-use super::fixtures::{as_pairs, bits, random_file, random_file_dims, test_items, Store};
+use super::fixtures::{as_pairs, bits, random_file, random_file_dims, shipped_bytes, test_items, Store};
 use crate::tinylm::inference::prefix::prefix_kv_counter;
 use crate::tinylm::inference::{forget_pred_in, forget_pred_in_with_hook, ScratchBuf, ScratchLoan, WeightScratchLoan};
 use crate::tinylm::{Backend, TinyLm};
@@ -367,8 +365,7 @@ fn kept_token_bits(m: &TinyLm) -> Vec<u32> {
 /// scratch (a poisoned one too) still reclaims it, while a clear alone keeps the scratch.
 #[test]
 fn releasing_the_rows_cache_zeroes_its_tokens_and_a_clear_does_not_lose_a_trim() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
-    let m = TinyLm::load(&root.join("data/lm/tinylm.sjtl")).unwrap();
+    let m = TinyLm::parse(shipped_bytes()).unwrap();
     let key = m.key_for_pred("今天下午我們一起去公園", 2);
     let fill = || {
         m.ll_pred(&["天氣", "我們"], &key).unwrap().unwrap();
@@ -430,8 +427,7 @@ fn releasing_the_rows_cache_zeroes_its_tokens_and_a_clear_does_not_lose_a_trim()
 /// earlier epoch neither scores nor keeps its text; a poisoned scratch's cache is not reused. The LLs stay those of a fresh scratch.
 #[test]
 fn the_kept_prefix_is_forgotten_and_not_reused_after_a_poison() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
-    let m = TinyLm::load(&root.join("data/lm/tinylm.sjtl")).unwrap();
+    let m = TinyLm::parse(shipped_bytes()).unwrap();
     let cands = ["天氣", "我們", "公園"];
     let key = m.key_for_pred("今天下午我們一起去公園", 2);
     let call = || {

@@ -28,5 +28,8 @@ fn main() {
             include_bytes!("../../assets/shanjie.ico"),
         );
         println!("cargo:rustc-link-arg-bins={}", res.display());
+        if std::env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|v| v == "x86_64") {
+            println!("cargo:rustc-link-arg-bins=/CETCOMPAT");
+        }
     }
 }

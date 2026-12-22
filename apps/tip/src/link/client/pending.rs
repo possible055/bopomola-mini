@@ -62,35 +62,6 @@ pub fn classify_peek_bytes(bytes_read: usize, total_avail: usize, hdr4: [u8; 4])
     }
 }
 
-/// Short bounded backoff steps (ms) when the host replies `ServerMsg::Busy` due to a transient `SHARED.try_lock()` hold
-/// (e.g. concurrent `Poll`, `GetConfig`, or settings hot-reload). Retries stay on the SAME live pipe and strictly inside
-/// the single 500 ms `REPLY` deadline so transient contention never aborts an open composition or drops a keystroke.
-const BUSY_BACKOFF_MS: [u64; 5] = [5, 10, 15, 20, 25];
-/// Minimum remaining budget (ms) inside `REPLY` required AFTER waking from backoff sleep to safely send and read one
-/// retry round-trip without turning `Busy` into `ERR_TIMEOUT` (well above the 5.5 ms p95 key decode time).
-const BUSY_MIN_REMAIN_MS: u64 = 25;
-/// Extra pre-sleep margin (ms) accounting for Windows' default 15.625 ms system timer quantization on `thread::sleep`.
-const BUSY_TIMER_SLACK_MS: u64 = 16;
-
-/// Computes how long to sleep before retrying on the same live pipe after `ServerMsg::Busy`,
-/// given zero-based `attempt` and the time remaining until the overall `REPLY` deadline.
-/// Returns `None` unless `remaining` covers the backoff step plus Windows timer slack and a full retry round-trip.
-pub(super) fn busy_retry_delay(attempt: u32, remaining: std::time::Duration) -> Option<std::time::Duration> {
-    let idx = (attempt as usize).min(BUSY_BACKOFF_MS.len() - 1);
-    let step = std::time::Duration::from_millis(BUSY_BACKOFF_MS[idx]);
-    let required = step + std::time::Duration::from_millis(BUSY_MIN_REMAIN_MS + BUSY_TIMER_SLACK_MS);
-    if remaining < required {
-        return None;
-    }
-    Some(step)
-}
-
-/// Post-sleep guard: returns `true` iff enough time remains before `deadline` to send and read another retry
-/// without risking `wait_ms == 0` -> `ERR_TIMEOUT` -> `TIMEOUTS` circuit-breaker corruption.
-pub(super) fn has_retry_roundtrip_budget(remaining: std::time::Duration) -> bool {
-    remaining >= std::time::Duration::from_millis(BUSY_MIN_REMAIN_MS)
-}
-
 pub(crate) fn peek_pending_key_conn(core: &ConnState, port: &mut impl ClientPort) -> PeekPending {
     let Some(pk) = core.pending_key else {
         return PeekPending::None;

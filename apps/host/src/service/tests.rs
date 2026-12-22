@@ -168,7 +168,7 @@ fn app_container_cannot_probe_app_profiles_and_toggle_respects_auth() {
         svc.handle(1, ClientMsg::MenuAction { action: MenuAction::ToggleThisAppChat }, &ac_auth),
         Some(ServerMsg::Config(c)) if c.app_chat_state == APP_CHAT_HIDDEN
     ));
-    assert_eq!(store.app_profiles().get("notepad.exe"), Some(&0));
+    assert_eq!(store.app_profiles().unwrap().get("notepad.exe"), Some(&0));
 
     // Caller without menu-action authority is rejected with None (transport disconnects silently).
     let no_menu = ConnAuth { may_menu_action: false, ..desktop_auth.clone() };
@@ -179,7 +179,7 @@ fn app_container_cannot_probe_app_profiles_and_toggle_respects_auth() {
         svc.handle(1, ClientMsg::MenuAction { action: MenuAction::ToggleThisAppChat }, &desktop_auth),
         Some(ServerMsg::Config(c)) if c.app_chat_state == APP_CHAT_FORMAL
     ));
-    assert_eq!(store.app_profiles().get("notepad.exe"), Some(&1));
+    assert_eq!(store.app_profiles().unwrap().get("notepad.exe"), Some(&1));
     assert_eq!(svc.client_config_for(&desktop_auth).app_chat_state, APP_CHAT_FORMAL);
 }
 
@@ -201,11 +201,15 @@ fn idle_keys_match_the_core() {
 
     let cx = KeyContext { left_context: None, allow_learning: false };
     for layout in 0..=3 {
+        let base_settings = Settings { layout, prediction: false, rerank: false, ..Settings::default() };
+        let (build, initial_live, _) =
+            config::map_settings(&base_settings, ShuangpinScheme::builtin_microsoft(), Profile::Formal, 0, 0, 0);
+        let mut engine = Engine::from_assets(&shared_assets(), &build, &initial_live).unwrap();
         for key_scheme in 0..=1 {
-            let settings = Settings { layout, key_scheme, ..Settings::default() };
-            let (build, live, cfg) =
+            let settings = Settings { key_scheme, ..base_settings.clone() };
+            let (_, live, cfg) =
                 config::map_settings(&settings, ShuangpinScheme::builtin_microsoft(), Profile::Formal, 0, 0, 0);
-            let mut engine = Engine::from_assets(&shared_assets(), &build, &live).unwrap();
+            engine.apply(&live).unwrap();
             for mask in 0..8 {
                 let mods = Mods { shift: mask & 1 != 0, ctrl: mask & 2 != 0, caps: mask & 4 != 0, ..Mods::default() };
                 for vk in 0..=255 {
@@ -216,7 +220,9 @@ fn idle_keys_match_the_core() {
                         out.handled,
                         "idle: layout={layout}, scheme={key_scheme}, mask={mask}, vk={vk}"
                     );
-                    engine.reset(ResetMode::Discard);
+                    if out.handled {
+                        engine.reset(ResetMode::Discard);
+                    }
                 }
             }
         }
@@ -370,7 +376,7 @@ fn live_setting_change_keeps_composition_and_rerank_when_prediction_off() {
 }
 
 fn toggle_acg_pack(svc: &InputService, store: &MemoryStore) {
-    store.write(SettingKey::PackAcg, u32::from(!store.load().pack_acg)).unwrap();
+    store.write(SettingKey::PackAcg, u32::from(!store.load().unwrap().pack_acg)).unwrap();
     svc.on_settings_changed();
 }
 
@@ -437,6 +443,18 @@ fn teach(svc: &InputService, keys: &str) -> String {
 }
 
 #[test]
+fn a_low_memory_trim_waits_until_the_composition_ends() {
+    let (svc, _) = make_service(Settings::default());
+    let auth = ConnAuth::default();
+    send_key(&svc, 1, 1, ch('s'), &auth);
+    send_key(&svc, 1, 1, ch('u'), &auth);
+    assert!(!svc.trim_memory(true), "an open composition keeps its caches");
+    assert_eq!(utf16_to_string(&send_key(&svc, 1, 1, ch('3'), &auth).preedit), "你");
+    assert_eq!(utf16_to_string(&send_key(&svc, 1, 1, key_enter(), &auth).commit), "你");
+    assert!(svc.trim_memory(true));
+}
+
+#[test]
 fn cleared_learning_stays_cleared_when_a_rebuilt_engine_was_waiting() {
     let dir = LearningDir::new("clear");
     let (svc, store) = make_service_with(Settings::default(), Some(dir.0.clone()));
@@ -475,13 +493,13 @@ fn asset_mode_and_backend_wait_for_a_host_restart() {
     let (svc, store) = make_service(Settings::default());
     let before = svc.client_config().config_gen;
     use bopomola_engine::tinylm::RerankThreads;
-    assert_eq!(config::rerank_threads(&store.load()), RerankThreads::Single);
+    assert_eq!(config::rerank_threads(&store.load().unwrap()), RerankThreads::Single);
     store.write(SettingKey::RerankThreadMode, 1).unwrap();
     svc.on_settings_changed();
     assert_eq!(svc.client_config().config_gen, before);
     for backend in 0..=2 {
         store.write(SettingKey::InferenceBackend, backend).unwrap();
-        assert_eq!(config::rerank_threads(&store.load()), RerankThreads::Dual);
+        assert_eq!(config::rerank_threads(&store.load().unwrap()), RerankThreads::Dual);
     }
     svc.on_settings_changed();
     assert!(matches!(
@@ -597,7 +615,7 @@ fn blocked_password_manager_receives_app_chat_hidden() {
     };
     assert_eq!(svc.client_config_for(&forged_blocked_auth).app_chat_state, APP_CHAT_HIDDEN);
     svc.handle(1, ClientMsg::MenuAction { action: MenuAction::ToggleThisAppChat }, &forged_blocked_auth);
-    assert!(!store.app_profiles().contains_key("1password.exe"));
+    assert!(!store.app_profiles().unwrap().contains_key("1password.exe"));
 }
 
 #[test]
@@ -846,4 +864,78 @@ fn unrelated_settings_reload_does_not_reload_custom_shuangpin_or_clear_compositi
     store.write(SettingKey::ShuangpinCustomGen, 2).unwrap();
     svc.on_settings_changed();
     assert_eq!(loads.load(Ordering::SeqCst), 2, "custom gen bump must reload scheme");
+}
+
+#[test]
+fn load_failure_preserves_settings_and_skips_writes() {
+    use bopomola_config::{AppProfiles, StoreError, WatchHandle};
+    use std::sync::atomic::AtomicUsize;
+
+    struct ToggleFailStore {
+        inner: MemoryStore,
+        fail_load: AtomicBool,
+        writes: AtomicUsize,
+        profile_writes: AtomicUsize,
+    }
+
+    impl SettingsStore for ToggleFailStore {
+        fn load(&self) -> Result<Settings, StoreError> {
+            if self.fail_load.load(Ordering::SeqCst) {
+                Err(StoreError::AccessDenied)
+            } else {
+                self.inner.load()
+            }
+        }
+
+        fn write(&self, key: SettingKey, value: u32) -> Result<(), StoreError> {
+            self.writes.fetch_add(1, Ordering::SeqCst);
+            self.inner.write(key, value)
+        }
+
+        fn app_profiles(&self) -> Result<AppProfiles, StoreError> {
+            if self.fail_load.load(Ordering::SeqCst) {
+                Err(StoreError::AccessDenied)
+            } else {
+                self.inner.app_profiles()
+            }
+        }
+
+        fn set_app_profile(&self, exe: &str, mode: Option<ProfileMode>) -> Result<(), StoreError> {
+            self.profile_writes.fetch_add(1, Ordering::SeqCst);
+            self.inner.set_app_profile(exe, mode)
+        }
+
+        fn watch(&self, on_change: Box<dyn Fn() + Send>) -> WatchHandle {
+            self.inner.watch(on_change)
+        }
+    }
+
+    let mut initial = Settings { prediction: false, mode_hint: false, ..Settings::default() };
+    initial.app_profiles.insert("notepad.exe".to_owned(), 0);
+    let store = Arc::new(ToggleFailStore {
+        inner: MemoryStore::new(initial),
+        fail_load: AtomicBool::new(false),
+        writes: AtomicUsize::new(0),
+        profile_writes: AtomicUsize::new(0),
+    });
+    let svc =
+        InputService::new(shared_assets(), Arc::clone(&store) as Arc<dyn SettingsStore>, None, None, None).unwrap();
+    let desktop_auth = ConnAuth {
+        may_toggle_app_chat: true,
+        identity: Some(AppIdentity::from_name("notepad.exe")),
+        exe_basename: Some("notepad.exe".to_owned()),
+        ..ConnAuth::default()
+    };
+    let before = svc.client_config_for(&desktop_auth);
+    assert!(!before.prediction && !before.mode_hint && before.app_chat_state == APP_CHAT_CHAT);
+
+    store.fail_load.store(true, Ordering::SeqCst);
+    let after_toggle = svc.handle(1, ClientMsg::MenuAction { action: MenuAction::TogglePrediction }, &desktop_auth);
+    assert!(matches!(after_toggle, Some(ServerMsg::Config(c)) if c == before));
+    svc.handle_menu_action(MenuAction::ToggleThisAppChat, &desktop_auth);
+    svc.on_settings_changed();
+
+    assert_eq!(store.writes.load(Ordering::SeqCst), 0);
+    assert_eq!(store.profile_writes.load(Ordering::SeqCst), 0);
+    assert!(svc.client_config_for(&desktop_auth) == before);
 }

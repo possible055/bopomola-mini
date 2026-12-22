@@ -1,0 +1,329 @@
+import { Theme } from "theme.slint";
+import { BrandBadge } from "components.slint";
+
+component SidebarNavItem inherits Rectangle {
+    in property <int> item-id;
+    in property <string> label;
+    in property <string> icon;
+    in property <bool> active: false;
+    in property <bool> collapsed: false;
+    callback clicked();
+    callback hovered-changed(int, bool, string, length);
+
+    height: 36px;
+    clip: true;
+    border-radius: Theme.radius-control;
+    background: ta.pressed ? Theme.nav-pressed-bg
+        : root.active ? Theme.nav-active-bg
+        : ta.has-hover ? Theme.nav-hover-bg
+        : Colors.transparent;
+
+    if fs.has-focus: Rectangle {
+        border-radius: Theme.radius-control;
+        border-width: 2px;
+        border-color: Theme.focus-ring;
+    }
+
+    if root.active: Rectangle {
+        x: 0px;
+        y: 10px;
+        width: 3px;
+        height: 16px;
+        border-radius: 2px;
+        background: Theme.primary;
+    }
+
+    Rectangle {
+        x: 12px;
+        y: 10px;
+        width: 16px;
+        height: 16px;
+
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-x: 0;
+            viewbox-y: 0;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            commands: root.icon;
+            fill: Colors.transparent;
+            stroke: root.active ? Theme.primary : Theme.on-surface-variant;
+            stroke-width: 1.8px;
+            stroke-line-cap: round;
+            stroke-line-join: round;
+        }
+    }
+
+    Text {
+        x: 40px;
+        y: 0px;
+        width: max(0px, parent.width - 50px);
+        height: parent.height;
+        text: root.label;
+        color: root.active ? Theme.on-surface : Theme.on-surface-variant;
+        font-size: 13.5px;
+        font-weight: root.active ? 600 : 400;
+        vertical-alignment: center;
+        overflow: clip;
+        opacity: root.collapsed ? 0.0 : 1.0;
+
+        animate opacity { duration: 120ms; easing: ease-out; }
+    }
+
+    fs := FocusScope {
+        key-pressed(event) => {
+            if (event.text == " " || event.text == "\n") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        changed has-hover => {
+            root.hovered-changed(root.item-id, self.has-hover, root.label, root.absolute-position.y + 4px);
+        }
+    }
+}
+
+export component Sidebar inherits Rectangle {
+    in property <int> active-page: 0;
+    in property <bool> collapsed: false;
+    in property <string> memory-status: "";
+    in property <bool> memory-status-ok: false;
+    in property <bool> service-busy: false;
+
+    callback toggle-collapsed();
+    callback select-page(int);
+    callback status-clicked();
+    callback tooltip-changed(int, bool, string, length);
+
+    width: root.collapsed ? Theme.sidebar-collapsed-width : Theme.sidebar-expanded-width;
+    background: Theme.sidebar-bg;
+    clip: true;
+
+    animate width { duration: 160ms; easing: ease-out; }
+
+    VerticalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        padding-top: 12px;
+        padding-bottom: 12px;
+        spacing: 4px;
+
+        Rectangle {
+            height: 36px;
+            clip: true;
+
+            toggle-btn := Rectangle {
+                x: 0px;
+                y: 0px;
+                width: 40px;
+                height: 36px;
+                border-radius: Theme.radius-control;
+                background: toggle-ta.pressed ? Theme.nav-pressed-bg
+                    : toggle-ta.has-hover ? Theme.nav-hover-bg
+                    : Colors.transparent;
+
+                if toggle-fs.has-focus: Rectangle {
+                    border-radius: Theme.radius-control;
+                    border-width: 2px;
+                    border-color: Theme.focus-ring;
+                }
+
+                Path {
+                    x: 12px;
+                    y: 10px;
+                    width: 16px;
+                    height: 16px;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: "M 4 7 L 20 7 M 4 12 L 20 12 M 4 17 L 20 17";
+                    fill: Colors.transparent;
+                    stroke: Theme.on-surface;
+                    stroke-width: 1.8px;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                }
+
+                toggle-fs := FocusScope {
+                    key-pressed(event) => {
+                        if (event.text == " " || event.text == "\n") {
+                            root.toggle-collapsed();
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+
+                toggle-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.toggle-collapsed(); }
+                    changed has-hover => {
+                        root.tooltip-changed(
+                            0,
+                            self.has-hover,
+                            root.collapsed ? "展開導覽列 (Ctrl+B)" : "收合導覽列 (Ctrl+B)",
+                            toggle-btn.absolute-position.y + 4px,
+                        );
+                    }
+                }
+            }
+
+            Rectangle {
+                x: 48px;
+                y: 0px;
+                width: max(0px, parent.width - 52px);
+                height: parent.height;
+                opacity: root.collapsed ? 0.0 : 1.0;
+
+                animate opacity { duration: 120ms; easing: ease-out; }
+
+                BrandBadge {
+                    x: 0px;
+                    y: 6px;
+                    badge-size: 24px;
+                }
+
+                Text {
+                    x: 32px;
+                    y: 0px;
+                    width: max(0px, parent.width - 32px);
+                    height: parent.height;
+                    text: "善解 Mini";
+                    color: Theme.on-surface;
+                    font-size: 14px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: clip;
+                }
+            }
+        }
+
+        Rectangle { height: 6px; }
+
+        SidebarNavItem {
+            item-id: 1;
+            label: "一般";
+            icon: "M 4 7 L 10 7 M 14 7 L 20 7 M 12 7 m -2 0 a 2 2 0 1 0 4 0 a 2 2 0 1 0 -4 0 M 4 17 L 14 17 M 18 17 L 20 17 M 16 17 m -2 0 a 2 2 0 1 0 4 0 a 2 2 0 1 0 -4 0";
+            active: root.active-page == 0;
+            collapsed: root.collapsed;
+            clicked => { root.select-page(0); }
+            hovered-changed(id, h, t, y) => { root.tooltip-changed(id, h, t, y); }
+        }
+
+        SidebarNavItem {
+            item-id: 2;
+            label: "選字";
+            icon: "M 4 6 L 13 6 M 4 12 L 13 12 M 4 18 L 11 18 M 18 7 L 18.9 9.6 L 21.5 10.5 L 18.9 11.4 L 18 14 L 17.1 11.4 L 14.5 10.5 L 17.1 9.6 Z";
+            active: root.active-page == 1;
+            collapsed: root.collapsed;
+            clicked => { root.select-page(1); }
+            hovered-changed(id, h, t, y) => { root.tooltip-changed(id, h, t, y); }
+        }
+
+        SidebarNavItem {
+            item-id: 3;
+            label: "外觀";
+            icon: "M 4 5 A 2 2 0 0 1 6 3 L 18 3 A 2 2 0 0 1 20 5 L 20 19 A 2 2 0 0 1 18 21 L 6 21 A 2 2 0 0 1 4 19 Z M 4 9 L 20 9 M 9 9 L 9 21";
+            active: root.active-page == 2;
+            collapsed: root.collapsed;
+            clicked => { root.select-page(2); }
+            hovered-changed(id, h, t, y) => { root.tooltip-changed(id, h, t, y); }
+        }
+
+        SidebarNavItem {
+            item-id: 4;
+            label: "選字記憶";
+            icon: "M 5 7 A 7 3 0 1 0 19 7 A 7 3 0 1 0 5 7 M 5 7 L 5 17 A 7 3 0 0 0 19 17 L 19 7 M 5 12 A 7 3 0 0 0 19 12";
+            active: root.active-page == 3;
+            collapsed: root.collapsed;
+            clicked => { root.select-page(3); }
+            hovered-changed(id, h, t, y) => { root.tooltip-changed(id, h, t, y); }
+        }
+
+        Rectangle { vertical-stretch: 1; }
+
+        Rectangle {
+            height: 1px;
+            background: Theme.sidebar-divider;
+        }
+
+        Rectangle { height: 2px; }
+
+        status-row := Rectangle {
+            height: 32px;
+            clip: true;
+            border-radius: Theme.radius-control;
+            background: status-ta.pressed ? Theme.nav-pressed-bg
+                : status-ta.has-hover ? Theme.nav-hover-bg
+                : Colors.transparent;
+
+            if status-fs.has-focus: Rectangle {
+                border-radius: Theme.radius-control;
+                border-width: 2px;
+                border-color: Theme.focus-ring;
+            }
+
+            Rectangle {
+                x: 16px;
+                y: 12px;
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: root.service-busy ? Theme.primary
+                    : root.memory-status-ok ? Theme.status-ok
+                    : Theme.status-warn;
+            }
+
+            Text {
+                x: 40px;
+                y: 0px;
+                width: max(0px, parent.width - 48px);
+                height: parent.height;
+                text: root.memory-status;
+                color: Theme.on-surface-variant;
+                font-size: 12px;
+                vertical-alignment: center;
+                overflow: elide;
+                opacity: root.collapsed ? 0.0 : 1.0;
+
+                animate opacity { duration: 120ms; easing: ease-out; }
+            }
+
+            status-fs := FocusScope {
+                key-pressed(event) => {
+                    if (event.text == " " || event.text == "\n") {
+                        root.status-clicked();
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+
+            status-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.status-clicked(); }
+                changed has-hover => {
+                    root.tooltip-changed(5, self.has-hover, root.memory-status, status-row.absolute-position.y + 2px);
+                }
+            }
+        }
+
+        SidebarNavItem {
+            item-id: 6;
+            label: "關於";
+            icon: "M 12 3 A 9 9 0 1 0 12 21 A 9 9 0 1 0 12 3 M 12 11 L 12 16 M 12 7.8 L 12.01 7.8";
+            active: root.active-page == 4;
+            collapsed: root.collapsed;
+            clicked => { root.select-page(4); }
+            hovered-changed(id, h, t, y) => { root.tooltip-changed(id, h, t, y); }
+        }
+    }
+}

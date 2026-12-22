@@ -81,6 +81,8 @@ const LANGID_ZH_TW: u16 = 0x0404;
 const IDLE_TRIM_POLL_MS: u32 = 30_000;
 const IDLE_TRIM_AFTER_SECS: u64 = 60;
 const LOW_MEM_COOLDOWN: Duration = Duration::from_secs(10);
+const LOW_MEM_QUIET_SECS: u64 = 5;
+const LOW_MEM_RETRY: Duration = Duration::from_secs(1);
 
 fn sddl(user_sid: &str) -> String {
     format!("D:P(A;;0x12019F;;;{user_sid})(A;;0x120083;;;AC)(A;;0x120083;;;S-1-15-2-2)S:(ML;;NW;;;LW)")
@@ -342,7 +344,13 @@ pub fn run(launch: Launch, force_debug_trace: bool) -> ! {
     let dir = exe.parent().map(PathBuf::from).unwrap_or_else(|| exit(EXIT_SETUP));
 
     let store: Arc<dyn SettingsStore> = Arc::new(RegistryStore::new(IDS.settings_key));
-    let initial = store.load();
+    let initial = match store.load() {
+        Ok(s) => s,
+        Err(e) => {
+            service::report_store_failure("StartupSettingsLoad", e);
+            bopomola_config::Settings::default()
+        }
+    };
     let tracer = Arc::new(DebugTracer::new(DebugTracer::default_dir(), force_debug_trace));
     let res_before_load = sample_process_resources();
     let t_assets = Instant::now();
@@ -424,19 +432,18 @@ fn run_memory_trim_loop(service: &InputService) -> ! {
         .filter(|h| !h.is_invalid())
         .map(OwnedHandle);
     let mut last_trimmed_activity: Option<u64> = None;
+    let mut low_mem_owed = false;
 
     loop {
         guard::run((), || {
-            if let Some(ref handle) = low_mem {
+            if low_mem_owed {
+                // The notification stays signalled while memory is low, so waiting on it here would spin.
+                std::thread::sleep(LOW_MEM_RETRY);
+                low_mem_trim_tick(service, &mut low_mem_owed, &mut last_trimmed_activity);
+            } else if let Some(ref handle) = low_mem {
                 // SAFETY: valid kernel handle owned for the loop lifetime.
                 match unsafe { WaitForSingleObject(handle.0, IDLE_TRIM_POLL_MS) } {
-                    WAIT_OBJECT_0 => {
-                        let covered = service.activity_seq();
-                        let _ = service.trim_memory(true);
-                        trim_process_working_set();
-                        last_trimmed_activity = Some(covered);
-                        std::thread::sleep(LOW_MEM_COOLDOWN);
-                    }
+                    WAIT_OBJECT_0 => low_mem_trim_tick(service, &mut low_mem_owed, &mut last_trimmed_activity),
                     WAIT_TIMEOUT => idle_trim_tick(service, &mut last_trimmed_activity),
                     _ => std::thread::sleep(Duration::from_millis(u64::from(IDLE_TRIM_POLL_MS))),
                 }
@@ -446,6 +453,20 @@ fn run_memory_trim_loop(service: &InputService) -> ! {
             }
         });
     }
+}
+
+/// Trims for low memory once the user has stopped typing. Until then the trim stays owed, even if memory recovers.
+fn low_mem_trim_tick(service: &InputService, owed: &mut bool, last_trimmed_activity: &mut Option<u64>) {
+    *owed = true;
+    let seq = service.activity_seq();
+    let quiet_secs = service::now_secs().saturating_sub(service.last_activity_secs());
+    if quiet_secs <= LOW_MEM_QUIET_SECS || !service.trim_memory(true) {
+        return;
+    }
+    trim_process_working_set();
+    *last_trimmed_activity = Some(seq);
+    *owed = false;
+    std::thread::sleep(LOW_MEM_COOLDOWN);
 }
 
 fn idle_trim_tick(service: &InputService, last_trimmed_activity: &mut Option<u64>) {
@@ -837,8 +858,7 @@ fn serve(p: &Pipe, conn: u64, ctx: &Arc<ServerCtx>) {
     let Some(_slot) = Slot::take(ctx, client.who.clone()) else {
         return last_word(p, seq, &ServerMsg::Refuse { reason: proto::REFUSE_LIMIT });
     };
-    let welcome =
-        ServerMsg::Welcome { build_hash: proto::BUILD_HASH, config: ctx.service.client_config_for(&client.auth) };
+    let welcome = ServerMsg::Welcome { config: ctx.service.client_config_for(&client.auth) };
     if !send(p, seq, &welcome) {
         return;
     }

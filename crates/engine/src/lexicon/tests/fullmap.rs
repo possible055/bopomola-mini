@@ -232,11 +232,15 @@ struct CacheUse {
     resident: usize,
 }
 
-/// A data folder with the lexicon files, `lexicon-core.sjlx` and `predidx-core.sjpi`, and a model folder with the shipping model files
-/// and `bigram.sjli`, as the App bundles them (scripts/build-app.sh builds the three files); then, with the cache emptied, an engine in
-/// `mode` loads the model, the small model and the colloquial table, types a word with the prediction row on, runs the rerank job,
-/// switches profile (the other trigram table is opened by `ensure_tri`) and types again.
-fn engine_cache_use(mode: AssetMode) -> CacheUse {
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn prepare_engine_dir() -> TempDir {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let files = shipping_lm_files(&root);
     let dir = temp_dir("engine");
@@ -260,6 +264,12 @@ fn engine_cache_use(mode: AssetMode) -> CacheUse {
     crate::lexbin::write_atomic(&lmd.join("bigram.sjli"), &crate::lmidx::build_image(&model).unwrap()).unwrap();
     crate::lexbin::write_atomic(&lex.join(PREDIDX_BIN_FILE), &crate::predidx::build_image(&lex, &model).unwrap())
         .unwrap();
+    TempDir(dir)
+}
+
+fn engine_cache_use(dir: &Path, mode: AssetMode) -> CacheUse {
+    let (lex, lmd) = (dir.join("lex"), dir.join("lm"));
+    let model = lmd.join("bigram.sjlm");
 
     block_cache::purge_all();
     let (h0, m0) = block_cache::stats();
@@ -294,7 +304,6 @@ fn engine_cache_use(mode: AssetMode) -> CacheUse {
     let (h1, m1) = block_cache::stats();
     let resident = block_cache::resident_bytes();
     drop(e);
-    std::fs::remove_dir_all(dir).unwrap();
     CacheUse { backings, tinylm_mapped, lexicon_block_cached, hits: h1 - h0, misses: m1 - m0, resident }
 }
 
@@ -304,11 +313,17 @@ fn in_child(name: &str) -> bool {
     if std::env::var_os("SHANJIE_FULLMAP_CHILD").is_some() {
         return true;
     }
-    let out = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name, "--test-threads=1", "--nocapture"])
-        .env("SHANJIE_FULLMAP_CHILD", "1")
-        .output()
-        .expect("spawn the isolated child");
+    run_child(name, &[]);
+    false
+}
+
+fn run_child(name: &str, envs: &[(&str, &std::ffi::OsStr)]) {
+    let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--exact", name, "--test-threads=1", "--nocapture"]).env("SHANJIE_FULLMAP_CHILD", "1");
+    for &(k, v) in envs {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().expect("spawn the isolated child");
     eprintln!("{}", String::from_utf8_lossy(&out.stderr));
     assert!(
         out.status.success(),
@@ -316,7 +331,6 @@ fn in_child(name: &str) -> bool {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    false
 }
 
 const FILES: [&str; 8] = [
@@ -347,33 +361,42 @@ fn check_backings(u: &CacheUse, mapped: bool) {
 }
 
 #[test]
-fn speed_first_engine_maps_every_file_and_never_uses_the_block_cache() {
-    if !in_child("lexicon::tests::fullmap::speed_first_engine_maps_every_file_and_never_uses_the_block_cache") {
+fn speed_first_and_memory_first_engine_cache_backings() {
+    let test_name = "lexicon::tests::fullmap::speed_first_and_memory_first_engine_cache_backings";
+    if std::env::var_os("SHANJIE_FULLMAP_CHILD").is_some() {
+        let dir = PathBuf::from(std::env::var_os("SHANJIE_FULLMAP_DIR").expect("missing shared dir"));
+        match std::env::var("SHANJIE_FULLMAP_MODE").expect("missing mode").as_str() {
+            "speed" => {
+                let u = engine_cache_use(&dir, AssetMode::SpeedFirst);
+                eprintln!("speed first: hits {} misses {} resident {}", u.hits, u.misses, u.resident);
+                check_backings(&u, true);
+                assert_eq!(u.tinylm_mapped, Some(true), "speed first keeps tinylm.sjtl mapped");
+                assert!(!u.lexicon_block_cached, "speed first keeps lexicon-core.sjlx mapped");
+                assert_eq!((u.hits, u.misses, u.resident), (0, 0, 0), "speed first must not touch BlockCache");
+            }
+            "memory" => {
+                let u = engine_cache_use(&dir, AssetMode::MemoryFirst);
+                eprintln!("memory first: hits {} misses {} resident {}", u.hits, u.misses, u.resident);
+                check_backings(&u, false);
+                assert_eq!(u.tinylm_mapped, Some(false), "memory first streams tinylm.sjtl");
+                assert!(u.lexicon_block_cached, "memory first reads lexicon-core.sjlx through BlockCache");
+                assert!(
+                    u.hits + u.misses > 0 && u.resident > 0,
+                    "memory first reads through BlockCache: hits {} misses {} resident {}",
+                    u.hits,
+                    u.misses,
+                    u.resident
+                );
+            }
+            other => panic!("unexpected mode {other}"),
+        }
         return;
     }
-    let u = engine_cache_use(AssetMode::SpeedFirst);
-    eprintln!("speed first: hits {} misses {} resident {}", u.hits, u.misses, u.resident);
-    check_backings(&u, true);
-    assert_eq!(u.tinylm_mapped, Some(true), "speed first keeps tinylm.sjtl mapped");
-    assert!(!u.lexicon_block_cached, "speed first keeps lexicon-core.sjlx mapped");
-    assert_eq!((u.hits, u.misses, u.resident), (0, 0, 0), "speed first must not touch BlockCache");
-}
-
-#[test]
-fn memory_first_engine_maps_no_file_and_reads_through_the_block_cache() {
-    if !in_child("lexicon::tests::fullmap::memory_first_engine_maps_no_file_and_reads_through_the_block_cache") {
-        return;
+    let dir = prepare_engine_dir();
+    for mode in ["speed", "memory"] {
+        run_child(
+            test_name,
+            &[("SHANJIE_FULLMAP_DIR", dir.0.as_os_str()), ("SHANJIE_FULLMAP_MODE", std::ffi::OsStr::new(mode))],
+        );
     }
-    let u = engine_cache_use(AssetMode::MemoryFirst);
-    eprintln!("memory first: hits {} misses {} resident {}", u.hits, u.misses, u.resident);
-    check_backings(&u, false);
-    assert_eq!(u.tinylm_mapped, Some(false), "memory first streams tinylm.sjtl");
-    assert!(u.lexicon_block_cached, "memory first reads lexicon-core.sjlx through BlockCache");
-    assert!(
-        u.hits + u.misses > 0 && u.resident > 0,
-        "memory first reads through BlockCache: hits {} misses {} resident {}",
-        u.hits,
-        u.misses,
-        u.resident
-    );
 }

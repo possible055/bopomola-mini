@@ -2,7 +2,7 @@ use crate::com::service::keyboard::pending::{
     classify_cand_action_pending, process_pending_timer_reap, CandPendingAction, Outcome, PendingKeyMeta,
     RealPendingKeyPort, TimerReapOutcome,
 };
-use crate::com::service::{ctx_id, end_stale, TextService_Impl};
+use crate::com::service::{ctx_id, TextService_Impl};
 use crate::com::settings_launch;
 use crate::document::doc::{self, CompSlot};
 use crate::document::layout_retry::CompAnchorCache;
@@ -116,37 +116,19 @@ impl TextService_Impl {
                             });
                             if granted.is_ok() {
                                 let o = outcome.take();
-                                if o.still_pending {
-                                    self.poll_sync();
-                                } else if o.ran {
-                                    self.page_keys_open.set(o.page_keys_open);
-                                    self.sel_open.set(o.sel_open);
-                                    self.apply_row_action(o.action);
-                                    let comp_open = self.comp.borrow().is_some();
-                                    self.poller.borrow_mut().key_answered(
-                                        o.pending && comp_open,
-                                        o.pred_pending && comp_open,
-                                        client::now_ms(),
-                                    );
-                                    self.poll_sync();
-                                    self.sync_layout_sink_for_comp();
-                                    if !comp_open {
-                                        self.sync_openclose_if_idle_ascii();
-                                    }
-                                } else if o.pass {
-                                    self.cand_closed();
-                                    self.poll_ended();
-                                    self.sync_layout_sink_for_comp();
-                                    self.sync_openclose_if_idle_ascii();
+                                if o.ran || o.still_pending || o.pass || o.entered_pending {
+                                    let _ = self.finish_sync_outcome(o, true, None, false, None);
                                 } else {
                                     if let Ok(mut p) = self.poller.try_borrow_mut() {
                                         p.clear_pending_key();
                                     }
                                     self.poll_sync();
                                     self.sync_layout_sink_for_comp();
+                                    self.sync_langbar_if_simplified_mismatched();
                                 }
+                            } else {
+                                self.sync_langbar_if_simplified_mismatched();
                             }
-                            self.sync_langbar_if_simplified_mismatched();
                             return;
                         }
                         CandPendingAction::Proceed => {}
@@ -185,7 +167,7 @@ impl TextService_Impl {
                     // SAFETY: `ec` is the active edit session cookie for `ctx2`.
                     let privacy = unsafe { crate::input::privacy_gate::sample_context(ec, &ctx2, comp_range.as_ref()) };
                     svc.last_field_sensitive.set(!privacy.allow_learning);
-                    let reply = match action {
+                    let maybe_out = match action {
                         cand::CandAction::Pick(index) => client::pick(me, index),
                         cand::CandAction::Page(delta) => client::page(me, delta),
                         cand::CandAction::Expand { vertical } => {
@@ -195,49 +177,36 @@ impl TextService_Impl {
                                 10 /* DOWN */
                             };
                             let allow_learning = svc.active.get() && privacy.allow_learning;
-                            client::key(me, Key { kind, ch: 0, modifiers: 0 }, true, allow_learning, Vec::new())
+                            match client::key(me, Key { kind, ch: 0, modifiers: 0 }, true, allow_learning, Vec::new()) {
+                                Reply::Out(o) => Some(o),
+                                Reply::Pending => {
+                                    let vk = if vertical { 0x09 } else { 0x28 };
+                                    let _old_meta = svc.pending_key_meta.borrow_mut().replace(PendingKeyMeta {
+                                        vk,
+                                        mods: 0,
+                                        composing_before: true,
+                                    });
+                                    let _old_ctx = svc.pending_ctx.borrow_mut().replace(ctx2.clone());
+                                    o2.set(Outcome {
+                                        eaten: true,
+                                        keep_ui: true,
+                                        entered_pending: true,
+                                        ..Default::default()
+                                    });
+                                    return Ok(());
+                                }
+                                Reply::Pass => None,
+                            }
                         }
                         cand::CandAction::Settings => return Ok(()),
                     };
-                    let out = match reply {
-                        Reply::Out(o) => o,
-                        Reply::Pending => {
-                            let vk = match action {
-                                cand::CandAction::Expand { vertical: true } => 0x09,
-                                cand::CandAction::Expand { vertical: false } => 0x28,
-                                _ => 0,
-                            };
-                            let _old_meta = svc.pending_key_meta.borrow_mut().replace(PendingKeyMeta {
-                                vk,
-                                mods: 0,
-                                composing_before: true,
-                            });
-                            let _old_ctx = svc.pending_ctx.borrow_mut().replace(ctx2.clone());
-                            o2.set(Outcome { eaten: true, keep_ui: true, entered_pending: true, ..Default::default() });
-                            return Ok(());
-                        }
-                        Reply::Pass => {
-                            svc.last_char_kind.set(LastCharKind::Unknown);
-                            svc.clear_anchor_cache();
-                            svc.clear_layout_retry();
-                            let open = svc.comp.borrow_mut().take();
-                            *svc.last_preedit.borrow_mut() = (Vec::new(), 0, None);
-                            if let Some(c) = open {
-                                end_stale(ec, &ctx2, tid, c);
-                            }
-                            o2.set(Outcome { eaten: true, ..Default::default() });
-                            return Ok(());
-                        }
+                    let Some(out) = maybe_out else {
+                        svc.end_stale_comp(ec, &ctx2, tid);
+                        o2.set(Outcome { eaten: true, ..Default::default() });
+                        return Ok(());
                     };
                     if out.took_over {
-                        svc.last_char_kind.set(LastCharKind::Unknown);
-                        svc.clear_anchor_cache();
-                        svc.clear_layout_retry();
-                        let stale = svc.comp.borrow_mut().take();
-                        *svc.last_preedit.borrow_mut() = (Vec::new(), 0, None);
-                        if let Some(s) = stale {
-                            end_stale(ec, &ctx2, tid, s);
-                        }
+                        svc.end_stale_comp(ec, &ctx2, tid);
                     }
                     if out.core_error {
                         o2.set(Outcome {
@@ -281,76 +250,12 @@ impl TextService_Impl {
                             });
                         }
                         Err(_) => {
-                            svc.last_char_kind.set(LastCharKind::Unknown);
-                            svc.clear_anchor_cache();
-                            svc.clear_layout_retry();
-                            let open = svc.comp.borrow_mut().take();
-                            *svc.last_preedit.borrow_mut() = (Vec::new(), 0, None);
-                            if let Some(c) = open {
-                                let _ = doc::end_composition(ec, &c);
-                            }
-                            client::release(me);
+                            svc.abort_comp_on_apply_err(ec, me);
                         }
                     }
                     Ok(())
                 });
-                let o = outcome.take();
-                if o.entered_pending {
-                    if granted.is_ok() {
-                        self.poller.borrow_mut().enter_pending_key(client::now_ms());
-                        self.poll_sync();
-                        self.sync_layout_sink_for_comp();
-                        self.sync_langbar_if_simplified_mismatched();
-                        return;
-                    }
-                    self.clear_pending_key_meta();
-                    self.clear_anchor_cache();
-                    client::transfer_pending_to_late();
-                    self.cand_closed();
-                    self.poll_ended();
-                    self.sync_layout_sink_for_comp();
-                    self.sync_langbar_if_simplified_mismatched();
-                    return;
-                }
-                if o.ran || o.eaten {
-                    if granted.is_ok() {
-                        if !o.keep_ui {
-                            self.page_keys_open.set(o.page_keys_open);
-                            self.sel_open.set(o.sel_open);
-                            self.apply_row_action(o.action);
-                        }
-                    } else {
-                        self.cand_closed();
-                    }
-                }
-                if o.ran {
-                    if granted.is_err() {
-                        self.comp.borrow_mut().take();
-                        *self.last_preedit.borrow_mut() = (Vec::new(), 0, None);
-                        self.clear_anchor_cache();
-                        self.clear_layout_retry();
-                        self.last_char_kind.set(LastCharKind::Unknown);
-                        client::release(me);
-                    }
-                    let comp_open = granted.is_ok() && self.comp.borrow().is_some();
-                    self.poller.borrow_mut().key_answered(
-                        o.pending && comp_open,
-                        o.pred_pending && comp_open,
-                        client::now_ms(),
-                    );
-                    self.poll_sync();
-                    self.sync_layout_sink_for_comp();
-                    if !comp_open {
-                        self.sync_openclose_if_idle_ascii();
-                    }
-                } else if o.eaten {
-                    self.poll_ended();
-                    self.sync_layout_sink_for_comp();
-                    self.sync_openclose_if_idle_ascii();
-                } else {
-                    self.sync_layout_sink_for_comp();
-                }
-                self.sync_langbar_if_simplified_mismatched();
+                let _ = self.finish_sync_outcome(outcome.take(), granted.is_ok(), Some(me), false, None);
             },
             || self.cleanup_after_panic(true),
         );

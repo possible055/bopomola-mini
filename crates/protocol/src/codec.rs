@@ -2,9 +2,9 @@ use crate::validate::line_text_ok;
 use crate::{
     ActiveBackend, BackendIssue, ClientConfig, ClientMsg, Key, MenuAction, Out, PollResult, Polled, ServerMsg,
     ThreadStatus, APP_CHAT_CHAT, APP_ID_MAX_UTF16, CANDIDATE_SIZE_MAX, CAND_MAX, HALF_PUNCT_ALL_MASK, HEADER_LEN,
-    LEFT_MAX_UTF16, LOADED_PACKS_MAX_MASK, MAX_LEN, PROTO, SPACE_BEHAVIOR_MAX, T_BACKEND, T_BUSY, T_CLEARED,
-    T_CLEAR_LEARNING, T_CONFIG, T_GET_BACKEND, T_GET_CONFIG, T_HELLO, T_KEY, T_MENU_ACTION, T_NOT_READY, T_OUT, T_PAGE,
-    T_PICK, T_POLL, T_POLLED, T_REFUSE, T_RELEASE, T_RESET, T_SET_ASCII, T_WELCOME,
+    LEFT_MAX_UTF16, LOADED_PACKS_MAX_MASK, MAX_LEN, PROTO, SPACE_BEHAVIOR_MAX, T_BACKEND, T_CLEARED, T_CLEAR_LEARNING,
+    T_CONFIG, T_GET_BACKEND, T_GET_CONFIG, T_HELLO, T_KEY, T_MENU_ACTION, T_OUT, T_PAGE, T_PICK, T_POLL, T_POLLED,
+    T_REFUSE, T_RELEASE, T_RESET, T_SET_ASCII, T_WELCOME,
 };
 
 struct Enc(Vec<u8>);
@@ -92,8 +92,7 @@ pub fn encode_client(seq: u64, m: &ClientMsg) -> Option<Vec<u8>> {
     };
     let mut e = Enc::new(PROTO, ty, seq);
     match m {
-        ClientMsg::Hello { build_hash, pid, tid, app_id } => {
-            e.u64(*build_hash);
+        ClientMsg::Hello { pid, tid, app_id } => {
             e.u32(*pid);
             e.u32(*tid);
             e.text(app_id);
@@ -165,8 +164,6 @@ pub fn encode_server(seq: u64, m: &ServerMsg) -> Option<Vec<u8>> {
     let ty = match m {
         ServerMsg::Welcome { .. } => T_WELCOME,
         ServerMsg::Refuse { .. } => T_REFUSE,
-        ServerMsg::NotReady => T_NOT_READY,
-        ServerMsg::Busy => T_BUSY,
         ServerMsg::Out(_) => T_OUT,
         ServerMsg::Polled(_) => T_POLLED,
         ServerMsg::Config(_) => T_CONFIG,
@@ -175,12 +172,8 @@ pub fn encode_server(seq: u64, m: &ServerMsg) -> Option<Vec<u8>> {
     };
     let mut e = Enc::new(PROTO, ty, seq);
     match m {
-        ServerMsg::Welcome { build_hash, config } => {
-            e.u64(*build_hash);
-            e.config(config);
-        }
+        ServerMsg::Welcome { config } => e.config(config),
         ServerMsg::Refuse { reason } => e.u32(*reason),
-        ServerMsg::NotReady | ServerMsg::Busy => {}
         ServerMsg::Out(o) => enc_out(&mut e, o),
         ServerMsg::Polled(p) => {
             e.u8(match p.what {
@@ -376,14 +369,13 @@ pub fn decode_client(frame: &[u8]) -> Option<(u64, ClientMsg)> {
     let mut d = Dec(&frame[HEADER_LEN..]);
     let m = match h.ty {
         T_HELLO => {
-            let build_hash = d.u64()?;
             let pid = d.u32()?;
             let tid = d.u32()?;
             let app_id = d.text_bounded(APP_ID_MAX_UTF16)?;
             if !line_text_ok(&app_id) {
                 return None;
             }
-            ClientMsg::Hello { build_hash, pid, tid, app_id }
+            ClientMsg::Hello { pid, tid, app_id }
         }
         T_KEY => {
             let ctx = d.u64()?;
@@ -426,10 +418,8 @@ pub fn decode_server(frame: &[u8]) -> Option<(u64, ServerMsg)> {
     }
     let mut d = Dec(&frame[HEADER_LEN..]);
     let m = match h.ty {
-        T_WELCOME => ServerMsg::Welcome { build_hash: d.u64()?, config: d.config()? },
+        T_WELCOME => ServerMsg::Welcome { config: d.config()? },
         T_REFUSE => ServerMsg::Refuse { reason: d.u32()? },
-        T_NOT_READY => ServerMsg::NotReady,
-        T_BUSY => ServerMsg::Busy,
         T_OUT => ServerMsg::Out(d.out()?),
         T_POLLED => {
             let kind = d.u8()?;

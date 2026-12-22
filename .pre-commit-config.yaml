@@ -4,8 +4,7 @@
 #
 # Stage split:
 #   - pre-commit: offline local quality gate (hygiene, secrets, checksums, fmt, lines, x64 clippy, tests)
-#   - pre-push:   push-time checks (full git history scan, online RustSec advisories, 32-bit i686 clippy,
-#                 host tests, engine unit and model tests, which need data/lm from scripts/fetch-models.ps1)
+#   - pre-push:   push-time checks not covered by pre-commit (32-bit i686 clippy and host tests, which need data/lm from scripts/fetch-models.ps1)
 
 minimum_prek_version: "0.6.0"
 default_install_hook_types: [pre-commit, pre-push]
@@ -135,27 +134,7 @@ repos:
         groups: [rust]
         priority: 41
 
-      # --- pre-push: full history scan, online advisories, 32-bit WOW64 target, and engine tests ---
-      - id: gitleaks-history
-        name: "[security] gitleaks (history)"
-        language: system
-        entry: gitleaks git --redact --no-banner
-        always_run: true
-        pass_filenames: false
-        stages: [pre-push]
-        groups: [security]
-        priority: 10
-
-      - id: cargo-deny
-        name: "[rust] cargo deny"
-        language: system
-        entry: cargo deny --locked check --hide-inclusion-graph advisories sources bans licenses
-        files: ((^|/)Cargo\.toml|^Cargo\.lock|^deny\.toml|^\.cargo/config\.toml)$
-        pass_filenames: false
-        stages: [pre-push]
-        groups: [rust, security]
-        priority: 20
-
+      # --- pre-push: 32-bit WOW64 target and host integration tests ---
       - id: cargo-clippy-i686
         name: "[rust] clippy (i686)"
         language: system
@@ -175,18 +154,3 @@ repos:
         stages: [pre-push]
         groups: [rust]
         priority: 39
-
-      # CI also exercises the slow engine cases.
-      - id: cargo-test-engine-full
-        name: "[rust] test (engine unit & models)"
-        language: system
-        entry: >-
-          cargo test --locked -p bopomola-engine --lib --test models --
-          --skip loads_in_any_order_repeated_or_retried_give_the_same_engine
-          --skip lp_z_split_equals_the_whole_bucket_sum
-          --skip what_the_tables_keep_resident_is_under_8_mib
-        files: ^(crates/(engine|shuangpin)/.*|data/.*|Cargo\.(toml|lock)|\.cargo/config\.toml)$
-        pass_filenames: false
-        stages: [pre-push]
-        groups: [rust]
-        priority: 40

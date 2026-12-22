@@ -240,10 +240,7 @@ impl Engine {
         {
             return;
         }
-        let _ = catch_unwind(AssertUnwindSafe(|| {
-            if std::mem::take(&mut self.learn_panic) {
-                panic!("injected learning panic");
-            }
+        let res = catch_unwind(AssertUnwindSafe(|| {
             let mut touched = Vec::new();
             let mut before_text = self.left.clone();
             for (i, c) in self.flypy.confirmed.iter().enumerate() {
@@ -292,5 +289,6 @@ impl Engine {
                 self.persist(&touched);
             }
         }));
+        self.handle_learn_unwind(res);
     }
 }

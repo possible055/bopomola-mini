@@ -96,7 +96,6 @@ mod pool_recur_tests {
             eps_sinit: 1.0,
             left: String::new(),
             stretches: vec![s],
-            pool: None,
         }
     }
     fn none() -> ManualSet {
@@ -157,7 +156,6 @@ mod pool_recur_tests {
             eps_sinit: 1.0,
             left: String::new(),
             stretches: vec![s],
-            pool: None,
         };
         assert!(model.rerank_pending(), "pending before first run");
 
@@ -345,9 +343,7 @@ mod pool_recur_tests {
     #[test]
     fn a_job_holds_no_recurrence_set() {
         fn job_fields(j: RerankJob) {
-            // `pool` is a reference to the process's thread pool (docs/spec/semantic-rerank.md §2.4): it holds no text of any kind.
-            let RerankJob { generation, model, params, colloquial, level, eps_sinit, left, stretches, pool, pending } =
-                j;
+            let RerankJob { generation, model, params, colloquial, level, eps_sinit, left, stretches, pending } = j;
             let _: (
                 u64,
                 Arc<TinyLm>,
@@ -357,8 +353,7 @@ mod pool_recur_tests {
                 f64,
                 String,
                 Vec<Stretch>,
-                Option<&'static crate::tinylm::rowpool::Pool>,
-            ) = (generation, model, params, colloquial, level, eps_sinit, left, stretches, pool);
+            ) = (generation, model, params, colloquial, level, eps_sinit, left, stretches);
             // `pending` counts the job in its model; it holds the model and a flag, no text.
             let _: crate::tinylm::RerankPending = pending;
         }

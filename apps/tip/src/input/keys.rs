@@ -84,6 +84,11 @@ pub const fn is_simplified_hotkey(vk: u32, mods: Mods) -> bool {
     vk == VK_G && mods.ctrl && mods.alt && !mods.shift && !mods.win
 }
 
+/// True iff `(vk, mods)` is `Ctrl+A` (`Shift`, `Alt`, and `Win` must be clear; `Caps Lock` is ignored).
+pub const fn is_ctrl_a(vk: u32, mods: Mods) -> bool {
+    vk == 0x41 && mods.ctrl && !mods.shift && !mods.alt && !mods.win
+}
+
 /// True iff `vk` is a bare `Ctrl` or `Alt` virtual key (`VK_CONTROL`, `VK_LCONTROL`, `VK_RCONTROL`,
 /// `VK_MENU`, `VK_LMENU`, `VK_RMENU`).
 pub const fn is_ctrl_or_alt_vk(vk: u32) -> bool {

@@ -1,10 +1,8 @@
-import { ComboBox, ScrollView } from "std-widgets.slint";
+import { ComboBox } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { PageHeader, SectionCard, RowDivider, SettingRow, M3Switch } from "components.slint";
+import { PageScroll, PageHeader, SectionCard, RowDivider, SettingRow, M3Switch } from "components.slint";
 
-export component AppearancePage inherits ScrollView {
-    horizontal-scrollbar-policy: always-off;
-
+export component AppearancePage inherits PageScroll {
     in property <int> layout-idx: 0;
     in property <int> key-scheme-idx: 1;
     in-out property <bool> candidate-vertical: true;
@@ -15,71 +13,61 @@ export component AppearancePage inherits ScrollView {
     callback set-int(string, int);
     callback set-bool(string, bool);
 
-    VerticalLayout {
-        width: root.visible-width;
-        padding-left: Theme.page-padding-x;
-        padding-right: Theme.page-padding-x;
-        padding-top: Theme.page-padding-y;
-        padding-bottom: 56px;
-        spacing: Theme.card-spacing;
-        alignment: start;
+    PageHeader {
+        title: "外觀設定";
+    }
 
-        PageHeader {
-            title: "外觀設定";
+    SectionCard {
+        title: "候選字視窗";
+
+        SettingRow {
+            title: "直式候選窗";
+            subtitle: "關閉時改為橫列";
+
+            M3Switch {
+                checked <=> root.candidate-vertical;
+                toggled => { root.set-bool("candidate_vertical", root.candidate-vertical); }
+            }
         }
 
-        SectionCard {
-            title: "候選字視窗";
+        RowDivider {}
 
-            SettingRow {
-                title: "直式候選窗";
-                subtitle: "關閉時改為橫列";
+        SettingRow {
+            title: "依游標向後選詞";
+            subtitle: "限注音排列搭配 macOS 按鍵習慣（微軟新注音固定向後選詞）";
+            enabled: (root.layout-idx == 0 || root.layout-idx == 1) && root.key-scheme-idx == 0;
 
-                M3Switch {
-                    checked <=> root.candidate-vertical;
-                    toggled => { root.set-bool("candidate_vertical", root.candidate-vertical); }
-                }
-            }
-
-            RowDivider {}
-
-            SettingRow {
-                title: "依游標向後選詞";
-                subtitle: "限注音排列搭配 macOS 按鍵習慣（微軟新注音固定向後選詞）";
+            M3Switch {
                 enabled: (root.layout-idx == 0 || root.layout-idx == 1) && root.key-scheme-idx == 0;
-
-                M3Switch {
-                    enabled: (root.layout-idx == 0 || root.layout-idx == 1) && root.key-scheme-idx == 0;
-                    checked <=> root.candidate-forward;
-                    toggled => { root.set-bool("candidate_forward", root.candidate-forward); }
-                }
-            }
-
-            RowDivider {}
-
-            SettingRow {
-                title: "候選窗字級大小";
-
-                ComboBox {
-                    width: Theme.combo-width;
-                    model: ["標準（100%）", "大（115%）", "特大（130%）"];
-                    current-index <=> root.candidate-size-idx;
-                    selected(_) => { root.set-int("candidate_size", root.candidate-size-idx); }
-                }
+                checked <=> root.candidate-forward;
+                toggled => { root.set-bool("candidate_forward", root.candidate-forward); }
             }
         }
 
-        SectionCard {
-            title: "狀態提示";
+        RowDivider {}
 
-            SettingRow {
-                title: "輸入模式浮動提示";
-                subtitle: "切換時在游標旁顯示中／英／簡／繁";
+        SettingRow {
+            title: "候選窗字級大小";
 
-                M3Switch {
-                    checked <=> root.mode-hint;
-                    toggled => { root.set-bool("mode_hint", root.mode-hint); }
-                }
+            ComboBox {
+                width: Theme.combo-width;
+                model: ["標準（100%）", "大（115%）", "特大（130%）"];
+                current-index <=> root.candidate-size-idx;
+                selected(_) => { root.set-int("candidate_size", root.candidate-size-idx); }
+            }
+        }
+    }
+
+    SectionCard {
+        title: "狀態提示";
+
+        SettingRow {
+            title: "輸入模式浮動提示";
+            subtitle: "切換時在游標旁顯示中／英／簡／繁";
+
+            M3Switch {
+                checked <=> root.mode-hint;
+                toggled => { root.set-bool("mode_hint", root.mode-hint); }
             }
         }
     }

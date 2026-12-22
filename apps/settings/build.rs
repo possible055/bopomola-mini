@@ -2,6 +2,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=ui/theme.slint");
     println!("cargo:rerun-if-changed=ui/components.slint");
+    println!("cargo:rerun-if-changed=ui/sidebar.slint");
     println!("cargo:rerun-if-changed=ui/settings.slint");
     println!("cargo:rerun-if-changed=ui/general.slint");
     println!("cargo:rerun-if-changed=ui/candidates.slint");
@@ -36,5 +37,8 @@ fn main() {
             include_bytes!("../../assets/shanjie.ico"),
         );
         println!("cargo:rustc-link-arg-bins={}", res.display());
+        if std::env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|v| v == "x86_64") {
+            println!("cargo:rustc-link-arg-bins=/CETCOMPAT");
+        }
     }
 }

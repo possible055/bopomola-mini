@@ -20,16 +20,13 @@ function Invoke-Checked([string]$Exe, [string[]]$CmdArgs) {
     }
 }
 
-$previousBuildId = $env:SHANJIE_BUILD_ID
 Push-Location $root
 try {
-    if (-not $previousBuildId -and -not $env:SHANJIE_VERSION) {
-        $env:SHANJIE_BUILD_ID = [guid]::NewGuid().ToString('N')
-    }
-    Invoke-Checked 'cargo' @('build', '--locked', '--release', '-p', 'bopomola-host', '-p', 'bopomola-tip', '-p', 'bopomola-settings')
+    $x64Packages = @('-p', 'bopomola-host', '-p', 'bopomola-tip', '-p', 'bopomola-settings')
     if (-not $BinariesOnly) {
-        Invoke-Checked 'cargo' @('build', '--locked', '--release', '-p', 'bopomola-engine', '--bin', 'shanjie-eval')
+        $x64Packages += @('-p', 'bopomola-engine')
     }
+    Invoke-Checked 'cargo' (@('build', '--locked', '--release') + $x64Packages)
     Invoke-Checked 'cargo' @('build', '--locked', '--release', '--target', 'i686-pc-windows-msvc', '-p', 'bopomola-tip')
 
     if (Test-Path -LiteralPath $dist) {
@@ -111,9 +108,9 @@ try {
         }
         Copy-Item -LiteralPath $src -Destination (Join-Path $distLex $name) -Force
     }
-    $lexOptional = @('word-boost.tsv', 'english.tsv', 'mixed-words.tsv', 'english-next.tsv', 'lexicon-core.sjlx', 'predidx-core.sjpi')
+    $lexOptional = @('word-boost.tsv', 'english.tsv', 'mixed-words.tsv', 'english-next.tsv')
     if ($SkipIndexes) {
-        $lexOptional = @('digits.tsv') + $lexOptional
+        $lexOptional = @('digits.tsv') + $lexOptional + @('lexicon-core.sjlx', 'predidx-core.sjpi')
     }
     foreach ($name in $lexOptional) {
         $src = Join-Path $lexSrc $name
@@ -139,9 +136,11 @@ try {
         }
         Copy-Item -LiteralPath $src -Destination (Join-Path $distLm $name) -Force
     }
-    $lmIdxSrc = Join-Path $lmSrc 'bigram.sjli'
-    if (Test-Path -LiteralPath $lmIdxSrc -PathType Leaf) {
-        Copy-Item -LiteralPath $lmIdxSrc -Destination (Join-Path $distLm 'bigram.sjli') -Force
+    if ($SkipIndexes) {
+        $lmIdxSrc = Join-Path $lmSrc 'bigram.sjli'
+        if (Test-Path -LiteralPath $lmIdxSrc -PathType Leaf) {
+            Copy-Item -LiteralPath $lmIdxSrc -Destination (Join-Path $distLm 'bigram.sjli') -Force
+        }
     }
 
     $packsSrc = Join-Path $root 'data\packs'
@@ -212,6 +211,5 @@ try {
 
     Write-Host "Build complete -> $dist"
 } finally {
-    $env:SHANJIE_BUILD_ID = $previousBuildId
     Pop-Location
 }

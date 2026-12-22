@@ -7,7 +7,7 @@ use super::rules::{
     decide_test_key_down, mode_hint_enabled, preserves_last_char_kind, should_show_post_key_idle_hint, TestKeyDecision,
 };
 use crate::com::service::candidates::capture_action;
-use crate::com::service::{ctx_id, end_stale, flag, read_mods, TextService_Impl};
+use crate::com::service::{ctx_id, flag, read_mods, TextService_Impl};
 use crate::document::doc;
 use crate::input::appinfo;
 use crate::input::cjk_spacing::{self, LastCharKind};
@@ -16,7 +16,6 @@ use crate::input::leftctx;
 use crate::input::shift_tap;
 use crate::link::client::{self, Reply};
 use crate::tsf::same_com_identity;
-use crate::ui::candidate as cand;
 use crate::ui::modehint;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -96,6 +95,11 @@ impl TextService_Impl {
             self.last_char_kind.set(LastCharKind::Unknown);
             return Ok(false);
         }
+        if keys::is_ctrl_a(vk, mods) && self.has_input_in_progress() {
+            // The host selects all only when it receives the untouched key, so the composition ends here, not in
+            // `OnKeyDown`. A host that refuses the edit session gets the `OnKeyDown` path instead.
+            return Ok(self.sel_open.get() || self.settle_composition(ctx).is_err());
+        }
         if !open {
             if closed_openclose_allows_cjk_spacing(
                 self.comp.borrow().is_some(),
@@ -150,6 +154,31 @@ impl TextService_Impl {
                 Ok(false)
             }
         }
+    }
+
+    fn has_input_in_progress(&self) -> bool {
+        self.comp.borrow().is_some() || self.sel_open.get() || client::has_pending_key()
+    }
+
+    /// Ends the composition with its text left in the document, and drops any key still waiting for the host's answer.
+    /// `Err` when `ctx` refuses the synchronous edit session; nothing has changed then.
+    fn settle_composition(&self, ctx: &ITfContext) -> Result<()> {
+        let tid = self.tid.get();
+        let svc = self.to_object();
+        let ctx2 = ctx.clone();
+        doc::request(ctx, tid, doc::SYNC_WRITE, move |ec| {
+            svc.clear_null_focus_defer();
+            let comp_ctx = svc.comp.borrow().as_ref().map(|c| ctx_id(&c.ctx));
+            let pending_ctx = svc.pending_ctx.borrow().as_ref().map(ctx_id);
+            svc.abandon_pending_key(Some(comp_ctx.or(pending_ctx).unwrap_or_else(|| ctx_id(&ctx2))));
+            svc.end_stale_comp(ec, &ctx2, tid);
+            Ok(())
+        })?;
+        self.cand_closed();
+        self.poll_ended();
+        self.sync_layout_sink_for_comp();
+        self.sync_openclose_if_idle_ascii();
+        Ok(())
     }
 
     /// Handles a Shift key-up (from either `OnTestKeyUp` or `OnKeyUp`). Always returns `Ok(false)`.
@@ -241,6 +270,16 @@ impl TextService_Impl {
         }
         self.poller.borrow_mut().key();
         self.invalidate_presentation();
+        if keys::is_ctrl_a(vk, mods) && self.has_input_in_progress() {
+            let sel_open = self.sel_open.get();
+            if self.settle_composition(&ctx).is_err() {
+                self.last_char_kind.set(LastCharKind::Unknown);
+                self.end_own_composition();
+                self.sync_openclose_if_idle_ascii();
+                return Ok(false);
+            }
+            return Ok(sel_open);
+        }
         if !open
             && !closed_openclose_allows_cjk_spacing(
                 self.comp.borrow().is_some(),
@@ -337,61 +376,7 @@ impl TextService_Impl {
                 self.sync_langbar_if_simplified_mismatched();
                 return Ok(false);
             }
-            let o = outcome.take();
-            if o.still_pending {
-                cand::prewarm();
-                self.poll_sync();
-                self.sync_langbar_if_simplified_mismatched();
-                return Ok(true);
-            }
-            if o.entered_pending {
-                cand::prewarm();
-                if !o.keep_ui {
-                    self.page_keys_open.set(o.page_keys_open);
-                    self.sel_open.set(o.sel_open);
-                    self.apply_row_action(o.action);
-                }
-                self.poller.borrow_mut().enter_pending_key(client::now_ms());
-                self.poll_sync();
-                self.sync_layout_sink_for_comp();
-                self.sync_langbar_if_simplified_mismatched();
-                return Ok(true);
-            }
-            if o.pass {
-                self.cand_closed();
-                self.poll_ended();
-                self.sync_layout_sink_for_comp();
-                self.sync_openclose_if_idle_ascii();
-                self.sync_langbar_if_simplified_mismatched();
-                return Ok(o.eaten);
-            }
-            if o.ran || o.eaten {
-                if o.eaten {
-                    cand::prewarm();
-                }
-                self.page_keys_open.set(o.page_keys_open);
-                self.sel_open.set(o.sel_open);
-                self.apply_row_action(o.action);
-            }
-            if o.ran {
-                let comp_open = self.comp.borrow().is_some();
-                self.poller.borrow_mut().key_answered(
-                    o.pending && comp_open,
-                    o.pred_pending && comp_open,
-                    client::now_ms(),
-                );
-                self.poll_sync();
-                self.sync_layout_sink_for_comp();
-                if !comp_open {
-                    self.sync_openclose_if_idle_ascii();
-                }
-            } else if o.eaten {
-                self.poll_ended();
-                self.sync_layout_sink_for_comp();
-                self.sync_openclose_if_idle_ascii();
-            }
-            self.sync_langbar_if_simplified_mismatched();
-            return Ok(o.eaten);
+            return Ok(self.finish_sync_outcome(outcome.take(), true, None, true, None));
         }
         let window = self.sel_open.get();
         let composing_now = self.comp.borrow().is_some() || window;
@@ -512,13 +497,7 @@ impl TextService_Impl {
                     return Ok(());
                 }
                 Reply::Pass => {
-                    svc.last_char_kind.set(LastCharKind::Unknown);
-                    svc.clear_anchor_cache();
-                    svc.clear_layout_retry();
-                    let open = svc.comp.borrow_mut().take();
-                    *svc.last_preedit.borrow_mut() = (Vec::new(), 0, None);
-                    if let Some(c) = open {
-                        end_stale(ec, &ctx2, tid, c);
+                    if svc.end_stale_comp(ec, &ctx2, tid) {
                         o2.set(Outcome { eaten: true, ..Default::default() });
                     }
                     return Ok(());
@@ -526,14 +505,7 @@ impl TextService_Impl {
             };
             o2.set(Outcome { ran: true, ..Default::default() });
             if out.took_over {
-                svc.last_char_kind.set(LastCharKind::Unknown);
-                svc.clear_anchor_cache();
-                svc.clear_layout_retry();
-                let stale = svc.comp.borrow_mut().take();
-                *svc.last_preedit.borrow_mut() = (Vec::new(), 0, None);
-                if let Some(s) = stale {
-                    end_stale(ec, &ctx2, tid, s);
-                }
+                svc.end_stale_comp(ec, &ctx2, tid);
             }
             if out.core_error {
                 return Ok(());
@@ -592,84 +564,12 @@ impl TextService_Impl {
                     });
                 }
                 Err(_) => {
-                    svc.last_char_kind.set(LastCharKind::Unknown);
-                    svc.clear_anchor_cache();
-                    svc.clear_layout_retry();
-                    let open = svc.comp.borrow_mut().take();
-                    *svc.last_preedit.borrow_mut() = (Vec::new(), 0, None);
-                    if let Some(c) = open {
-                        let _ = doc::end_composition(ec, &c);
-                    }
-                    client::release(me);
+                    svc.abort_comp_on_apply_err(ec, me);
                 }
             }
             Ok(())
         });
-        let o = outcome.take();
-        if o.entered_pending {
-            if granted.is_ok() {
-                cand::prewarm();
-                self.poller.borrow_mut().enter_pending_key(client::now_ms());
-                self.poll_sync();
-                self.sync_layout_sink_for_comp();
-                self.sync_langbar_if_simplified_mismatched();
-                return Ok(true);
-            }
-            self.clear_pending_key_meta();
-            self.clear_anchor_cache();
-            client::transfer_pending_to_late();
-            self.cand_closed();
-            self.poll_ended();
-            self.sync_layout_sink_for_comp();
-            self.sync_langbar_if_simplified_mismatched();
-            return Ok(false);
-        }
-        if o.ran || o.eaten {
-            if o.eaten {
-                cand::prewarm();
-            }
-            if granted.is_ok() {
-                self.page_keys_open.set(o.page_keys_open);
-                self.sel_open.set(o.sel_open);
-                self.apply_row_action(o.action);
-            } else {
-                self.cand_closed();
-            }
-        }
-        if granted.is_ok() && mode_hint_enabled(client::last_config()) {
-            if let Some(hint_target) = o.mode_hint {
-                modehint::show(hint_target, ascii_mode);
-            }
-        }
-        if o.ran {
-            if granted.is_err() {
-                self.comp.borrow_mut().take();
-                *self.last_preedit.borrow_mut() = (Vec::new(), 0, None);
-                self.clear_anchor_cache();
-                self.clear_layout_retry();
-                self.last_char_kind.set(LastCharKind::Unknown);
-                client::release(me);
-            }
-            let comp_open = granted.is_ok() && self.comp.borrow().is_some();
-            self.poller.borrow_mut().key_answered(
-                o.pending && comp_open,
-                o.pred_pending && comp_open,
-                client::now_ms(),
-            );
-            self.poll_sync();
-            self.sync_layout_sink_for_comp();
-            if !comp_open {
-                self.sync_openclose_if_idle_ascii();
-            }
-        } else if o.eaten {
-            self.poll_ended();
-            self.sync_layout_sink_for_comp();
-            self.sync_openclose_if_idle_ascii();
-        } else if granted.is_err() {
-            self.sync_layout_sink_for_comp();
-        }
-        self.sync_langbar_if_simplified_mismatched();
-        Ok(o.eaten && granted.is_ok())
+        Ok(self.finish_sync_outcome(outcome.take(), granted.is_ok(), Some(me), true, Some(ascii_mode)))
     }
 }
 

@@ -12,21 +12,43 @@ env:
   INSTALLER: BopoMola-Mini-${{ github.ref_name }}-Setup.exe
 
 jobs:
-  ci:
+  check-status:
+    name: Check Prior Commit Gates
     if: github.event.created && !github.event.deleted
-    uses: ./.github/workflows/ci.yml
-    permissions:
-      contents: read
-      security-events: write
-
-  security:
-    if: github.event.created && !github.event.deleted
-    uses: ./.github/workflows/security.yml
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     permissions:
       actions: read
       contents: read
+    outputs:
+      ci_passed: ${{ steps.query.outputs.ci_passed }}
+      security_passed: ${{ steps.query.outputs.security_passed }}
+    steps:
+      - name: Query completed workflow runs for commit
+        id: query
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$GITHUB_SHA&status=completed&per_page=100")
+          ci_ok=$(jq -r '[.workflow_runs[] | select(.path == ".github/workflows/ci.yml" and .conclusion == "success")] | length > 0' <<<"$runs")
+          sec_ok=$(jq -r '[.workflow_runs[] | select(.path == ".github/workflows/security.yml" and .conclusion == "success")] | length > 0' <<<"$runs")
+          echo "ci_passed=$ci_ok" >> "$GITHUB_OUTPUT"
+          echo "security_passed=$sec_ok" >> "$GITHUB_OUTPUT"
+
+  ci:
+    needs: [check-status]
+    if: needs.check-status.outputs.ci_passed != 'true'
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  security:
+    needs: [check-status]
+    if: needs.check-status.outputs.security_passed != 'true'
+    uses: ./.github/workflows/security.yml
+    permissions:
+      contents: read
       pull-requests: read
-      security-events: write
 
   build:
     if: github.event.created && !github.event.deleted
@@ -45,6 +67,12 @@ jobs:
         run: |
           "SHANJIE_VERSION=$($env:GITHUB_REF_NAME.Substring(1))" >> $env:GITHUB_ENV
           ./scripts/verify-checksums.ps1
+
+      - name: Cache language models
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: data/lm
+          key: lm-${{ hashFiles('data/models.tsv') }}
 
       - name: Fetch and verify models
         env:
@@ -85,7 +113,13 @@ jobs:
           retention-days: 7
 
   publish:
-    needs: [ci, security, build]
+    needs: [check-status, ci, security, build]
+    if: >-
+      always() &&
+      needs.check-status.result == 'success' &&
+      needs.build.result == 'success' &&
+      (needs.ci.result == 'success' || needs.ci.result == 'skipped') &&
+      (needs.security.result == 'success' || needs.security.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

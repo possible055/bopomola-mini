@@ -5,6 +5,8 @@ use crate::storage::backing::AssetMode;
 use crate::storage::sha256::sha256_hex;
 use crate::tinylm::compute::backend::Runtime;
 use crate::tinylm::compute::kernel::restore_rows;
+#[cfg(feature = "bench-isa")]
+use crate::tinylm::compute::kernel::{selected_kernel, Kernel};
 use crate::tinylm::inference::dual::Worker;
 use crate::tinylm::inference::{ScratchSlot, WeightScratchSlot};
 use crate::tinylm::weights::{Layer, Matrix, SjtlBytes, Weights};
@@ -63,6 +65,8 @@ pub struct TinyLm {
     pub(in crate::tinylm) pred_epoch: std::sync::atomic::AtomicU64,
     pub(in crate::tinylm) worker: Worker,
     pub(in crate::tinylm) runtime: Runtime,
+    #[cfg(feature = "bench-isa")]
+    pub(in crate::tinylm) plain_kernel: Kernel,
     pub(crate) fallback: Option<BackendFallback>,
     /// The file the int8 matrices point into; declared last so it outlives nothing that reads it.
     pub(in crate::tinylm) raw: SjtlBytes,
@@ -231,6 +235,42 @@ impl TinyLm {
     /// mapped. The checks and the pairing are the same; so are the scores.
     pub fn load_paired_mode(path: &Path, lm: &Lm, mode: AssetMode) -> Result<TinyLm, TinyLmError> {
         Self::load_with_backend(path, lm, mode, InferenceBackend::Rust)
+    }
+
+    #[cfg(feature = "bench-isa")]
+    pub(crate) fn load_with_bench_backend(
+        path: &Path,
+        lm: &Lm,
+        mode: AssetMode,
+        request: InferenceBackend<'_>,
+        isa: crate::tinylm::IsaOverride,
+    ) -> Result<Self, crate::tinylm::BenchLoadError> {
+        let model = match mode {
+            AssetMode::MemoryFirst => TinyLm::load_staged(path, true),
+            AssetMode::SpeedFirst => TinyLm::load_mapped(path, true),
+        }
+        .map_err(crate::tinylm::BenchLoadError::Model)?;
+        let mut model = TinyLm::pair(model, lm).map_err(crate::tinylm::BenchLoadError::Model)?;
+        model.configure_backend_strict(request, isa).map_err(crate::tinylm::BenchLoadError::Backend)?;
+        Ok(model)
+    }
+
+    #[cfg(feature = "bench-isa")]
+    pub fn load_standalone_bench(
+        path: &Path,
+        mode: AssetMode,
+        request: InferenceBackend<'_>,
+        isa: crate::tinylm::IsaOverride,
+        threads: crate::tinylm::RerankThreads,
+    ) -> Result<Self, crate::tinylm::BenchLoadError> {
+        let mut model = match mode {
+            AssetMode::MemoryFirst => TinyLm::load_staged(path, true),
+            AssetMode::SpeedFirst => TinyLm::load_mapped(path, true),
+        }
+        .map_err(crate::tinylm::BenchLoadError::Model)?;
+        model.configure_backend_strict(request, isa).map_err(crate::tinylm::BenchLoadError::Backend)?;
+        model.set_rerank_threads(threads);
+        Ok(model)
     }
 
     pub(crate) fn load_with_backend(
@@ -439,6 +479,8 @@ impl TinyLm {
             pred_epoch: std::sync::atomic::AtomicU64::new(0),
             worker: Worker::Single,
             runtime: Runtime::Rust,
+            #[cfg(feature = "bench-isa")]
+            plain_kernel: selected_kernel(),
             fallback: None,
             raw,
         }

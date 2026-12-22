@@ -7,7 +7,8 @@ mod pipe;
 mod shuangpin_store;
 
 use bopomola_config::{
-    RegistryStore, SettingKey, Settings, SettingsStore, FUZZY_ALL_MASK, HALF_PUNCT_ALL_MASK, HALF_PUNCT_ITEMS,
+    RegistryStore, SettingKey, Settings, SettingsStore, StoreError, FUZZY_ALL_MASK, HALF_PUNCT_ALL_MASK,
+    HALF_PUNCT_ITEMS,
 };
 use bopomola_protocol::ids::IDS;
 use bopomola_winutil::fs::OwnedHandle;
@@ -149,6 +150,20 @@ fn pick_shuangpin_file() -> Option<String> {
     }
 }
 
+fn read_error_msg(err: &StoreError) -> &'static str {
+    match err {
+        StoreError::AccessDenied => "無法讀取登錄檔設定（權限不足或連結無效）。",
+        _ => "讀取登錄檔設定失敗。",
+    }
+}
+
+fn write_error_msg(err: &StoreError) -> &'static str {
+    match err {
+        StoreError::AccessDenied => "無法存取登錄檔設定（權限不足或連結無效）。",
+        _ => "儲存設定失敗。",
+    }
+}
+
 fn show_status(weak: &slint::Weak<SettingsWindow>, timer: &Rc<Timer>, msg: impl Into<SharedString>, is_error: bool) {
     let Some(w) = weak.upgrade() else {
         return;
@@ -161,7 +176,9 @@ fn show_status(weak: &slint::Weak<SettingsWindow>, timer: &Rc<Timer>, msg: impl 
         let w_clear = weak.clone();
         timer.start(TimerMode::SingleShot, Duration::from_millis(2200), move || {
             if let Some(win) = w_clear.upgrade() {
-                win.set_status_bar(SharedString::default());
+                if !win.get_status_error() {
+                    win.set_status_bar(SharedString::default());
+                }
             }
         });
     }
@@ -170,16 +187,26 @@ fn show_status(weak: &slint::Weak<SettingsWindow>, timer: &Rc<Timer>, msg: impl 
 fn run_import_shuangpin(weak: &slint::Weak<SettingsWindow>, store: &dyn SettingsStore, timer: &Rc<Timer>) {
     let Some(path) = pick_shuangpin_file() else {
         if let Some(w) = weak.upgrade() {
-            apply_settings_to_ui(&w, &store.load());
+            match store.load() {
+                Ok(s) => apply_settings_to_ui(&w, &s),
+                Err(e) => show_status(weak, timer, read_error_msg(&e), true),
+            }
         }
         return;
     };
-    let (msg, is_error) = match actions::import_shuangpin_path(&path) {
+    let (mut msg, mut is_error) = match actions::import_shuangpin_path(&path) {
         Ok(ok) => (ok, false),
         Err(err) => (err, true),
     };
     if let Some(w) = weak.upgrade() {
-        apply_settings_to_ui(&w, &store.load());
+        match store.load() {
+            Ok(s) => apply_settings_to_ui(&w, &s),
+            Err(e) if !is_error => {
+                msg = read_error_msg(&e).to_owned();
+                is_error = true;
+            }
+            Err(_) => {}
+        }
         refresh_shuangpin_ui(&w);
     }
     show_status(weak, timer, msg, is_error);
@@ -225,10 +252,24 @@ fn run_gui() -> Result<(), slint::PlatformError> {
 
     let status_timer = Rc::new(Timer::default());
 
-    let initial = store.load();
+    let mut load_err: Option<StoreError> = None;
+    let initial = match store.load() {
+        Ok(s) => s,
+        Err(e) => {
+            load_err = Some(e);
+            Settings::default()
+        }
+    };
     apply_settings_to_ui(&win, &initial);
     refresh_shuangpin_ui(&win);
-    refresh_app_profiles_ui(&win, store.as_ref());
+    if let Err(e) = refresh_app_profiles_ui(&win, store.as_ref()) {
+        if load_err.is_none() {
+            load_err = Some(e);
+        }
+    }
+    if let Some(e) = load_err {
+        show_status(&win.as_weak(), &status_timer, read_error_msg(&e), true);
+    }
     let last_watched = Arc::new(std::sync::Mutex::new(initial));
 
     let ipc_busy = Arc::new(AtomicBool::new(false));
@@ -243,7 +284,14 @@ fn run_gui() -> Result<(), slint::PlatformError> {
         let lw = Arc::clone(&last_w);
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(win) = w.upgrade() {
-                let loaded = s.load();
+                let loaded = match s.load() {
+                    Ok(val) => val,
+                    Err(e) => {
+                        win.set_status_error(true);
+                        win.set_status_bar(SharedString::from(read_error_msg(&e)));
+                        return;
+                    }
+                };
                 let refresh_sp = {
                     let mut prev = lw.lock().unwrap_or_else(|e| e.into_inner());
                     let changed = prev.affects_shuangpin(&loaded);
@@ -254,7 +302,10 @@ fn run_gui() -> Result<(), slint::PlatformError> {
                 if refresh_sp {
                     refresh_shuangpin_ui(&win);
                 }
-                refresh_app_profiles_ui(&win, s.as_ref());
+                if let Err(e) = refresh_app_profiles_ui(&win, s.as_ref()) {
+                    win.set_status_error(true);
+                    win.set_status_bar(SharedString::from(read_error_msg(&e)));
+                }
             }
         });
     }));
@@ -308,11 +359,13 @@ fn run_gui() -> Result<(), slint::PlatformError> {
                     show_status(&w_int, &t_int, "已儲存，重啟常駐服務後生效。", false)
                 }
                 Ok(()) => show_status(&w_int, &t_int, "已儲存設定。", false),
-                Err(_) => {
+                Err(e) => {
                     if let Some(w) = w_int.upgrade() {
-                        apply_settings_to_ui(&w, &s_int.load());
+                        if let Ok(cur) = s_int.load() {
+                            apply_settings_to_ui(&w, &cur);
+                        }
                     }
-                    show_status(&w_int, &t_int, "儲存設定失敗。", true);
+                    show_status(&w_int, &t_int, write_error_msg(&e), true);
                 }
             }
         }
@@ -357,11 +410,13 @@ fn run_gui() -> Result<(), slint::PlatformError> {
         if let Some(sk) = sk {
             match s_bool.write(sk, u32::from(val)) {
                 Ok(()) => show_status(&w_bool, &t_bool, "已儲存設定。", false),
-                Err(_) => {
+                Err(e) => {
                     if let Some(w) = w_bool.upgrade() {
-                        apply_settings_to_ui(&w, &s_bool.load());
+                        if let Ok(cur) = s_bool.load() {
+                            apply_settings_to_ui(&w, &cur);
+                        }
                     }
-                    show_status(&w_bool, &t_bool, "儲存設定失敗。", true);
+                    show_status(&w_bool, &t_bool, write_error_msg(&e), true);
                 }
             }
         }
@@ -375,7 +430,13 @@ fn run_gui() -> Result<(), slint::PlatformError> {
             return;
         }
         let bit_mask = 1u32 << (bit as u32);
-        let cur = s_hp.load().half_punct_mask;
+        let cur = match s_hp.load() {
+            Ok(s) => s.half_punct_mask,
+            Err(e) => {
+                show_status(&w_hp, &t_hp, read_error_msg(&e), true);
+                return;
+            }
+        };
         let next = if checked { cur | bit_mask } else { cur & !bit_mask } & HALF_PUNCT_ALL_MASK;
         match s_hp.write(SettingKey::HalfPunctMask, next) {
             Ok(()) => {
@@ -384,11 +445,13 @@ fn run_gui() -> Result<(), slint::PlatformError> {
                 }
                 show_status(&w_hp, &t_hp, "已儲存設定。", false);
             }
-            Err(_) => {
+            Err(e) => {
                 if let Some(w) = w_hp.upgrade() {
-                    apply_settings_to_ui(&w, &s_hp.load());
+                    if let Ok(s) = s_hp.load() {
+                        apply_settings_to_ui(&w, &s);
+                    }
                 }
-                show_status(&w_hp, &t_hp, "儲存設定失敗。", true);
+                show_status(&w_hp, &t_hp, write_error_msg(&e), true);
             }
         }
     });
@@ -401,15 +464,23 @@ fn run_gui() -> Result<(), slint::PlatformError> {
             return;
         }
         let bit_mask = 1u32 << (bit as u32);
-        let cur = s_fz.load().fuzzy_flags;
+        let cur = match s_fz.load() {
+            Ok(s) => s.fuzzy_flags,
+            Err(e) => {
+                show_status(&w_fz, &t_fz, read_error_msg(&e), true);
+                return;
+            }
+        };
         let next = if checked { cur | bit_mask } else { cur & !bit_mask } & FUZZY_ALL_MASK;
         match s_fz.write(SettingKey::FuzzyFlags, next) {
             Ok(()) => show_status(&w_fz, &t_fz, "已儲存設定。", false),
-            Err(_) => {
+            Err(e) => {
                 if let Some(w) = w_fz.upgrade() {
-                    apply_settings_to_ui(&w, &s_fz.load());
+                    if let Ok(s) = s_fz.load() {
+                        apply_settings_to_ui(&w, &s);
+                    }
                 }
-                show_status(&w_fz, &t_fz, "儲存設定失敗。", true);
+                show_status(&w_fz, &t_fz, write_error_msg(&e), true);
             }
         }
     });
@@ -420,12 +491,11 @@ fn run_gui() -> Result<(), slint::PlatformError> {
     win.on_set_app_profile(move |exe, mode_idx| {
         let res = actions::update_app_profile(s_set_app.as_ref(), exe.as_str(), mode_idx);
         let ok = res.is_ok();
-        if let Some(w) = w_set_app.upgrade() {
-            refresh_app_profiles_ui(&w, s_set_app.as_ref());
-        }
-        match res {
-            Ok(()) => show_status(&w_set_app, &t_set_app, "已更新應用程式設定。", false),
-            Err(msg) => show_status(&w_set_app, &t_set_app, msg, true),
+        let refresh_err = w_set_app.upgrade().and_then(|w| refresh_app_profiles_ui(&w, s_set_app.as_ref()).err());
+        match (res, refresh_err) {
+            (Ok(()), None) => show_status(&w_set_app, &t_set_app, "已更新應用程式設定。", false),
+            (Ok(()), Some(e)) => show_status(&w_set_app, &t_set_app, read_error_msg(&e), true),
+            (Err(msg), _) => show_status(&w_set_app, &t_set_app, msg, true),
         }
         ok
     });
@@ -435,12 +505,11 @@ fn run_gui() -> Result<(), slint::PlatformError> {
     let t_rm_app = Rc::clone(&status_timer);
     win.on_remove_app_profile(move |exe| {
         let res = actions::update_app_profile(s_rm_app.as_ref(), exe.as_str(), -1);
-        if let Some(w) = w_rm_app.upgrade() {
-            refresh_app_profiles_ui(&w, s_rm_app.as_ref());
-        }
-        match res {
-            Ok(()) => show_status(&w_rm_app, &t_rm_app, "已移除應用程式設定。", false),
-            Err(msg) => show_status(&w_rm_app, &t_rm_app, msg, true),
+        let refresh_err = w_rm_app.upgrade().and_then(|w| refresh_app_profiles_ui(&w, s_rm_app.as_ref()).err());
+        match (res, refresh_err) {
+            (Ok(()), None) => show_status(&w_rm_app, &t_rm_app, "已移除應用程式設定。", false),
+            (Ok(()), Some(e)) => show_status(&w_rm_app, &t_rm_app, read_error_msg(&e), true),
+            (Err(msg), _) => show_status(&w_rm_app, &t_rm_app, msg, true),
         }
     });
 
@@ -455,12 +524,19 @@ fn run_gui() -> Result<(), slint::PlatformError> {
     let w_rst = win.as_weak();
     let t_rst = Rc::clone(&status_timer);
     win.on_reset_shuangpin(move || {
-        let (msg, is_err) = match actions::reset_shuangpin() {
+        let (mut msg, mut is_err) = match actions::reset_shuangpin() {
             Ok(m) => (m, false),
             Err(m) => (m, true),
         };
         if let Some(w) = w_rst.upgrade() {
-            apply_settings_to_ui(&w, &s_rst.load());
+            match s_rst.load() {
+                Ok(s) => apply_settings_to_ui(&w, &s),
+                Err(e) if !is_err => {
+                    msg = read_error_msg(&e);
+                    is_err = true;
+                }
+                Err(_) => {}
+            }
             refresh_shuangpin_ui(&w);
         }
         show_status(&w_rst, &t_rst, msg, is_err);
@@ -586,9 +662,9 @@ fn apply_settings_to_ui(win: &SettingsWindow, s: &Settings) {
     win.set_mode_hint(s.mode_hint);
 }
 
-fn refresh_app_profiles_ui(win: &SettingsWindow, store: &dyn SettingsStore) {
+fn refresh_app_profiles_ui(win: &SettingsWindow, store: &dyn SettingsStore) -> Result<(), StoreError> {
     let entries: Vec<AppProfileEntry> = store
-        .app_profiles()
+        .app_profiles()?
         .into_iter()
         .map(|(exe, mode)| AppProfileEntry {
             exe: SharedString::from(exe),
@@ -596,4 +672,5 @@ fn refresh_app_profiles_ui(win: &SettingsWindow, store: &dyn SettingsStore) {
         })
         .collect();
     win.set_app_profiles(ModelRc::new(VecModel::from(entries)));
+    Ok(())
 }

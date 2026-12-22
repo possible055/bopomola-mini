@@ -1,6 +1,6 @@
 use super::rules::ascii_on_last_config;
 use crate::com::service::candidates::capture_action;
-use crate::com::service::{ctx_id, end_stale, TextService};
+use crate::com::service::{ctx_id, TextService};
 use crate::document::doc;
 use crate::input::appinfo;
 use crate::input::cjk_spacing::{self, LastCharKind};
@@ -280,7 +280,7 @@ pub(crate) fn process_next_key_during_pending<S, P: PendingKeySessionPort<S>>(
     let Some(raw_k2) = keys::map_key(vk, key_mods, page_keys_after) else {
         return match outcome_n {
             Some(mut a) => {
-                a.eaten = true;
+                a.eaten = false;
                 NextKeyOutcome::Applied(a)
             }
             None => NextKeyOutcome::Passthrough,
@@ -453,20 +453,10 @@ impl PendingKeySessionPort<cand::Show> for RealPendingKeyPort<'_> {
         self.svc.last_char_kind.set(LastCharKind::Unknown);
     }
     fn end_stale_comp(&mut self) {
-        let stale = self.svc.comp.borrow_mut().take();
-        *self.svc.last_preedit.borrow_mut() = (Vec::new(), 0, None);
-        self.svc.clear_anchor_cache();
-        self.svc.clear_layout_retry();
-        if let Some(s) = stale {
-            end_stale(self.ec, self.ctx, self.tid, s);
-        }
+        self.svc.end_stale_comp(self.ec, self.ctx, self.tid);
     }
     fn end_comp_on_apply_err(&mut self) {
-        let open = self.svc.comp.borrow_mut().take();
-        *self.svc.last_preedit.borrow_mut() = (Vec::new(), 0, None);
-        self.svc.clear_anchor_cache();
-        self.svc.clear_layout_retry();
-        if let Some(c) = open {
+        if let Some(c) = self.svc.reset_comp_state() {
             let _ = doc::end_composition(self.ec, &c);
         }
     }

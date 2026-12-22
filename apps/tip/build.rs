@@ -23,6 +23,7 @@ fn main() {
             println!("cargo:rustc-cdylib-link-arg=/EXPORT:DllUnregisterServer=_DllUnregisterServer@0,PRIVATE");
         } else {
             println!("cargo:rustc-cdylib-link-arg=/HIGHENTROPYVA");
+            println!("cargo:rustc-cdylib-link-arg=/CETCOMPAT");
             println!("cargo:rustc-cdylib-link-arg=/EXPORT:DllGetClassObject,PRIVATE");
             println!("cargo:rustc-cdylib-link-arg=/EXPORT:DllCanUnloadNow,PRIVATE");
             println!("cargo:rustc-cdylib-link-arg=/EXPORT:DllRegisterServer,PRIVATE");

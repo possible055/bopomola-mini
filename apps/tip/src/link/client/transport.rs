@@ -1,4 +1,3 @@
-use super::compatibility::{apply_welcome, emit_build_mismatch_diag};
 use super::connection::{ConnState, REPLY};
 use super::{cache_last_config, idle_tick, Link};
 use crate::com::dll;
@@ -175,16 +174,11 @@ pub fn open(name: &[u16]) -> Result<Pipe, u32> {
 
 pub(super) fn handshake(link: &mut Link, pid: u32, tid: u32) -> bool {
     let deadline = Instant::now() + REPLY;
-    let hello = ClientMsg::Hello { build_hash: proto::BUILD_HASH, pid, tid, app_id: appinfo::hello_app_id() };
+    let hello = ClientMsg::Hello { pid, tid, app_id: appinfo::hello_app_id() };
     match link.send(&hello, deadline).and_then(|seq| link.answer(seq, deadline)) {
-        Ok(ServerMsg::Welcome { build_hash, config }) => {
-            let (cfg, mismatch) = apply_welcome(build_hash, config);
-            link.core.version_mismatch = mismatch;
-            link.core.config = cfg;
-            cache_last_config(cfg);
-            if mismatch {
-                emit_build_mismatch_diag();
-            }
+        Ok(ServerMsg::Welcome { config }) => {
+            link.core.config = config;
+            cache_last_config(config);
             true
         }
         Ok(m) => {

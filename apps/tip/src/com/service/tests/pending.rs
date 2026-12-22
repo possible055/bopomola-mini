@@ -3,6 +3,7 @@ use crate::input::keys::{self, Key, Mods};
 use crate::link::client::{PeekPending, ReapResult, Reply};
 use crate::link::poll::RowAction;
 use bopomola_protocol::{ClientConfig, Out};
+use std::mem::offset_of;
 
 fn rule21_out() -> Out {
     Out {
@@ -82,13 +83,14 @@ fn passthrough_commit_char_inserts_only_on_composing_rule21_printable_ascii() {
 fn pending_key_meta_drop_zeroes_all_fields() {
     let mut slot =
         std::mem::MaybeUninit::<PendingKeyMeta>::new(PendingKeyMeta { vk: 0x41, mods: 0b1011, composing_before: true });
-    let p = slot.as_mut_ptr();
-    // SAFETY: `p` points to initialized `PendingKeyMeta` inside `slot`, whose stack allocation stays live across read_volatile.
+    // SAFETY: `slot` holds an initialized `PendingKeyMeta` and is dropped only here.
+    unsafe { slot.assume_init_drop() };
+    let bytes = slot.as_ptr().cast::<u8>();
+    // SAFETY: `slot` owns the storage for the whole test, and each read is one field at its own offset and type.
     unsafe {
-        std::ptr::drop_in_place(p);
-        assert_eq!(std::ptr::read_volatile(std::ptr::addr_of!((*p).vk)), 0);
-        assert_eq!(std::ptr::read_volatile(std::ptr::addr_of!((*p).mods)), 0);
-        assert!(!std::ptr::read_volatile(std::ptr::addr_of!((*p).composing_before)));
+        assert_eq!(bytes.add(offset_of!(PendingKeyMeta, vk)).cast::<u32>().read_volatile(), 0);
+        assert_eq!(bytes.add(offset_of!(PendingKeyMeta, mods)).cast::<u32>().read_volatile(), 0);
+        assert_eq!(bytes.add(offset_of!(PendingKeyMeta, composing_before)).read_volatile(), 0);
     }
 }
 
@@ -541,4 +543,22 @@ fn shift_enter_commit_only_tip_preserves_cjk_spacing_and_interrupts_shift_tap() 
     tap.on_shift_down(ShiftSide::Left, false, ShiftEnv { left_down: true, ..Default::default() }, 1_000);
     tap.interrupt();
     assert_eq!(tap.on_shift_up(ShiftSide::Left, ShiftEnv::default(), 1_050), None);
+}
+
+#[test]
+fn pending_key_out_n_followed_by_unmapped_key_passes_through_without_eating() {
+    let mut port = MockTipPort::new(PendingKeyMeta { vk: 0x28, mods: 0, composing_before: true });
+    port.reap_result = ReapResult::Out(out_with("他", "", 0, 1, vec!["他", "她"]));
+
+    let res = process_next_key_during_pending(&mut port, 0x70, Mods::default(), false);
+    match res {
+        NextKeyOutcome::Applied(applied) => {
+            assert!(applied.ran);
+            assert!(!applied.eaten);
+            assert!(applied.page_keys_open && applied.sel_open);
+            assert!(matches!(applied.action, RowAction::Replace(Some(ref s)) if s.candidates.len() == 2));
+        }
+        _ => panic!("expected Applied with eaten=false for unmapped K+1 after Out(N)"),
+    }
+    assert!(port.sent_keys.is_empty());
 }

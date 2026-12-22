@@ -1,5 +1,5 @@
 use crate::{clear_offline, helpers, pipe, shuangpin_store};
-use bopomola_config::{ProfileMode, SettingsStore};
+use bopomola_config::{ProfileMode, SettingsStore, StoreError};
 use bopomola_winutil::token;
 
 /// Result of clearing learned choice memory.
@@ -100,11 +100,63 @@ pub fn reset_shuangpin() -> Result<&'static str, &'static str> {
     }
 }
 
+fn store_error_message(err: StoreError) -> &'static str {
+    match err {
+        StoreError::InvalidValue => "應用程式名稱無效。",
+        StoreError::LimitReached => "應用程式設定已達上限（256 筆）。",
+        StoreError::AccessDenied => "無法存取登錄檔設定（權限不足或連結無效）。",
+        StoreError::Os(_) => "寫入登錄檔設定失敗。",
+    }
+}
+
 pub fn update_app_profile(store: &dyn SettingsStore, exe: &str, mode_code: i32) -> Result<(), String> {
     let mode = match mode_code {
         0 => Some(ProfileMode::Chat),
         1 => Some(ProfileMode::Formal),
         _ => None,
     };
-    store.set_app_profile(exe.trim(), mode).map_err(|_| "應用程式名稱無效或已達上限。".to_owned())
+    store.set_app_profile(exe.trim(), mode).map_err(|e| store_error_message(e).to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bopomola_config::{AppProfiles, SettingKey, Settings, WatchHandle};
+
+    struct ErrStore(StoreError);
+
+    impl SettingsStore for ErrStore {
+        fn load(&self) -> Result<Settings, StoreError> {
+            Err(self.0.clone())
+        }
+
+        fn write(&self, _key: SettingKey, _value: u32) -> Result<(), StoreError> {
+            Err(self.0.clone())
+        }
+
+        fn app_profiles(&self) -> Result<AppProfiles, StoreError> {
+            Err(self.0.clone())
+        }
+
+        fn set_app_profile(&self, _exe: &str, _mode: Option<ProfileMode>) -> Result<(), StoreError> {
+            Err(self.0.clone())
+        }
+
+        fn watch(&self, _on_change: Box<dyn Fn() + Send>) -> WatchHandle {
+            WatchHandle::new(|| {})
+        }
+    }
+
+    #[test]
+    fn update_app_profile_maps_all_store_errors() {
+        for (err, want) in [
+            (StoreError::InvalidValue, "應用程式名稱無效。"),
+            (StoreError::LimitReached, "應用程式設定已達上限（256 筆）。"),
+            (StoreError::AccessDenied, "無法存取登錄檔設定（權限不足或連結無效）。"),
+            (StoreError::Os(5), "寫入登錄檔設定失敗。"),
+        ] {
+            let store = ErrStore(err);
+            assert_eq!(update_app_profile(&store, "notepad.exe", 0).unwrap_err(), want);
+        }
+    }
 }
