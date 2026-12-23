@@ -173,6 +173,39 @@ prek install --force
 
 提交前的檢查與測試不需要語言模型。推送前會執行 32 位元 TIP 的 Clippy 與 host 測試，請先執行 `pwsh scripts\fetch-models.ps1`。CI 另會平行執行 `cargo-deny`、全歷史密鑰掃描、引擎單元與模型測試，以及 32 位元 TIP 測試；發行流程會對打包二進位檔執行 Defender 與 BinSkim 掃描並驗證安裝升降級。
 
+### 效能基準測試（`shanjie-bench`）
+
+量測不同 CPU、指令集（ISA）、推論後端與執行緒數的效能與正確性時，可建置 `bopomola-engine` 內的 `shanjie-bench` 工具（需啟用 `bench-isa` feature，並先執行 `pwsh scripts\fetch-models.ps1`；若要包含 oneDNN 後端，請先執行 `pwsh scripts\build-onednn.ps1` 或 `pwsh scripts\build.ps1`）：
+
+```powershell
+cargo build --locked --release -p bopomola-engine --bin shanjie-bench --features bench-isa
+```
+
+`shanjie-bench` 提供四個子命令：
+
+- `probe`：偵測本機 CPU 拓樸（含 P/E 混合核心）、快取大小與支援的後端／ISA 路徑。
+- `micro`：量測線性層、logits、權重還原與 GELU 等單一算子延遲與吞吐。
+- `replay`：執行端對端按鍵重播，記錄延遲分位數、記憶體用量、各階段耗時與相對於 FP32 `plain` 基準的 `ΔLL`／選字正確性。
+- `matrix`：依 `--suite quick` 或 `--suite full` 自動跑完整組合，輸出個別執行結果與 `<cpu>-bundle.json`。
+
+若要在其他未安裝 Rust 工具鏈的 Windows 機器上測試，可先打包可攜式測試套件（預設輸出至 `build\bench-kit\`，內含執行檔、模型與預編譯索引、可選 `dnnl.dll`、資料集、`manifest.json` 與 `run-bench.ps1`）：
+
+```powershell
+pwsh scripts\pack-bench.ps1
+```
+
+將 `build\bench-kit\` 複製到目標機後執行（執行前會自動驗證 `manifest.json` 的 SHA-256，結果寫入 `results\<時間戳>\`）：
+
+```powershell
+pwsh run-bench.ps1 -Suite full
+```
+
+收集多台機器的輸出目錄或 JSON bundle 後，可用 Python 3 彙整為 Markdown 與 CSV 報表：
+
+```powershell
+python scripts\summarize-bench.py <結果目錄或JSON檔...> --md report.md --csv report.csv
+```
+
 ## 授權與致謝
 
 本專案的程式碼採用 [Apache License 2.0](LICENSE)，與上游相同。

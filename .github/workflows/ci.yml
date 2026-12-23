@@ -65,6 +65,10 @@ jobs:
         shell: pwsh
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      - name: Clippy (x64, bench-isa)
+        shell: pwsh
+        run: cargo clippy --locked -p bopomola-engine --all-targets --features bench-isa -- -D warnings
+
       - name: Fetch and verify models
         shell: pwsh
         env:
@@ -111,6 +115,10 @@ jobs:
       - name: Test engine units & models
         shell: pwsh
         run: cargo test --locked -p bopomola-engine --lib --test models
+
+      - name: Test engine bench-isa
+        shell: pwsh
+        run: cargo test --locked -p bopomola-engine --lib --features bench-isa -- tinylm::compute::bench::tests && cargo test --locked -p bopomola-engine --bin shanjie-bench --features bench-isa
 
   wow64:
     name: WOW64 TIP

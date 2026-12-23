@@ -71,7 +71,7 @@ For the keys that wait for an in-flight rerank and the timeout behavior, see [Co
 
 | Path | Responsibility |
 |---|---|
-| `crates/engine` | Core IME engine, language models, user learning, and `shanjie-eval` (precompiled index builder and sentence-decoding evaluator) |
+| `crates/engine` | Core IME engine, language models, user learning, `shanjie-eval` (precompiled index builder and sentence-decoding evaluator), and `shanjie-bench` (CPU/ISA benchmark CLI, behind `bench-isa`) |
 | `crates/shuangpin` | Shuangpin scheme format and importer |
 | `crates/config` | Settings schema, range validation, and registry I/O |
 | `crates/protocol` | Host–client wire protocol and shared application identity |
@@ -139,6 +139,13 @@ The host uses `crates/engine/src/api.rs` for construction, configuration, and re
   - **`Backend::OneDnn` (`InferenceBackend::OneDnn`, host default):** On Windows x64, loads `<install_dir>\dnnl.dll` (slim sequential AVX2 `oneDNN` v3.14.2 with static CRT, depending only on `KERNEL32.dll`) via `LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)` and runs a 1×1×1 self-test. On AVX2+FMA CPUs, executes 128-row chunked `dnnl_sgemm` using the reusable FP32 tile and an AVX2+FMA `tanh` approximation (≤ 3 ULP) for GELU. Missing/invalid DLLs (`OneDnnUnavailable`) or CPUs without AVX2+FMA (`UnsupportedCpu`) fall back permanently to `Backend::Plain`.
   - **`Backend::Int8` (`InferenceBackend::Int8`, x64 opt-in):** Requires AVX2 and a paired Q8 model with `d == 512`. Selects runtime ISA in order `AvxVnni` → `Avx512Vnni` (`avx512vnni + avx512vl`) → `Avx2`. Reads pre-packed 128×16 weight packets from `%LOCALAPPDATA%\BopoMolaMini\cache\tinylm.sjtp` (`SJTP0001`, kept mapped read-only) instead of `WeightScratch`. VNNI paths use 2-pass residual activation quantization (128-wide blocks); plain `Avx2` uses 1-pass 32-wide activation groups for prefix-tree reranking and 2-pass for prediction-row scoring. Uses the AVX2+FMA `tanh` approximation when FMA is present. Failures (`UnsupportedCpu`, `UnsupportedModel`, `CacheUnavailable`) record the reason and fall through to `OneDnn`, then `Plain`.
 - **Dual-thread reranking (`tinylm/inference/dual.rs`):** Configured once via `RerankThreads` (`Single` [default] or `Dual`). `Dual` spawns one reusable panic-safe helper thread (`rerank-2t`), borrowed non-blockingly by `prefix_tree_ll` when `rows >= 8` (prediction scoring stays single-threaded). `Plain` and `OneDnn` split output columns and logits vocab chunks; `Int8` splits 4-row-aligned output rows. All three backends produce bit-identical scores between `Single` and `Dual`, and the helper inherits the caller's `tinylm/cancel.rs` token.
+
+### 4.4 Benchmarking (`bench-isa`)
+
+- `bench-isa` is an opt-in Cargo feature on `bopomola-engine` with no extra dependencies. It stays disabled in production builds while exposing strict backend/ISA selection (`IsaOverride`, `Assets::load_with_bench_options`, `TinyLm::load_standalone_bench`), kernel benchmark hooks (`tinylm/compute/bench.rs`), and the `shanjie-bench` binary (`crates/engine/src/bin/shanjie-bench/`).
+- `shanjie-bench` supports four subcommands: `probe` (CPU topology, P/E core masks, cache sizes, and ISA candidates), `micro` (per-op linear/logits/restore/GELU timings), `replay` (end-to-end keystroke replay latency, process memory, `TinyLmTraceStats` stage breakdown, and `ΔLL`/candidate correctness gating against an FP32 `plain` reference), and `matrix` (automated `quick`/`full` sweeps emitting per-run JSONs and `<cpu>-bundle.json`).
+- `scripts/pack-bench.ps1` stages a self-contained portable kit (`build\bench-kit\` by default, preferring precompiled `dist\data` when present, plus `run-bench.ps1` and SHA-256 `manifest.json`), and `scripts/summarize-bench.py` aggregates JSON results across CPUs into Markdown and CSV reports.
+- Pre-commit and CI run Clippy and `bench.rs` unit tests with `--features bench-isa` alongside default builds so benchmark hooks stay in sync with engine changes.
 
 ## 5. Host
 
@@ -237,6 +244,7 @@ For changes to key handling or candidate selection, check the corresponding [inp
 | Mixed English input, digit runs | `crates/engine/src/engine/english/`, `crates/engine/src/engine/zhuyin/{digits.rs,digits_run.rs}` |
 | Prediction | `crates/engine/src/engine/jobs/{prediction.rs,pred_job.rs}`, `crates/engine/src/predict/` |
 | Semantic reranking and backends | `crates/engine/src/engine/jobs/rerank.rs`, `crates/engine/src/tinylm/` (`compute/`, `inference/{tree.rs,dual.rs}`, `cancel.rs`) |
+| CPU/ISA benchmarks | `crates/engine/src/tinylm/compute/bench.rs`, `crates/engine/src/bin/shanjie-bench/`, `scripts/pack-bench.ps1`, `scripts/summarize-bench.py` |
 | Caller permissions and field privacy | `apps/host/src/server.rs`, `apps/host/src/service/mod.rs`, `apps/tip/src/input/privacy_gate.rs`; see [Security and Privacy](security.md) |
 | User learning | `crates/engine/src/engine/learning.rs`, `crates/engine/src/learn/`; see [storage and clearing](security.md#learning-storage-and-clearing) |
 | Model, index, and oneDNN loading | `crates/engine/src/assets/`, `crates/engine/src/lm/model/`, `crates/engine/src/tinylm/load.rs`, `scripts/build-onednn.ps1`; see [Data and Models](data.md) |

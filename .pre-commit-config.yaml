@@ -116,6 +116,15 @@ repos:
         groups: [rust]
         priority: 30
 
+      - id: cargo-clippy-bench-isa
+        name: "[rust] clippy (engine bench-isa)"
+        language: system
+        entry: cargo clippy --locked -p bopomola-engine --all-targets --features bench-isa -- -D warnings
+        files: &engine_inputs ^(crates/(engine|shuangpin)/.*|Cargo\.(toml|lock)|\.cargo/config\.toml)$
+        pass_filenames: false
+        groups: [rust]
+        priority: 31
+
       - id: cargo-test
         name: "[rust] test (workspace)"
         language: system
@@ -133,6 +142,15 @@ repos:
         pass_filenames: false
         groups: [rust]
         priority: 41
+
+      - id: cargo-test-engine-bench-isa
+        name: "[rust] test (engine bench-isa)"
+        language: system
+        entry: cargo test --locked -p bopomola-engine --lib --features bench-isa -- tinylm::compute::bench::tests
+        files: *engine_inputs
+        pass_filenames: false
+        groups: [rust]
+        priority: 42
 
       # --- pre-push: 32-bit WOW64 target and host integration tests ---
       - id: cargo-clippy-i686
