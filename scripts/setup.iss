@@ -41,27 +41,21 @@ WizardImageBackColorDynamicDark=#191919
 [Languages]
 Name: "zhTW"; MessagesFile: "compiler:Languages\ChineseTraditional.isl"
 
-[Messages]
-FinishedLabel=已安裝善解 Mini。按 Win + 空白鍵切換輸入法。如果清單裡沒有善解 Mini，請到 Windows 繁體中文的語言選項新增鍵盤。%n%n更新後請登出再登入，讓已開啟的程式載入新版輸入法。
-
 [Tasks]
 Name: "import"; Description: "從原版善解複製選字記憶（不覆寫 Mini 現有的記錄）"; Flags: unchecked; Check: CanImportLearning
 
-[InstallDelete]
-Type: files; Name: "{app}\*.old-*"
-
-[UninstallDelete]
-Type: files; Name: "{app}\*.old-*"
+[Dirs]
+Name: "{app}"; Flags: uninsalwaysuninstall
 
 [Files]
 Source: "..\dist\data\*"; DestDir: "{app}\data"; Flags: ignoreversion recursesubdirs
 Source: "..\dist\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\LICENSES\*"; DestDir: "{app}\LICENSES"; Flags: ignoreversion recursesubdirs
 Source: "..\dist\bopomola-mini-settings.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
-Source: "..\dist\bopomola_mini_tip.dll"; DestDir: "{app}"; Flags: ignoreversion 64bit regserver restartreplace uninsrestartdelete; BeforeInstall: MoveAside('bopomola_mini_tip.dll')
-Source: "..\dist\bopomola_mini_tip32.dll"; DestDir: "{app}"; Flags: ignoreversion 32bit regserver restartreplace uninsrestartdelete; BeforeInstall: MoveAside('bopomola_mini_tip32.dll')
-Source: "..\dist\bopomola-mini-host.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete; BeforeInstall: StopHost
-Source: "..\dist\dnnl.dll"; DestDir: "{app}"; Flags: ignoreversion 64bit restartreplace uninsrestartdelete; BeforeInstall: MoveAside('dnnl.dll')
+Source: "..\dist\bopomola_mini_tip.dll"; DestDir: "{app}"; Flags: ignoreversion 64bit regserver restartreplace uninsrestartdelete
+Source: "..\dist\bopomola_mini_tip32.dll"; DestDir: "{app}"; Flags: ignoreversion 32bit regserver restartreplace uninsrestartdelete
+Source: "..\dist\bopomola-mini-host.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "..\dist\dnnl.dll"; DestDir: "{app}"; Flags: ignoreversion 64bit restartreplace uninsrestartdelete
 
 [Registry]
 Root: HKLM64; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "BopoMolaMiniHost"; ValueData: """{app}\bopomola-mini-host.exe"" --resident --logon"; Flags: uninsdeletevalue
@@ -73,6 +67,11 @@ Name: "{commonprograms}\善解 Mini 設定"; Filename: "{app}\bopomola-mini-sett
 Filename: "{app}\bopomola-mini-host.exe"; Parameters: "--resident --logon"; Flags: runasoriginaluser nowait postinstall skipifsilent; Description: "啟動善解 Mini 常駐程式"
 
 [Code]
+const
+  Tip64 = 'bopomola_mini_tip.dll';
+  Tip32 = 'bopomola_mini_tip32.dll';
+  ReloadHint = '新開啟的程式會使用新版輸入法。若原本開啟的程式無法正常輸入，請重開該程式，或登出再登入 Windows。';
+
 type
   TInstallMode = (imFresh, imSame, imUpgrade, imDowngrade);
 
@@ -89,8 +88,9 @@ var
   RemoveDoneLabel: TNewStaticText;
   RemovedByWizard: Boolean;
   SavedData, SavedLicenses: Boolean;
-  Installed, ImportFailed: Boolean;
-  Stamp: String;
+  Installed, ImportFailed, CleanupFailed: Boolean;
+  BackupDir: String;
+  SavedFiles: TStringList;
 
 function FormatDisplayVersion(const Raw: String): String;
 var
@@ -415,20 +415,21 @@ begin
         if not WizardForm.YesRadio.Visible then
           WizardForm.FinishedLabel.Caption :=
             '已修復善解 Mini {#AppVersion} 並重新註冊輸入法元件。' + #13#10 + #13#10 +
-            '若原本已有開啟的程式，請登出再登入 Windows，以重新載入輸入法。';
+            ReloadHint;
       end;
       imUpgrade: begin
         WizardForm.FinishedHeadingLabel.Caption := '已完成善解 Mini 更新';
         if not WizardForm.YesRadio.Visible then
           WizardForm.FinishedLabel.Caption :=
             '已將善解 Mini 更新至 {#AppVersion}，原有的設定與選字記憶已保留。' + #13#10 + #13#10 +
-            '請登出再登入 Windows，讓已開啟的程式載入新版輸入法。';
+            ReloadHint;
       end;
     else begin
       WizardForm.FinishedHeadingLabel.Caption := '已完成善解 Mini 安裝';
       if not WizardForm.YesRadio.Visible then
         WizardForm.FinishedLabel.Caption :=
-          '已安裝善解 Mini {#AppVersion}。按 Win + 空白鍵切換輸入法。如果清單裡沒有善解 Mini，請到 Windows 繁體中文的語言選項新增鍵盤。';
+          '已安裝善解 Mini {#AppVersion}。按 Win + 空白鍵切換輸入法。如果清單裡沒有善解 Mini，請到 Windows 繁體中文的語言選項新增鍵盤。' + #13#10 + #13#10 +
+          ReloadHint;
     end;
     end;
   end;
@@ -466,15 +467,18 @@ begin
 
   RemovedByWizard := True;
   InstallDir := ExpandConstant('{commonpf64}\BopoMola Mini');
-  if DirExists(InstallDir) then
+  if FileExists(InstallDir + '\' + Tip64) or FileExists(InstallDir + '\' + Tip32) or
+     FileExists(InstallDir + '\bopomola-mini-host.exe') or FileExists(InstallDir + '\bopomola-mini-settings.exe') or
+     FileExists(InstallDir + '\dnnl.dll') then
     RemoveDoneLabel.Caption :=
-      '已解除善解 Mini 的輸入法註冊與開機自動啟動。' + #13#10 + #13#10 +
-      '部分輸入法元件目前正由其他程式使用，將在下次重新啟動電腦後自動刪除。' + #13#10 + #13#10 +
-      '你的設定（HKCU\Software\BopoMolaMini）與選字記憶（%LOCALAPPDATA%\BopoMolaMini）已保留。'
+      '部分程式檔案仍在安裝位置。請先重新啟動 Windows，再重新安裝。'
+  else if DirExists(InstallDir) then
+    RemoveDoneLabel.Caption := '已解除安裝，但安裝資料夾仍有殘留項目：' + InstallDir
   else
     RemoveDoneLabel.Caption :=
-      '已完整移除善解 Mini 的程式檔案、輸入法註冊與開機自動啟動。' + #13#10 + #13#10 +
-      '你的設定（HKCU\Software\BopoMolaMini）與選字記憶（%LOCALAPPDATA%\BopoMolaMini）已保留。';
+      '已移除善解 Mini，可以立即重新安裝。若舊檔仍在使用中，Windows 會在程式釋放檔案後或下次重新啟動時清除。';
+  RemoveDoneLabel.Caption := RemoveDoneLabel.Caption + #13#10 + #13#10 +
+    '你的設定（HKCU\Software\BopoMolaMini）與選字記憶（%LOCALAPPDATA%\BopoMolaMini）已保留。';
   Result := True;
 end;
 
@@ -600,29 +604,202 @@ begin
   end;
 end;
 
-procedure MoveAside(const Name: String);
+const
+  DeleteAccess = $00010000;
+  ShareReadWriteDelete = $00000007;
+  OpenExisting = 3;
+  OpenReparsePoint = $00200000;
+  FileDispositionInfo = 4;
+  FileDispositionInfoEx = 21;
+  DispositionDelete = $01;
+  DispositionPosixSemantics = $02;
+  BackupSuffix = '.BopoMolaMini.pending';
+
+function OpenBackup(const FileName: String; Access, Share: DWORD; Security: NativeInt;
+  Creation, Flags: DWORD; Template: NativeInt): NativeInt;
+  external 'CreateFileW@kernel32.dll stdcall';
+function SetDispositionEx(FileHandle: NativeInt; InfoClass: DWORD; var Flags: DWORD; Size: DWORD): BOOL;
+  external 'SetFileInformationByHandle@kernel32.dll stdcall';
+function SetDisposition(FileHandle: NativeInt; InfoClass: DWORD; var Delete: Byte; Size: DWORD): BOOL;
+  external 'SetFileInformationByHandle@kernel32.dll stdcall';
+function CloseHandle(FileHandle: NativeInt): BOOL;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+function TryDeleteBackup(const Path: String): Boolean;
 var
-  Path: String;
+  FileHandle: NativeInt;
+  Flags: DWORD;
+  DeleteOnClose: Byte;
 begin
-  Path := ExpandConstant('{app}\') + Name;
-  if FileExists(Path) and not RenameFile(Path, Path + '.old-' + Stamp) then
-    Log('無法改名，重新開機後才會替換：' + Path);
+  Result := DeleteFile(Path);
+  if Result then Exit;
+  FileHandle := OpenBackup(Path, DeleteAccess, ShareReadWriteDelete, 0, OpenExisting, OpenReparsePoint, 0);
+  if FileHandle = -1 then begin
+    Log('無法開啟舊檔供刪除：' + SysErrorMessage(DLLGetLastError));
+    Exit;
+  end;
+  try
+    Flags := DispositionDelete or DispositionPosixSemantics;
+    Result := SetDispositionEx(FileHandle, FileDispositionInfoEx, Flags, SizeOf(Flags));
+    if not Result then begin
+      DeleteOnClose := 1;
+      Result := SetDisposition(FileHandle, FileDispositionInfo, DeleteOnClose, SizeOf(DeleteOnClose));
+      if not Result then Log('無法標記舊檔供刪除：' + SysErrorMessage(DLLGetLastError));
+    end;
+  finally
+    if not CloseHandle(FileHandle) then
+      RaiseException('無法關閉舊檔：' + SysErrorMessage(DLLGetLastError));
+  end;
 end;
 
-procedure FinishFile(const Name: String);
+procedure DeleteBackup(const Path: String);
+begin
+  if not TryDeleteBackup(Path) then RestartReplace(Path, '');
+end;
+
+procedure ReadQueuedDeletes(const ValueName: String; Paths: TStringList);
 var
-  Path, OldPath: String;
+  Raw, Source: String;
+  Entries: TArrayOfString;
+  I: Integer;
+begin
+  if not RegQueryMultiStringValue(HKLM64, 'SYSTEM\CurrentControlSet\Control\Session Manager', ValueName, Raw) then Exit;
+  Entries := StringSplit(Raw, [#0], stAll);
+  I := 0;
+  while I + 1 < GetArrayLength(Entries) do begin
+    Source := Entries[I];
+    if Copy(Source, 1, 2) = '*1' then Delete(Source, 1, 2);
+    if (Entries[I + 1] = '') and (Copy(Source, 1, 4) = '\??\') then
+      Paths.Add(Copy(Source, 5, Length(Source)));
+    I := I + 2;
+  end;
+end;
+
+procedure CleanQueuedBackups;
+var
+  Root, Dir, Path: String;
+  Folder, Item: TFindRec;
+  Pending: TStringList;
+begin
+  Root := ExpandConstant('{commonpf64}\');
+  if not FindFirst(Root + 'is-??????????' + BackupSuffix, Folder) then Exit;
+  Pending := TStringList.Create;
+  try
+    ReadQueuedDeletes('PendingFileRenameOperations', Pending);
+    ReadQueuedDeletes('PendingFileRenameOperations2', Pending);
+    repeat
+      Dir := Root + Folder.Name;
+      { Unscheduled backups may be the only remaining copy after a failed rollback. }
+      if ((Folder.Attributes and (FILE_ATTRIBUTE_DIRECTORY or FILE_ATTRIBUTE_REPARSE_POINT)) = FILE_ATTRIBUTE_DIRECTORY)
+         and (Pending.IndexOf(Dir) >= 0) then begin
+        if FindFirst(Dir + '\*', Item) then begin
+          try
+            repeat
+              Path := Dir + '\' + Item.Name;
+              if ((Item.Attributes and (FILE_ATTRIBUTE_DIRECTORY or FILE_ATTRIBUTE_REPARSE_POINT)) = 0)
+                 and (Pending.IndexOf(Path) >= 0) then
+                TryDeleteBackup(Path);
+            until not FindNext(Item);
+          finally
+            FindClose(Item);
+          end;
+        end;
+        if not RemoveDir(Dir) then Log('舊檔暫存目錄仍待 Windows 清除：' + Dir);
+      end;
+    until not FindNext(Folder);
+  finally
+    Pending.Free;
+    FindClose(Folder);
+  end;
+end;
+
+procedure MoveAside(const Name: String; Legacy: Boolean);
+var
+  Path, Backup: String;
 begin
   Path := ExpandConstant('{app}\') + Name;
-  OldPath := Path + '.old-' + Stamp;
-  if not FileExists(OldPath) then Exit;
-  if Installed then
-    DeleteFile(OldPath)
-  else begin
-    DeleteFile(Path);
-    if not RenameFile(OldPath, Path) then
-      RaiseException('無法還原 ' + Path + '。原始檔案保留在 ' + OldPath + '。');
+  if not FileExists(Path) then Exit;
+  if BackupDir = '' then begin
+    BackupDir := GenerateUniqueName(ExpandConstant('{commonpf64}'), BackupSuffix);
+    if not CreateDir(BackupDir) then
+      RaiseException('無法建立舊版檔案暫存目錄：' + BackupDir);
+    SavedFiles := TStringList.Create;
   end;
+  Backup := BackupDir + '\' + Name + '.tmp';
+  if not RenameFile(Path, Backup) then begin
+    if Legacy then
+      DeleteBackup(Path)
+    else
+      Log('無法搬移，交由安裝程式處理使用中的檔案：' + Path);
+    Exit;
+  end;
+  SavedFiles.Add(Name);
+  { Inno unregisters both TIPs by their original paths after usUninstall. }
+  if IsUninstaller and ((Name = Tip64) or (Name = Tip32)) then
+    if not CopyFile(Backup, Path, True) then
+      RaiseException('無法建立取消註冊所需的輸入法元件副本：' + Path);
+end;
+
+procedure SaveBinary(const Name: String);
+var
+  Found: TFindRec;
+begin
+  if FindFirst(ExpandConstant('{app}\') + Name + '.old-*', Found) then begin
+    try
+      repeat
+        if (Found.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0 then
+          MoveAside(Found.Name, True);
+      until not FindNext(Found);
+    finally
+      FindClose(Found);
+    end;
+  end;
+  MoveAside(Name, False);
+end;
+
+procedure SaveBinaries;
+begin
+  CleanQueuedBackups;
+  StopHost;
+  SaveBinary(Tip64);
+  SaveBinary(Tip32);
+  SaveBinary('bopomola-mini-settings.exe');
+  SaveBinary('bopomola-mini-host.exe');
+  SaveBinary('dnnl.dll');
+end;
+
+procedure FinishBinaries(Committed: Boolean);
+var
+  I: Integer;
+  Name, Path, Backup, Errors: String;
+begin
+  if SavedFiles = nil then Exit;
+  Errors := '';
+  for I := 0 to SavedFiles.Count - 1 do begin
+    Name := SavedFiles[I];
+    Path := ExpandConstant('{app}\') + Name;
+    Backup := BackupDir + '\' + Name + '.tmp';
+    try
+      if Committed then begin
+        DeleteBackup(Backup);
+      end else begin
+        if FileExists(Path) and not RenameFile(Path, Backup + '.failed') then
+          RaiseException('無法移除未完成安裝的檔案：' + Path);
+        if not RenameFile(Backup, Path) then
+          RaiseException('無法還原檔案：' + Path);
+        if not IsUninstaller and ((Name = Tip64) or (Name = Tip32)) then
+          RegisterServer(Name = Tip64, Path, False);
+        if FileExists(Backup + '.failed') then DeleteBackup(Backup + '.failed');
+      end;
+    except
+      Errors := Errors + GetExceptionMessage + #13#10;
+    end;
+  end;
+  SavedFiles.Free;
+  SavedFiles := nil;
+  if Errors <> '' then
+    RaiseException(Errors + '請檢查備份目錄：' + BackupDir);
+  if not RemoveDir(BackupDir) then RestartReplace(BackupDir, '');
 end;
 
 procedure ImportLearning;
@@ -652,16 +829,20 @@ function GetCustomSetupExitCode: Integer;
 begin
   Result := 0;
   if ImportFailed then Result := 10;
+  if CleanupFailed then Result := 11;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssInstall then begin
-    Stamp := GetDateTimeString('yyyymmddhhnnss', #0, #0);
     SavedData := SaveDirectory('data');
     SavedLicenses := SaveDirectory('LICENSES');
+    SaveBinaries;
   end else if CurStep = ssPostInstall then begin
     Installed := True;
+    CleanupFailed := True;
+    FinishBinaries(True);
+    CleanupFailed := False;
     if WizardIsTaskSelected('import') then
       ImportLearning;
   end;
@@ -675,16 +856,20 @@ begin
     try
       if SavedLicenses then FinishDirectory('LICENSES');
     finally
-      if Stamp <> '' then begin
-        FinishFile('bopomola_mini_tip.dll');
-        FinishFile('bopomola_mini_tip32.dll');
-        FinishFile('dnnl.dll');
-      end;
+      if not Installed then FinishBinaries(False);
     end;
   end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
-  if CurUninstallStep = usUninstall then StopHost;
+  if CurUninstallStep = usUninstall then begin
+    try
+      SaveBinaries;
+    except
+      FinishBinaries(False);
+      RaiseException(GetExceptionMessage);
+    end;
+  end else if CurUninstallStep = usPostUninstall then
+    FinishBinaries(True);
 end;

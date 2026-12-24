@@ -16,7 +16,34 @@ $servers = @{
 $tip = "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$clsid"
 $uninstall = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\BopoMolaMini_is1'
 
+function Get-PendingPaths {
+    $key = Get-Item 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager'
+    foreach ($name in 'PendingFileRenameOperations', 'PendingFileRenameOperations2') {
+        foreach ($path in $key.GetValue($name)) {
+            if ($path) { ($path -replace '^(?:\*[12])?!?\\\?\?\\', '').TrimEnd('\') }
+        }
+    }
+}
+
+function Assert-NoPendingInstallFiles {
+    $pending = @(Get-PendingPaths)
+    foreach ($path in $pending) {
+        if ($path -eq $app -or $path.StartsWith("$app\", [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Pending operation at the Mini installation path: $path"
+        }
+    }
+    foreach ($dir in Get-ChildItem -LiteralPath $env:ProgramFiles -Filter '*.BopoMolaMini.pending' -Directory) {
+        $dirIndex = [array]::IndexOf($pending, $dir.FullName)
+        if ($dirIndex -lt 0) { throw "Unscheduled Mini backup directory: $dir" }
+        foreach ($file in Get-ChildItem -LiteralPath $dir.FullName -File) {
+            $index = [array]::IndexOf($pending, $file.FullName)
+            if ($index -lt 0 -or $index -ge $dirIndex) { throw "Missing or out-of-order cleanup: $file" }
+        }
+    }
+}
+
 function Assert-NotInstalled {
+    Assert-NoPendingInstallFiles
     foreach ($path in @($app, $tip, $uninstall) + $servers.Keys) {
         if (Test-Path -LiteralPath $path) { throw "Unexpected installation state: $path" }
     }
@@ -25,14 +52,15 @@ function Assert-NotInstalled {
     }
 }
 
-function Invoke-Setup([string]$File) {
+function Invoke-Setup([string]$File, [int]$ExpectedExitCode = 0) {
     $process = Start-Process -FilePath $File -WindowStyle Hidden -Wait -PassThru -ArgumentList @(
         '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/RESTARTEXITCODE=3010'
     )
-    if ($process.ExitCode -ne 0) { throw "$File exited with $($process.ExitCode)" }
+    if ($process.ExitCode -ne $ExpectedExitCode) { throw "$File exited with $($process.ExitCode), expected $ExpectedExitCode" }
 }
 
 function Assert-Installed([switch]$CheckRerank) {
+    Assert-NoPendingInstallFiles
     foreach ($key in $servers.Keys) {
         $registered = (Get-Item -LiteralPath "$key\InprocServer32").GetValue('')
         if ($registered -ne (Join-Path $app $servers[$key])) { throw "Incorrect COM server: $key" }
@@ -87,18 +115,92 @@ function Assert-Installed([switch]$CheckRerank) {
     }
 }
 
+function Invoke-WithLoadedTips([string[]]$Dlls, [scriptblock]$Action) {
+    $load = {
+        $ErrorActionPreference = 'Stop'
+        Add-Type -Name Tip -Namespace Test -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern System.IntPtr LoadLibrary(string path);
+'@
+        if ([Test.Tip]::LoadLibrary($env:MINI_TEST_DLL) -eq [IntPtr]::Zero) { throw 'Cannot load TIP' }
+        [Console]::WriteLine('loaded')
+        [Console]::ReadLine() | Out-Null
+    }
+    $holders = @()
+    try {
+        foreach ($dll in $Dlls) {
+            $system = if ($dll -eq 'bopomola_mini_tip32.dll') { 'SysWOW64' } else { 'System32' }
+            $info = [Diagnostics.ProcessStartInfo]::new("$env:SystemRoot\$system\WindowsPowerShell\v1.0\powershell.exe")
+            $info.UseShellExecute = $false
+            $info.CreateNoWindow = $true
+            $info.RedirectStandardInput = $true
+            $info.RedirectStandardOutput = $true
+            $info.Environment['MINI_TEST_DLL'] = Join-Path $app $dll
+            foreach ($arg in '-NoProfile', '-NonInteractive', '-Command', $load.ToString()) {
+                $info.ArgumentList.Add($arg)
+            }
+            $holder = [Diagnostics.Process]::Start($info)
+            $holders += $holder
+            $ready = $holder.StandardOutput.ReadLineAsync()
+            if (-not $ready.Wait(30000) -or $ready.Result -ne 'loaded') { throw "Failed to hold $dll" }
+        }
+        & $Action
+        foreach ($holder in $holders) {
+            if ($holder.HasExited) { throw 'TIP holder exited during setup' }
+        }
+    } finally {
+        foreach ($holder in $holders) {
+            $holder.StandardInput.Close()
+            if (-not $holder.WaitForExit(10000)) { $holder.Kill() }
+            $holder.Dispose()
+        }
+    }
+}
+
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows') {
     throw 'Only run on an isolated Windows Actions runner'
 }
 Assert-NotInstalled
+New-Item -ItemType Directory -Path $app | Out-Null
 Invoke-Setup $Installer
 Assert-Installed
 
 $obsolete = Join-Path $app 'data\obsolete.tsv'
 New-Item -ItemType File -Path $obsolete | Out-Null
-Invoke-Setup $Installer
-Assert-Installed -CheckRerank
+$tip64 = 'bopomola_mini_tip.dll'
+$tip32 = 'bopomola_mini_tip32.dll'
+$legacy = "$tip64.old-previous"
+Copy-Item -LiteralPath "$app\$tip64" -Destination "$app\$legacy"
+Invoke-WithLoadedTips @($tip64, $tip32, $legacy) {
+    Invoke-Setup $Installer
+    Assert-Installed -CheckRerank
+    if (Test-Path -LiteralPath "$app\$legacy") { throw 'Upgrade retained a locked legacy DLL' }
+}
 if (Test-Path -LiteralPath $obsolete) { throw 'Upgrade retained obsolete data' }
 
-Invoke-Setup (Join-Path $app 'unins000.exe')
+$uninstaller = Join-Path $app 'unins000.exe'
+foreach ($dlls in @($tip64, $tip32, @($tip64, $tip32))) {
+    $retired = @(Get-ChildItem -LiteralPath $env:ProgramFiles -Filter 'is-??????????.BopoMolaMini.pending' -Directory)
+    Invoke-WithLoadedTips $dlls {
+        Invoke-Setup $uninstaller
+        Assert-NotInstalled
+        foreach ($dir in $retired) {
+            if (Test-Path -LiteralPath $dir.FullName) { throw "Released backup survived the next uninstall: $dir" }
+        }
+        Invoke-Setup $Installer
+        Assert-Installed
+    }
+}
+Invoke-Setup $uninstaller
 Assert-NotInstalled
+
+Invoke-Setup $Installer
+$locked = Join-Path $app $tip64
+$handle = [IO.File]::Open($locked, 'Open', 'Read', 'Read')
+try {
+    Invoke-Setup $uninstaller
+    if ($locked -notin (Get-PendingPaths)) { throw 'Missing restart fallback for non-renamable TIP' }
+} finally {
+    $handle.Dispose()
+}
+Invoke-Setup $Installer -ExpectedExitCode 8
