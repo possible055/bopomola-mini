@@ -52,6 +52,7 @@ Source: "..\dist\data\*"; DestDir: "{app}\data"; Flags: ignoreversion recursesub
 Source: "..\dist\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\LICENSES\*"; DestDir: "{app}\LICENSES"; Flags: ignoreversion recursesubdirs
 Source: "..\dist\bopomola-mini-settings.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "..\dist\bopomola-mini-switch.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
 Source: "..\dist\bopomola_mini_tip.dll"; DestDir: "{app}"; Flags: ignoreversion 64bit regserver restartreplace uninsrestartdelete
 Source: "..\dist\bopomola_mini_tip32.dll"; DestDir: "{app}"; Flags: ignoreversion 32bit regserver restartreplace uninsrestartdelete
 Source: "..\dist\bopomola-mini-host.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
@@ -70,6 +71,7 @@ Filename: "{app}\bopomola-mini-host.exe"; Parameters: "--resident --logon"; Flag
 const
   Tip64 = 'bopomola_mini_tip.dll';
   Tip32 = 'bopomola_mini_tip32.dll';
+  SwitchTool = 'bopomola-mini-switch.exe';
   ReloadHint = '新開啟的程式會使用新版輸入法。若原本開啟的程式無法正常輸入，請重開該程式，或登出再登入 Windows。';
 
 type
@@ -447,11 +449,11 @@ begin
     Exit;
   end;
 
-  RemoveProgressPage.SetText('正在停止常駐程式並解除輸入法註冊…', '');
+  RemoveProgressPage.SetText('正在確認使用中的輸入法並移除善解 Mini…', '');
   RemoveProgressPage.Show;
   RemoveProgressPage.Animate;
   try
-    ExecOk := Exec(UninstallerPath, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART',
+    ExecOk := Exec(UninstallerPath, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /MiniInteractive=1',
       ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, ResultCode);
   finally
     RemoveProgressPage.Hide;
@@ -469,7 +471,7 @@ begin
   InstallDir := ExpandConstant('{commonpf64}\BopoMola Mini');
   if FileExists(InstallDir + '\' + Tip64) or FileExists(InstallDir + '\' + Tip32) or
      FileExists(InstallDir + '\bopomola-mini-host.exe') or FileExists(InstallDir + '\bopomola-mini-settings.exe') or
-     FileExists(InstallDir + '\dnnl.dll') then
+     FileExists(InstallDir + '\' + SwitchTool) or FileExists(InstallDir + '\dnnl.dll') then
     RemoveDoneLabel.Caption :=
       '部分程式檔案仍在安裝位置。請先重新啟動 Windows，再重新安裝。'
   else if DirExists(InstallDir) then
@@ -734,7 +736,7 @@ begin
     Exit;
   end;
   SavedFiles.Add(Name);
-  { Inno unregisters both TIPs by their original paths after usUninstall. }
+  { Inno replays regserver entries by their original paths after usUninstall. }
   if IsUninstaller and ((Name = Tip64) or (Name = Tip32)) then
     if not CopyFile(Backup, Path, True) then
       RaiseException('無法建立取消註冊所需的輸入法元件副本：' + Path);
@@ -757,6 +759,30 @@ begin
   MoveAside(Name, False);
 end;
 
+procedure SwitchBeforeUninstall;
+var
+  Code: Integer;
+  Warning: String;
+begin
+  if not Exec(ExpandConstant('{app}\') + SwitchTool, '--before-uninstall',
+      ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, Code) then
+    Warning := '無法啟動輸入法切換工具：' + SysErrorMessage(Code)
+  else begin
+    Log('Mini input profile switch result: ' + IntToStr(Code));
+    case Code of
+      0, 10: Exit;
+      11: Warning := '找不到其他已啟用的輸入法或鍵盤。';
+      13: Warning := '無法確認目前桌面使用者的輸入法。';
+    else
+      Warning := '無法確認輸入法是否已切換。';
+    end;
+  end;
+  Log(Warning);
+  if not UninstallSilent or (ExpandConstant('{param:MiniInteractive|0}') = '1') then
+    MsgBox(Warning + #13#10 + '若仍在使用善解 Mini，請先按 Win + 空白鍵切換至其他輸入法，再按「確定」繼續移除。',
+      mbInformation, MB_OK);
+end;
+
 procedure SaveBinaries;
 begin
   CleanQueuedBackups;
@@ -764,6 +790,7 @@ begin
   SaveBinary(Tip64);
   SaveBinary(Tip32);
   SaveBinary('bopomola-mini-settings.exe');
+  SaveBinary(SwitchTool);
   SaveBinary('bopomola-mini-host.exe');
   SaveBinary('dnnl.dll');
 end;
@@ -862,12 +889,37 @@ begin
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Path32, Path64: String;
+  Removed32, Removed64: Boolean;
 begin
   if CurUninstallStep = usUninstall then begin
+    SwitchBeforeUninstall;
+    Path32 := ExpandConstant('{app}\') + Tip32;
+    Path64 := ExpandConstant('{app}\') + Tip64;
+    Removed32 := False;
+    Removed64 := False;
     try
+      { Disconnect TSF before stopping the host. The regserver entries also cover older installs. }
+      if FileExists(Path32) then begin
+        Removed32 := UnregisterServer(False, Path32, False);
+        if not Removed32 then Log('無法預先取消 32 位元輸入法註冊，將由解除安裝程式重試。');
+      end;
+      if FileExists(Path64) then begin
+        Removed64 := UnregisterServer(True, Path64, False);
+        if not Removed64 then Log('無法預先取消 64 位元輸入法註冊，將由解除安裝程式重試。');
+      end;
       SaveBinaries;
     except
-      FinishBinaries(False);
+      try
+        FinishBinaries(False);
+      finally
+        try
+          if Removed64 then RegisterServer(True, Path64, False);
+        finally
+          if Removed32 then RegisterServer(False, Path32, False);
+        end;
+      end;
       RaiseException(GetExceptionMessage);
     end;
   end else if CurUninstallStep = usPostUninstall then

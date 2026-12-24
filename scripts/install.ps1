@@ -105,7 +105,16 @@ function Assert-NotReparsePoint([string]$Path) {
 if ($Uninstall) {
     Assert-NotReparsePoint $programFiles
     Assert-NotReparsePoint $InstallDir
-    Stop-MiniHost
+    $switchTool = Join-Path $InstallDir 'bopomola-mini-switch.exe'
+    Assert-NotReparsePoint $switchTool
+    if (Test-Path -LiteralPath $switchTool -PathType Leaf) {
+        $switch = Start-Process -FilePath $switchTool -ArgumentList '--before-uninstall' -WindowStyle Hidden -Wait -PassThru
+        if ($switch.ExitCode -notin 0, 10) {
+            Write-Warning "Cannot confirm the input method switch ($($switch.ExitCode)). Use Win+Space to select another input method."
+        }
+    } else {
+        Write-Warning 'The installed version has no switch tool. Use Win+Space to select another input method.'
+    }
     $dll64 = Join-Path $InstallDir 'bopomola_mini_tip.dll'
     $dll32 = Join-Path $InstallDir 'bopomola_mini_tip32.dll'
     Assert-NotReparsePoint $dll64
@@ -118,6 +127,7 @@ if ($Uninstall) {
         $u32 = Start-Process -FilePath "$env:SystemRoot\SysWOW64\regsvr32.exe" -ArgumentList @('/s', '/u', "`"$dll32`"") -Wait -PassThru
         if ($u32.ExitCode -ne 0) { throw "regsvr32 /u x86 failed ($($u32.ExitCode))" }
     }
+    Stop-MiniHost
     if ((Test-Path -LiteralPath $runKey) -and $null -ne (Get-Item -LiteralPath $runKey).GetValue($runName)) {
         Remove-ItemProperty -LiteralPath $runKey -Name $runName
     }
@@ -131,6 +141,7 @@ if (-not (Test-Path -LiteralPath $dist -PathType Container)) {
 $requiredFiles = @(
     'bopomola-mini-host.exe',
     'bopomola-mini-settings.exe',
+    'bopomola-mini-switch.exe',
     'bopomola_mini_tip.dll',
     'bopomola_mini_tip32.dll',
     'LICENSE'
@@ -245,6 +256,7 @@ foreach ($filter in @('*.old-*', '*.new-*')) {
 
 Copy-ReplaceLocked (Join-Path $dist 'bopomola-mini-host.exe') (Join-Path $InstallDir 'bopomola-mini-host.exe')
 Copy-ReplaceLocked (Join-Path $dist 'bopomola-mini-settings.exe') (Join-Path $InstallDir 'bopomola-mini-settings.exe')
+Copy-ReplaceLocked (Join-Path $dist 'bopomola-mini-switch.exe') (Join-Path $InstallDir 'bopomola-mini-switch.exe')
 Copy-ReplaceLocked (Join-Path $dist 'bopomola_mini_tip.dll') (Join-Path $InstallDir 'bopomola_mini_tip.dll')
 Copy-ReplaceLocked (Join-Path $dist 'bopomola_mini_tip32.dll') (Join-Path $InstallDir 'bopomola_mini_tip32.dll')
 $distOneDnn = Join-Path $dist 'dnnl.dll'

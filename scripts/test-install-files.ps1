@@ -45,6 +45,7 @@ try {
         foreach ($rel in @(
             'bopomola-mini-host.exe',
             'bopomola-mini-settings.exe',
+            'bopomola-mini-switch.exe',
             'bopomola_mini_tip.dll',
             'bopomola_mini_tip32.dll',
             'LICENSE',
@@ -63,6 +64,9 @@ try {
 
     $installedDll = Join-Path $installDir 'dnnl.dll'
     & $script -DistDir $withDll -InstallDir $installDir -FilesOnly
+    if (-not (Test-Path -LiteralPath (Join-Path $installDir 'bopomola-mini-switch.exe') -PathType Leaf)) {
+        throw 'Expected the uninstall input method switch tool to be installed.'
+    }
     if ([IO.File]::ReadAllText($installedDll) -ne 'onednn-v1') {
         throw 'Expected dnnl.dll to be installed.'
     }

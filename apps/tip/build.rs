@@ -1,10 +1,10 @@
-// Embeds pure-Rust UTF-16LE `VS_VERSION_INFO` into `bopomola_mini_tip.dll` / `bopomola_mini_tip32.dll` on MSVC Windows.
-use bopomola_winres::{VersionInfo, env_product_name, env_version, write_version_res};
+use bopomola_winres::{VersionInfo, env_product_name, env_version, write_version_and_icon_res, write_version_res};
 
 fn main() {
     println!("cargo:rerun-if-env-changed=SHANJIE_VERSION");
     println!("cargo:rerun-if-env-changed=SHANJIE_PRODUCT_NAME");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=../../assets/shanjie.ico");
 
     let (ver_str, ver_tuple) = env_version();
     let msvc = std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|v| v == "windows")
@@ -45,5 +45,21 @@ fn main() {
             },
         );
         println!("cargo:rustc-cdylib-link-arg={}", res.display());
+        let switch = write_version_and_icon_res(
+            &out_dir,
+            &VersionInfo {
+                version: ver_tuple,
+                version_str: &ver_str,
+                is_dll: false,
+                product_name: &product_name,
+                file_description: "善解 Mini 移除前切換輸入法",
+                internal_name: "bopomola-mini-switch.exe",
+                original_filename: "bopomola-mini-switch.exe",
+                company_name: "BopoMola Mini",
+            },
+            include_bytes!("../../assets/shanjie.ico"),
+        );
+        println!("cargo:rustc-link-arg-bins={}", switch.display());
+        println!("cargo:rustc-link-arg-bins=/CETCOMPAT");
     }
 }

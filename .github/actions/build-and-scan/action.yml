@@ -63,7 +63,7 @@ runs:
         PACKAGE: ${{ inputs.package }}
       run: |
         $targets = @(Get-ChildItem -Path 'dist\*.exe', 'dist\*.dll' -File | ForEach-Object { $_.FullName })
-        $expected = if ($env:PACKAGE -eq 'true' -and (Test-Path -LiteralPath 'dist\dnnl.dll' -PathType Leaf)) { 5 } else { 4 }
+        $expected = if ($env:PACKAGE -eq 'true' -and (Test-Path -LiteralPath 'dist\dnnl.dll' -PathType Leaf)) { 6 } else { 5 }
         if ($targets.Count -ne $expected) { throw "Expected $expected PE binaries, found $($targets.Count)" }
         $symbols = (Resolve-Path -LiteralPath 'target\release', 'target\i686-pc-windows-msvc\release').Path -join ';'
         $binSkim = Join-Path $env:RUNNER_TEMP 'binskim\tools\win-x64\BinSkim.exe'

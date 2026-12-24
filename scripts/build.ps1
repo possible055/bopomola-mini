@@ -36,6 +36,7 @@ try {
 
     Copy-Item -LiteralPath (Join-Path $target 'release\bopomola-mini-host.exe') -Destination (Join-Path $dist 'bopomola-mini-host.exe') -Force
     Copy-Item -LiteralPath (Join-Path $target 'release\bopomola_mini_tip.dll') -Destination (Join-Path $dist 'bopomola_mini_tip.dll') -Force
+    Copy-Item -LiteralPath (Join-Path $target 'release\bopomola-mini-switch.exe') -Destination (Join-Path $dist 'bopomola-mini-switch.exe') -Force
     Copy-Item -LiteralPath (Join-Path $target 'i686-pc-windows-msvc\release\bopomola_mini_tip.dll') -Destination (Join-Path $dist 'bopomola_mini_tip32.dll') -Force
     Copy-Item -LiteralPath (Join-Path $target 'release\bopomola-mini-settings.exe') -Destination (Join-Path $dist 'bopomola-mini-settings.exe') -Force
     if ($BinariesOnly) { return }
