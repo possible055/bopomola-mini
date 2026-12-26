@@ -80,7 +80,7 @@ foreach ($interval in $intervals) {
         '--seed', $Seed, '--profile', $WritingMode, '--out', $paceOut
     )
     if ($A) { $runArgs += @('--a', $A) }
-    if ($B) { $runArgs += @('--b', $B) }
+    foreach ($spec in $B -split '\s*;\s*' | Where-Object { $_ }) { $runArgs += @('--b', $spec) }
     Invoke-Checked (Join-Path $kit 'typing-bench.exe') $runArgs
     $summaryArgs = @('-B', (Join-Path $PSScriptRoot 'analyze-trace.py'), '--typing', $paceOut)
     foreach ($name in $factors) { $summaryArgs += @('--factor', $name) }

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import csv
 import glob
 import json
 import os
@@ -1152,7 +1153,7 @@ def render_comparison(rows: list[dict[str, Any]], tested: set[str] | None) -> st
     return "\n".join(lines)
 
 
-TYPING_SCHEMA = 2
+TYPING_SCHEMA = 3
 TYPING_METRICS = {
     "key to text": "each key until the text in the editor changes",
     "key to corrected text": "keys whose text changes again before the next key, as a rerank does, until the last change",
@@ -1161,6 +1162,17 @@ TYPING_METRICS = {
     "key to last window": "each key until the candidate window is drawn for the last time before the next key",
     "last key to settled": "the last key of a sentence until its text stops changing",
     "Enter to commit": "Enter until the text service returns control",
+}
+
+
+TYPING_RESOURCES = {
+    "host CPU time (ms)": lambda c: c["typed"]["host_cpu_ms"],
+    "app CPU time (ms)": lambda c: c["typed"]["app_cpu_ms"],
+    "host load time (ms)": lambda c: c["host_load"]["ms"],
+    "host load CPU time (ms)": lambda c: c["host_load"]["cpu_ms"],
+    "host peak private memory (MiB)": lambda c: c["typed"]["host_memory"]["peak_private_bytes"] / 1048576,
+    "host working set while typing (MiB)": lambda c: c["typed"]["host_memory"]["working_set_bytes"] / 1048576,
+    "host peak working set (MiB)": lambda c: c["typed"]["host_memory"]["peak_working_set_bytes"] / 1048576,
 }
 
 
@@ -1227,7 +1239,109 @@ def median_items(cells: list[dict[Any, float]]) -> dict[Any, float]:
     return {k: statistics.median(c[k] for c in cells if k in c) for k in items}
 
 
-def render_typing(folder: Path, tested: set[str] | None) -> str:
+def compare_typing_arms(arms: dict[str, list[dict[str, Any]]], tested: set[str] | None) -> list[str]:
+    base, *others = arms.values()
+    refused = {g[0]["arm"]: why for g in others if (why := refusal(base[0], g[0], tested))}
+    others = [g for g in others if g[0]["arm"] not in refused]
+    lines = ["## Compared With A", ""]
+    lines += [f"- {name.upper()} is not compared: {why}." for name, why in refused.items()]
+    if refused:
+        lines.append("")
+    if not others:
+        return lines
+    lines.append(
+        "The same keys are paired, using the median of each key over the runs of an arm. Times read `total as a multiple of A / "
+        "median difference in ms`, and resources read `multiple of A / difference`. Multiples below 1 mean less than A."
+    )
+    lines.append("")
+    names = [f"{g[0]['arm'].upper()} `{method_label(g[0]['config'])}` {g[0]['config']['asset_mode']}" for g in others]
+    lines.append("| Metric | Keys of A | " + " | ".join(names) + " |")
+    lines.append("|---|---:|" + "---:|" * len(names))
+    samples = [[typing_samples(c) for c in g] for g in (base, *others)]
+    for metric, meaning in TYPING_METRICS.items():
+        a, *rest = [median_items([s[metric] for s in runs]) for runs in samples]
+        row = []
+        for b in rest:
+            result = paired(a, b)
+            row.append(
+                f"n/a: {result}"
+                if isinstance(result, str)
+                else f"{result['total_ratio']:.3f} / {result['median_diff'] / 1000:+.2f}"
+            )
+        lines.append(f"| {metric}: {meaning} | {len(a)} | " + " | ".join(row) + " |")
+    for label, value in TYPING_RESOURCES.items():
+        a, *rest = [statistics.median(value(c) for c in g) for g in (base, *others)]
+        row = [f"{f'{b / a:.3f}' if a else '-'} / {b - a:+.0f}" for b in rest]
+        lines.append(f"| {label} | - | " + " | ".join(row) + " |")
+    return [*lines, ""]
+
+
+def typing_spread(arms: dict[str, list[dict[str, Any]]]) -> list[str]:
+    repeated = {name: g for name, g in arms.items() if len(g) > 1}
+    if not repeated:
+        return []
+    lines = ["## Spread Between Runs of the Same Settings", ""]
+    lines.append(
+        "The largest total as a multiple of the smallest, over the keys that every run of the arm has. "
+        "A difference between two arms that is no larger than their spread cannot be told from noise."
+    )
+    lines.append("")
+    lines.append("| Metric | " + " | ".join(name.upper() for name in repeated) + " |")
+    lines.append("|---|" + "---:|" * len(repeated))
+    samples = [[typing_samples(c) for c in g] for g in repeated.values()]
+    for metric in TYPING_METRICS:
+        row = []
+        for runs in samples:
+            shared = set.intersection(*(set(s[metric]) for s in runs))
+            totals = [sum(s[metric][k] for k in shared) for s in runs]
+            row.append(f"{max(totals) / min(totals):.3f}" if shared else "-")
+        lines.append(f"| {metric} | " + " | ".join(row) + " |")
+    for label, value in TYPING_RESOURCES.items():
+        row = []
+        for g in repeated.values():
+            values = [value(c) for c in g]
+            row.append(f"{max(values) / min(values):.3f}" if min(values) else "-")
+        lines.append(f"| {label} | " + " | ".join(row) + " |")
+    return [*lines, ""]
+
+
+def write_typing_csv(path: Path, cells: list[dict[str, Any]]) -> None:
+    rows = []
+    for order, c in enumerate(cells, 1):
+        art, cfg, typed = c["artifacts"], c["config"], c["typed"]
+        row = {
+            "order": order,
+            "arm": c["arm"],
+            "cpu_brand": c["host"]["cpu_brand"],
+            "engine": cfg["engine"] or "mini",
+            "backend": cfg["backend"],
+            "active_isa": cfg.get("active_isa", ""),
+            "threads": cfg["threads"],
+            "asset_mode": cfg["asset_mode"],
+            "interval_ms": cfg["pace"]["interval_ms"],
+            "seed": cfg["pace"]["seed"],
+            "profile": cfg["profile"],
+            "dataset": art["dataset_name"],
+            "sentences": art["script_rows"],
+            "exact": sum(typed["exact_rows"]),
+        }
+        for metric, samples in typing_samples(c).items():
+            d, key = dist_us(list(samples.values())), metric.replace(" ", "_").lower()
+            row[f"{key}_count"] = d["count"]
+            row[f"{key}_total_ms"] = f"{sum(samples.values()) / 1000:.3f}"
+            row |= {f"{key}_{p}_ms": f"{d[f'{p}_us'] / 1000:.3f}" for p in ("p50", "p90", "p95", "max")}
+        for label, value in TYPING_RESOURCES.items():
+            key = label.replace(" (ms)", " ms").replace(" (MiB)", " mib").replace(" ", "_").lower()
+            row[key] = f"{value(c):.2f}"
+        row |= {"script_sha256": art["script_sha256"], "build_sha256": art["build_sha256"]}
+        rows.append(row)
+    with path.open("w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(rows[0]), lineterminator="\n")
+        w.writeheader()
+        w.writerows(rows)
+
+
+def summarize_typing(folder: Path, tested: set[str] | None) -> str:
     cells = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(folder.glob("cell-*.json"))]
     if not cells:
         sys.exit(f"No typing cells found in {folder}")
@@ -1263,7 +1377,8 @@ def render_typing(folder: Path, tested: set[str] | None) -> str:
         lines += [f"- **{text}**" for text in abnormal]
         lines += ["", "Abnormal runs are still part of every number below. Measure again before comparing.", ""]
     numbers = [f"{name[0].upper()}{name[1:]} (n)" for name in (*TYPING_METRICS, "finished rerank")]
-    numbers += ["Host CPU (ms)", "App CPU (ms)", "Peak Priv (MiB)", "Reranks Cancelled", "Commit Timeouts", "Exact"]
+    numbers += ["Host CPU (ms)", "App CPU (ms)", "Host Load (ms)", "Peak Priv (MiB)", "WS / Peak WS (MiB)"]
+    numbers += ["Reranks Cancelled", "Commit Timeouts", "Exact"]
     lines.append("| Order | Arm | Method | T | Mode | " + " | ".join(numbers) + " |")
     lines.append("|---:|---|---|---:|---|" + "---:|" * len(numbers))
     for order, (c, host) in enumerate(zip(cells, hosts), 1):
@@ -1279,10 +1394,13 @@ def render_typing(folder: Path, tested: set[str] | None) -> str:
             timeouts = f"{wait['timeouts']}/{wait['eligible']}"
         else:
             row.append("-")
+        memory = {name: size / 1048576 for name, size in typed["host_memory"].items()}
         row += [
             f"{typed['host_cpu_ms']:.0f}",
             f"{typed['app_cpu_ms']:.0f}",
-            f"{typed['host_memory']['peak_private_bytes'] / 1048576:.1f}",
+            f"{c['host_load']['ms']:.0f}",
+            f"{memory['peak_private_bytes']:.1f}",
+            f"{memory['working_set_bytes']:.1f} / {memory['peak_working_set_bytes']:.1f}",
             cancelled,
             timeouts,
             f"{sum(typed['exact_rows'])}/{art['script_rows']}",
@@ -1290,36 +1408,21 @@ def render_typing(folder: Path, tested: set[str] | None) -> str:
         lines.append("| " + " | ".join(str(v) for v in row) + " |")
     lines.append("")
 
-    if set(arms) == {"a", "b"}:
-        a, b = arms["a"], arms["b"]
-        lines.append("## B Compared With A")
-        lines.append("")
-        why = refusal(a[0], b[0], tested)
-        if why:
-            lines.append(f"Not compared: {why}.")
-            return "\n".join([*lines, ""])
-        lines.append("The same keys are paired, using the median of each key over the runs of an arm. Negative differences mean B is faster.")
-        lines.append("")
-        lines.append("| Metric | Pairs | Total B/A | Median Difference (ms) |")
-        lines.append("|---|---:|---:|---:|")
-        sa, sb = [typing_samples(c) for c in a], [typing_samples(c) for c in b]
-        for name, meaning in TYPING_METRICS.items():
-            result = paired(median_items([s[name] for s in sa]), median_items([s[name] for s in sb]))
-            if isinstance(result, str):
-                lines.append(f"| {name} ({meaning}) | {result} | - | - |")
-            else:
-                lines.append(f"| {name} ({meaning}) | {result['count']} | {result['total_ratio']:.3f} | {result['median_diff'] / 1000:+.3f} |")
-        for label, value in (
-            ("host CPU time", lambda t: t["host_cpu_ms"]),
-            ("app CPU time", lambda t: t["app_cpu_ms"]),
-            ("host peak private memory, in MiB", lambda t: t["host_memory"]["peak_private_bytes"] / 1048576),
-        ):
-            va, vb = [statistics.median(value(c["typed"]) for c in g) for g in (a, b)]
-            lines.append(f"| {label} | - | {f'{vb / va:.3f}' if va else '-'} | {vb - va:+.0f} |")
-        lines.append("")
-        differ = sum(len(set(ids)) > 1 for ids in zip(*(c["typed"]["commit_ids"] for c in cells)))
-        lines.append(f"**The runs committed different text in {differ} sentence(s).**" if differ else "Every run committed the same text.")
-    return "\n".join([*lines, ""])
+    if len(arms) > 1:
+        lines += compare_typing_arms(dict(sorted(arms.items())), tested)
+    lines += typing_spread(dict(sorted(arms.items())))
+    if len(cells) > 1:
+        ids = [c["typed"]["commit_ids"] for c in cells]
+        differ = [sum(x != y for x, y in zip(ids[0], other)) for other in ids]
+        lines += [
+            f"- **Run {order} ({c['arm'].upper()}) committed different text from run 1 in {count} sentence(s).**"
+            for order, (c, count) in enumerate(zip(cells, differ), 1)
+            if count
+        ] or ["Every run committed the same text."]
+    report = "\n".join([*lines, ""])
+    (folder / "summary.md").write_text(report, encoding="utf-8", newline="\n")
+    write_typing_csv(folder / "summary.csv", cells)
+    return report
 
 
 def main() -> None:
@@ -1351,8 +1454,7 @@ def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
 
     if args.typing is not None:
-        report = render_typing(args.typing, tested)
-        (args.typing / "summary.md").write_text(report, encoding="utf-8", newline="\n")
+        report = summarize_typing(args.typing, tested)
         print(report)
         return
 

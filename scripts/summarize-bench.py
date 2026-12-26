@@ -209,7 +209,7 @@ def upstream_section(replay_runs: list[dict[str, Any]]) -> list[str]:
         numbers = ["T", "Jobs", "Rerank Total (ms)", "CV%"]
         numbers += [f"vs upstream {b['config']['asset_mode']}" for b in bases]
         numbers += ["Rerank Mean (ms)", "Rerank p50 / p90 / p95 (ms)", ">=100ms", "Key Total (ms)", "Pass CPU (ms)"]
-        numbers += ["Peak Priv (MiB)", "Gold Exact", "Different Text"]
+        numbers += ["Load (ms)", "Peak Priv (MiB)", "WS / Peak WS (MiB)", "Gold Exact", "Different Text"]
         lines.append("| " + " | ".join([*text, *numbers]) + " |")
         lines.append("|" + "---|" * len(text) + "---:|" * len(numbers))
         for r in upstream + sorted((r for r in runs if r not in upstream), key=total_ms, reverse=True):
@@ -223,7 +223,9 @@ def upstream_section(replay_runs: list[dict[str, Any]]) -> list[str]:
                 fmt_over_100ms(m["rerank_over_100ms"], lat["count"]),
                 f"{total_ms(r, 'key_total_ms'):.0f}",
                 f"{total_ms(r, 'cpu_ms'):.0f}",
+                f"{m['load_ms']:.0f}",
                 f"{mib(m['mem_peak']['peak_private_bytes']):.1f}",
+                f"{mib(m['mem_peak']['working_set_bytes']):.1f} / {mib(m['mem_peak']['peak_working_set_bytes']):.1f}",
                 f"{r['accuracy']['exact_matches']}/{r['accuracy']['rows']}",
                 text_differences(upstream[0], r),
             ]
@@ -591,6 +593,7 @@ def write_csv(path: Path, replay_runs: list[dict[str, Any]]) -> None:
         "rerank_over_100ms",
         "rerank_over_100ms_rate",
         "peak_private_mib",
+        "working_set_mib",
         "peak_working_set_mib",
         "trim_private_mib",
         "correctness_status",
@@ -648,6 +651,7 @@ def write_csv(path: Path, replay_runs: list[dict[str, Any]]) -> None:
                     "rerank_over_100ms": m["rerank_over_100ms"],
                     "rerank_over_100ms_rate": m["rerank_over_100ms_rate"],
                     "peak_private_mib": f"{mib(m.get('mem_peak', {}).get('peak_private_bytes')):.2f}",
+                    "working_set_mib": f"{mib(m['mem_peak']['working_set_bytes']):.2f}",
                     "peak_working_set_mib": f"{mib(m['mem_peak']['peak_working_set_bytes']):.2f}",
                     "trim_private_mib": f"{mib(m.get('mem_after_trim', {}).get('private_bytes')):.2f}",
                     "correctness_status": c.get("status", ""),

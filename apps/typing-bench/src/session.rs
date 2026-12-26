@@ -157,6 +157,9 @@ struct Host<'a> {
     arm: &'a Arm,
     child: Child,
     trace: PathBuf,
+    /// How long the host took to load, to within the 50 ms between checks, and the CPU time it used.
+    loaded: Duration,
+    load_cpu_ms: f64,
 }
 
 impl Drop for Host<'_> {
@@ -189,7 +192,7 @@ impl<'a> Host<'a> {
             .creation_flags(CREATE_NO_WINDOW.0)
             .spawn()
             .map_err(|e| format!("start {}: {e}", exe.display()))?;
-        let mut host = Self { arm, child, trace: data.join("debug") };
+        let mut host = Self { arm, child, trace: data.join("debug"), loaded: Duration::ZERO, load_cpu_ms: 0.0 };
         let start = Instant::now();
         while !listening(50) {
             if let Some(status) = host.child.try_wait().map_err(|e| format!("host: {e}"))? {
@@ -212,6 +215,7 @@ impl<'a> Host<'a> {
                 (used, since) = (now, Instant::now());
             }
         }
+        (host.loaded, host.load_cpu_ms) = (since - start, used);
         Ok(host)
     }
 
@@ -276,6 +280,7 @@ fn run_cell(arm: &Arm, plan: &Plan, script: &Script, user: &User, out: &Path) ->
     if !status.success() {
         return Err(format!("typing failed: {status}"));
     }
+    let host_load = json!({"ms": host.loaded.as_secs_f64() * 1e3, "cpu_ms": host.load_cpu_ms});
     let traces = host.finish()?;
     let text = fs::read_to_string(&typed).map_err(|e| format!("read {}: {e}", typed.display()))?;
     let measured: Value = serde_json::from_str(&text).map_err(|e| format!("typing result: {e}"))?;
@@ -295,7 +300,7 @@ fn run_cell(arm: &Arm, plan: &Plan, script: &Script, user: &User, out: &Path) ->
     let model = |file: &str| fs::read(arm.kit.join("data/lm").join(file)).map(|b| sha256_hex(&b)).ok();
     let brand = cpu_brand();
     let doc = json!({
-        "schema_version": 2,
+        "schema_version": 3,
         "kind": "typing_session",
         "measurement": "application",
         "arm": arm.name.to_string(),
@@ -320,6 +325,7 @@ fn run_cell(arm: &Arm, plan: &Plan, script: &Script, user: &User, out: &Path) ->
             "pace": plan.pace(),
             "settings": settings,
         },
+        "host_load": host_load,
         "typed": measured,
         "traces": trace_names,
     });
@@ -329,14 +335,14 @@ fn run_cell(arm: &Arm, plan: &Plan, script: &Script, user: &User, out: &Path) ->
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut plan = Plan { dataset: PathBuf::new(), sentences: Some(24), interval_ms: 240, seed: 1 };
-    let mut specs = [Some(String::new()), None];
+    let mut specs = vec![String::new()];
     let (mut rounds, mut profile, mut out) = (2usize, 1u8, None);
     let mut it = args.iter();
     while let Some(name) = it.next() {
         let value = it.next().ok_or_else(|| format!("missing value for {name}"))?;
         match name.as_str() {
-            "--a" => specs[0] = Some(value.clone()),
-            "--b" => specs[1] = Some(value.clone()),
+            "--a" => specs[0] = value.clone(),
+            "--b" => specs.push(value.clone()),
             "--rounds" => rounds = value.parse().ok().filter(|&n| n > 0).ok_or("invalid --rounds")?,
             "--profile" => {
                 profile = match value.as_str() {
@@ -354,12 +360,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let script = plan.script()?;
     let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     let kit = exe.parent().ok_or("this program has no folder")?;
-    let mut arms = Vec::new();
-    for (name, spec) in ['a', 'b'].into_iter().zip(&specs) {
-        if let Some(spec) = spec {
-            arms.push(Arm::parse(name, spec, kit, profile)?);
-        }
+    if specs.len() > 26 {
+        return Err("too many --b".into());
     }
+    let mut arms = ('a'..='z')
+        .zip(&specs)
+        .map(|(name, spec)| Arm::parse(name, spec, kit, profile))
+        .collect::<Result<Vec<_>, _>>()?;
     // Upstream has no such trace, and writing one would slow only the Mini runs.
     if arms.iter().any(|arm| arm.product.engine.is_some()) {
         arms.iter_mut().for_each(|arm| arm.settings.debug_trace = false);

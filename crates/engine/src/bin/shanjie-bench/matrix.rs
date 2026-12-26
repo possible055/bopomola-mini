@@ -290,7 +290,7 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
     let mut variants = None;
     let mut affinities_arg: Option<String> = None;
     let mut threads_arg: Option<String> = None;
-    let mut asset_mode = AssetMode::SpeedFirst;
+    let mut asset_modes = vec![AssetMode::SpeedFirst];
     let mut backends = vec![BackendKind::OneDnn, BackendKind::Plain, BackendKind::Int8];
     let mut onednn_isas: Vec<Option<String>> = vec![None];
     let mut profile = "chat".to_string();
@@ -325,7 +325,7 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
             "--variants" => variants = Some(val()?),
             "--affinity" => affinities_arg = Some(val()?),
             "--threads" => threads_arg = Some(val()?),
-            "--asset-mode" => asset_mode = parse_asset_mode(&val()?)?,
+            "--asset-mode" => asset_modes = val()?.split(',').map(parse_asset_mode).collect::<Result<_, _>>()?,
             "--backends" => backends = parse_backends(&val()?)?,
             "--onednn-max-isa" => {
                 onednn_isas = val()?
@@ -362,7 +362,6 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
     let runs = runs_opt.unwrap_or(def_runs);
     let sentences_opt = sentences_opt.unwrap_or(Some(def_sentences));
     let sentences = sentences_opt.map_or_else(|| "all".to_string(), |n| n.to_string());
-    let mode_str = asset_mode_str(asset_mode);
     let threads_list: Vec<usize> = threads_arg
         .as_deref()
         .unwrap_or("1,2")
@@ -423,7 +422,7 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
         eprintln!("[matrix] preparing the int8 cache");
         let request = BackendKind::Int8.to_request(&dll_path, Some(&int8_cache));
         if let Err(err) =
-            Assets::load_with_bench_options(&data_root, asset_mode, request, cand.isa, RerankThreads::Single)
+            Assets::load_with_bench_options(&data_root, asset_modes[0], request, cand.isa, RerankThreads::Single)
         {
             failures.push("int8_cache", &err.to_string());
         }
@@ -431,7 +430,9 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
 
     if !skip_micro {
         for &aff in &affinities {
-            for &th in &threads_list {
+            for (&th, mode_str) in
+                threads_list.iter().flat_map(|th| asset_modes.iter().map(move |&m| (th, asset_mode_str(m))))
+            {
                 for cand in &supported {
                     let isa_variants: Vec<Option<String>> =
                         if cand.backend == "onednn" { onednn_isas.clone() } else { vec![None] };
@@ -520,18 +521,21 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
             let mut specs = Vec::new();
             for &aff in &affinities {
                 for &th in &threads_list {
-                    for &cand in &supported {
-                        let isa_variants: Vec<Option<String>> =
-                            if cand.backend == "onednn" { onednn_isas.clone() } else { vec![None] };
-                        for od_isa in isa_variants {
-                            specs.extend(builds.iter().map(|&build| (build, aff, th, cand, od_isa.clone())));
+                    for &mode in &asset_modes {
+                        for &cand in &supported {
+                            let isa_variants: Vec<Option<String>> =
+                                if cand.backend == "onednn" { onednn_isas.clone() } else { vec![None] };
+                            for od_isa in isa_variants {
+                                let mode = asset_mode_str(mode);
+                                specs.extend(builds.iter().map(|&build| (build, aff, th, mode, cand, od_isa.clone())));
+                            }
                         }
                     }
                 }
             }
 
             // The first plain 1T cell also writes the reference snapshot, so it starts and is checked first.
-            let ref_spec = specs.iter().position(|(_, _, th, cand, _)| *th == 1 && cand.backend == "plain");
+            let ref_spec = specs.iter().position(|(_, _, th, _, cand, _)| *th == 1 && cand.backend == "plain");
             if let Some(idx) = ref_spec {
                 specs[..=idx].rotate_right(1);
             } else {
@@ -542,7 +546,7 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
             }
 
             let mut cells = Vec::new();
-            for (idx, (build, aff, th, cand, od_isa)) in specs.iter().enumerate() {
+            for (idx, (build, aff, th, mode, cand, od_isa)) in specs.iter().enumerate() {
                 let is_ref = ref_spec.is_some() && idx == 0;
                 let od_tag = od_isa.as_deref().unwrap_or("default");
                 let tag = format!(
@@ -550,7 +554,7 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
                     cand.backend,
                     sanitize_tag(cand.isa.as_str()),
                     sanitize_tag(od_tag),
-                    sanitize_tag(mode_str),
+                    sanitize_tag(mode),
                     th,
                     sanitize_tag(&aff.label()),
                     build.1
@@ -560,7 +564,7 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
                     ("--backend", cand.backend),
                     ("--isa", cand.isa.as_str()),
                     ("--threads", &th.to_string()),
-                    ("--asset-mode", mode_str),
+                    ("--asset-mode", mode),
                     ("--affinity", &aff.label()),
                     ("--warmup", &warmup.to_string()),
                     ("--runs", &runs.to_string()),
@@ -647,7 +651,7 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
         .u64("schema_version", SCHEMA_VERSION)
         .str("kind", "bundle")
         .str("suite", &suite)
-        .str("asset_mode", mode_str)
+        .str("asset_mode", &asset_modes.iter().map(|&m| asset_mode_str(m)).collect::<Vec<_>>().join(","))
         .str("sentences", &sentences)
         .str("rerank_mode", &rerank)
         .obj("host", host.to_json())

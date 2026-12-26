@@ -198,6 +198,7 @@ target\release\shanjie-bench.exe matrix --suite quick --skip-micro
 
 - `--sentences N|all`：從資料集平均取 N 句。`matrix` 預設為 24 句（`quick`）或 100 句（`full`）。
 - `--rerank each|final`：每次按鍵解碼後都重排（預設，與實際打字相同），或只在句尾重排一次。
+- `--asset-mode speed|memory`：資料載入模式，預設為 `speed`（速度優先）。`matrix` 可用 `--asset-mode speed,memory` 同時測兩種模式，各組輪流執行。
 - `--base-exe FILE`（僅 `matrix`）：加入另一個版本的 `shanjie-bench.exe` 一起輪流執行，用來比較程式修改前後的差異。請在修改前先複製一份執行檔。
 
 各後端執行相同的重排工作，請先比較重排總耗時、CPU 時間與記憶體峰值。p50／p90／p95 附樣本數供參考；樣本少時，p95 只由少數幾次決定。
@@ -232,7 +233,7 @@ python scripts\summarize-bench.py <結果目錄或JSON檔...> --md report.md --c
 pwsh scripts\typing-bench.ps1 -A backend=onednn -B backend=int8
 ```
 
-預設打 24 句，依序以下列兩個標準檔位測量。每個檔位依 A、B、B、A 的順序各執行兩輪，合計約需 20 分鐘。測量期間請避免執行其他耗用 CPU 的工作。
+預設打 24 句，依序以下列兩個標準檔位測量。每個檔位依 A、B、B、A 的順序各執行兩輪，比較兩組設定合計約需 20 分鐘。測量期間請避免執行其他耗用 CPU 的工作。
 
 | 檔位 | 每鍵平均間隔 | 約當速度 | 依據 |
 | :--- | ---: | ---: | :--- |
@@ -245,7 +246,10 @@ pwsh scripts\typing-bench.ps1 -A backend=onednn -B backend=int8
 
 - 按鍵到顯示組字、按鍵到更新候選窗、句尾最後一鍵到文字穩定，以及 Enter 到送出文字的時間。
 - 重排耗時、取消比例與送出逾時次數。
-- host 與應用程式的 CPU 時間，以及 host 的記憶體峰值。
+- host 與應用程式的 CPU 時間，以及 host 的載入時間、私有記憶體峰值、打字期間的工作集與工作集峰值。
+- 同一設定重複執行的差距。兩組設定的差異不大於這個差距時，視為無法分辨。
+
+同一資料夾的 `summary.csv` 提供每次執行的完整數值。
 
 `-A` 與 `-B` 以逗號分隔多個設定，未指定的項目使用產品預設值：
 
@@ -255,6 +259,12 @@ pwsh scripts\typing-bench.ps1 -A backend=onednn -B backend=int8
 | `threads` | `1`、`2` |
 | `asset` | `speed`、`memory` |
 | `kit` | 另一個版本的測試檔案所在資料夾 |
+
+`-B` 可用分號列出多組設定，每組都會和 `-A` 比較。執行順序為正序一輪、反序一輪，時間隨組數增加：
+
+```powershell
+pwsh scripts\typing-bench.ps1 -A backend=onednn -B "backend=rust; backend=int8"
+```
 
 比較程式修改前後的差異時，先在修改前保存一份測試檔案：
 
@@ -342,7 +352,7 @@ pwsh scripts\typing-bench.ps1 -A kit=build\upstream\kit -B backend=onednn -Facto
 - 兩邊各自使用自己的詞庫與詞包，因此選字結果不同時，原因不一定是引擎。
 - 打字報表顯示各次執行送出的文字不同時，先查看各次的候選窗次數（表中的 `n`）與答對句數。同一設定的某一次明顯偏少，代表該次執行異常，請重新測量。
 - 重排次數或位置不同時，報表不會計算單筆倍率，並會列出不一致的筆數。此時只能比較整體的 CPU 時間與記憶體。
-- Markdown 報表只列私有記憶體峰值。速度優先模式會將較多資料檔映射到記憶體，主要增加工作集，因此也要查看工作集峰值：引擎在 CSV 的 `peak_working_set_mib` 欄，打字在各 `cell-*.json` 的 `host_memory.peak_working_set_bytes`。
+- 記憶體要同時看私有記憶體與工作集。速度優先模式會將較多資料檔映射到記憶體，主要增加工作集，私有記憶體不一定會反映。報表的「WS / Peak WS」分別是使用中的工作集與工作集峰值；記憶體優先模式的峰值多半出現在載入時，之後會下降。
 - 打字測試的時間都從應用程式端量測，兩邊相同；為了公平，兩邊都會關閉診斷追蹤，因此報表沒有重排耗時、取消比例與逾時次數。
 - 候選窗的時間包含 TIP 查詢結果的間隔（上游 30 毫秒、Mini 15 毫秒），不能全部視為引擎速度的差異。
 - 結果只代表測試時的 CPU、版本與句子，換一台電腦需要重新測量。

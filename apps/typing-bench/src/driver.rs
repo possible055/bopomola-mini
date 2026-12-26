@@ -349,16 +349,12 @@ fn type_sentence(editor: &Editor, pump: &Pump, sentence: &Sentence) -> Result<Ty
     Ok(Typed { keys, committed })
 }
 
-fn memory(process: HANDLE) -> Result<Value, String> {
+fn memory(process: HANDLE) -> Result<PROCESS_MEMORY_COUNTERS_EX, String> {
     let mut counters = PROCESS_MEMORY_COUNTERS_EX::default();
     let size = size_of_val(&counters) as u32;
     // SAFETY: a live handle and an out structure of the size given.
     unsafe { GetProcessMemoryInfo(process, (&raw mut counters).cast(), size) }.or_else(win("host memory"))?;
-    Ok(json!({
-        "private_bytes": counters.PrivateUsage,
-        "peak_private_bytes": counters.PeakPagefileUsage,
-        "peak_working_set_bytes": counters.PeakWorkingSetSize,
-    }))
+    Ok(counters)
 }
 
 pub fn drive(args: &[String]) -> Result<(), String> {
@@ -391,20 +387,28 @@ pub fn drive(args: &[String]) -> Result<(), String> {
     let cpu = (cpu_ms(host.0)?, cpu_ms(app)?);
     let start = Instant::now();
     let mut rows = Vec::with_capacity(measured.len());
-    let (mut commits, mut exact) = (Vec::new(), Vec::new());
+    let (mut commits, mut exact, mut working_sets) = (Vec::new(), Vec::new(), Vec::new());
     for sentence in measured {
         let typed = type_sentence(&editor, &pump, sentence)?;
         exact.push(u8::from(typed.committed == sentence.gold));
         let [a, b, c, d, ..] = sha256(typed.committed.as_bytes());
         commits.push(u32::from_be_bytes([a, b, c, d]));
         rows.push(Value::Array(typed.keys));
+        working_sets.push(memory(host.0)?.WorkingSetSize);
     }
     let wall = start.elapsed();
+    working_sets.sort_unstable();
+    let memory = memory(host.0)?;
     let result = json!({
         "wall_ms": wall.as_secs_f64() * 1e3,
         "host_cpu_ms": cpu_ms(host.0)? - cpu.0,
         "app_cpu_ms": cpu_ms(app)? - cpu.1,
-        "host_memory": memory(host.0)?,
+        "host_memory": {
+            "private_bytes": memory.PrivateUsage,
+            "peak_private_bytes": memory.PeakPagefileUsage,
+            "working_set_bytes": working_sets[working_sets.len() / 2],
+            "peak_working_set_bytes": memory.PeakWorkingSetSize,
+        },
         "exact_rows": exact,
         "commit_ids": commits,
         "sentences": rows,

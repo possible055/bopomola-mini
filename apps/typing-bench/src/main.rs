@@ -8,12 +8,13 @@ fn main() {
         Some("run") => session::run(&args[1..]),
         Some("drive") => driver::drive(&args[1..]),
         _ => Err(concat!(
-            "usage: typing-bench run --dataset FILE --out DIR [--a SPEC] [--b SPEC] [--sentences N] [--rounds N]\n",
+            "usage: typing-bench run --dataset FILE --out DIR [--a SPEC] [--b SPEC]... [--sentences N] [--rounds N]\n",
             "         [--interval-ms N] [--seed N] [--profile chat|formal]\n",
             "  SPEC is a comma-separated list of backend=onednn|rust|int8, threads=1|2, asset=speed|memory and kit=DIR.\n",
             "  Anything left out keeps the product default, and kit defaults to this program's folder.\n",
             "  A kit from scripts/upstream-bench.ps1 runs upstream, which takes only asset=.\n",
-            "  With --b, the order is A B, then B A, and so on, with a new host and empty learning data for each.",
+            "  Each --b adds another build or setting to compare with A, named B, C and so on. The order is A B C, then\n",
+            "  C B A, and so on, with a new host and empty learning data for each.",
         )
         .to_string()),
     };
