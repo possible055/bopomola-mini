@@ -4,25 +4,47 @@ mod writer;
 
 use self::json::JsonObj;
 use self::sysinfo::{ProcessResources, current_tid, sample_process_resources, wall_time_ms};
-use self::writer::{WriterHandle, spawn_writer};
+use self::writer::{TraceTarget, spawn_writer};
 use bopomola_config::Settings;
 use bopomola_engine::api::{
-    PredTrace, RerankTrace, StretchTrace, TinyLmTraceStats, set_debug_trace_enabled, tinylm_kernel_name,
+    Assets, PredTrace, RerankTrace, StretchTrace, TinyLmTraceStats, set_debug_trace_enabled, tinylm_kernel_name,
 };
 use bopomola_engine::engine::AssetMode;
-use bopomola_protocol::ids::IDS;
-use bopomola_winutil::fs;
+use bopomola_engine::tinylm::RerankThreads;
+#[cfg(test)]
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::SyncSender;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::thread::JoinHandle;
+use std::time::Instant;
 
 pub use self::sysinfo::sample_thread_cpu as sample_cpu;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
-use std::time::Instant;
 
 pub struct SessionMeta<'a> {
     pub asset_mode: AssetMode,
+    pub backend: &'static str,
+    pub active_isa: &'static str,
+    pub rerank_threads: u64,
     pub settings: &'a Settings,
     pub reason: &'a str,
+}
+
+impl<'a> SessionMeta<'a> {
+    pub fn from_assets(assets: &Assets, settings: &'a Settings, reason: &'a str) -> Self {
+        let rerank_threads = match assets.rerank_threads() {
+            Some(RerankThreads::Dual) => 2,
+            _ => 1,
+        };
+        Self {
+            asset_mode: assets.mode(),
+            backend: assets.tinylm_backend().as_str(),
+            active_isa: assets.active_isa_name(),
+            rerank_threads,
+            settings,
+            reason,
+        }
+    }
 }
 
 pub struct KeyTraceEvent<'a> {
@@ -39,7 +61,6 @@ pub struct KeyTraceEvent<'a> {
     pub finalize_us: u64,
     pub total_us: u64,
     pub cpu_us: u64,
-    pub io_read_bytes_delta: u64,
     pub handled: bool,
     pub composing: bool,
     pub window: bool,
@@ -91,8 +112,6 @@ pub struct JobTraceMeta {
     pub dur_us: u64,
     pub cancel_latency_us: Option<u64>,
     pub cpu_us: u64,
-    pub io_read_bytes_delta: u64,
-    pub page_faults_delta: u64,
     pub outcome: &'static str,
 }
 
@@ -108,31 +127,44 @@ pub struct SettingsReloadTrace {
     pub debug_trace: bool,
 }
 
+struct ActiveSession {
+    join: JoinHandle<()>,
+}
+
 pub struct DebugTracer {
     enabled: AtomicBool,
     force_cli: bool,
     origin: Instant,
-    dir: Option<PathBuf>,
-    dropped: AtomicU64,
+    target: Option<TraceTarget>,
+    active_conns: Arc<AtomicU64>,
+    dropped: Arc<AtomicU64>,
     next_job_id: AtomicU64,
-    writer: Mutex<Option<WriterHandle>>,
+    tx: RwLock<Option<SyncSender<String>>>,
+    lifecycle: Mutex<Option<ActiveSession>>,
 }
 
 impl DebugTracer {
+    #[cfg(test)]
     pub fn new(dir: Option<PathBuf>, force_cli: bool) -> Self {
+        Self::with_target(dir.map(TraceTarget::Custom), force_cli, Arc::new(AtomicU64::new(0)))
+    }
+
+    pub fn new_default(force_cli: bool, active_conns: Arc<AtomicU64>) -> Self {
+        Self::with_target(Some(TraceTarget::Default), force_cli, active_conns)
+    }
+
+    fn with_target(target: Option<TraceTarget>, force_cli: bool, active_conns: Arc<AtomicU64>) -> Self {
         Self {
             enabled: AtomicBool::new(false),
             force_cli,
             origin: Instant::now(),
-            dir,
-            dropped: AtomicU64::new(0),
+            target,
+            active_conns,
+            dropped: Arc::new(AtomicU64::new(0)),
             next_job_id: AtomicU64::new(1),
-            writer: Mutex::new(None),
+            tx: RwLock::new(None),
+            lifecycle: Mutex::new(None),
         }
-    }
-
-    pub fn default_dir() -> Option<PathBuf> {
-        Some(fs::local_app_data_dir()?.join(IDS.data_dir).join("debug"))
     }
 
     #[inline]
@@ -152,14 +184,18 @@ impl DebugTracer {
 
     pub fn sync_enabled(&self, reg_enabled: bool, meta: SessionMeta<'_>) {
         let want = self.force_cli || reg_enabled;
-        let mut g = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
-        let currently_on = g.is_some();
+        let mut life = self.lifecycle.lock().unwrap_or_else(PoisonError::into_inner);
+        let currently_on = life.is_some();
         if want == currently_on {
             return;
         }
         if want {
-            let Some(dir) = self.dir.clone() else { return };
-            let Some(handle) = spawn_writer(dir) else { return };
+            let Some(target) = self.target.as_ref() else { return };
+            let Some(handle) =
+                spawn_writer(target, self.origin, Arc::clone(&self.active_conns), Arc::clone(&self.dropped))
+            else {
+                return;
+            };
             let res = sample_process_resources();
             let mut o = self.base_event("session_start", self.now_us(), "host");
             o.u64("wall_ms", wall_time_ms());
@@ -170,6 +206,9 @@ impl DebugTracer {
                 AssetMode::SpeedFirst => "speed_first",
             };
             o.str("asset_mode", asset_mode_str);
+            o.str("backend", meta.backend);
+            o.str("active_isa", meta.active_isa);
+            o.u64("threads", meta.rerank_threads);
             o.str("kernel", tinylm_kernel_name());
             o.u64("layout", u64::from(meta.settings.layout));
             o.u64("packs_mask", u64::from(meta.settings.packs_mask()));
@@ -181,32 +220,42 @@ impl DebugTracer {
             o.bool("force_cli", self.force_cli);
             o.obj("res", |r| write_resources(r, &res));
             let _ = handle.tx.try_send(o.finish());
-            *g = Some(handle);
+            {
+                let mut tx_slot = self.tx.write().unwrap_or_else(PoisonError::into_inner);
+                *tx_slot = Some(handle.tx);
+            }
+            *life = Some(ActiveSession { join: handle.join });
             self.enabled.store(true, Ordering::Release);
             set_debug_trace_enabled(true);
         } else {
-            self.enabled.store(false, Ordering::Release);
-            set_debug_trace_enabled(false);
-            let handle = g.take();
-            drop(g);
-            if let Some(handle) = handle {
-                let res = sample_process_resources();
-                let mut o = self.base_event("session_end", self.now_us(), "host");
-                o.u64("wall_ms", wall_time_ms());
-                o.str("reason", meta.reason);
-                o.u64("dropped_events", self.dropped.load(Ordering::Relaxed));
-                o.obj("res", |r| write_resources(r, &res));
-                let _ = handle.tx.try_send(o.finish());
-                drop(handle.tx);
-                let _ = handle.join.join();
-            }
+            self.stop_locked(&mut life, meta.reason);
+        }
+    }
+
+    fn stop_locked(&self, life: &mut Option<ActiveSession>, reason: &str) {
+        self.enabled.store(false, Ordering::Release);
+        set_debug_trace_enabled(false);
+        let tx = { self.tx.write().unwrap_or_else(PoisonError::into_inner).take() };
+        let session = life.take();
+        if let Some(tx) = tx {
+            let res = sample_process_resources();
+            let mut o = self.base_event("session_end", self.now_us(), "host");
+            o.u64("wall_ms", wall_time_ms());
+            o.str("reason", reason);
+            o.u64("dropped_events", self.dropped.load(Ordering::Relaxed));
+            o.obj("res", |r| write_resources(r, &res));
+            let _ = tx.try_send(o.finish());
+            drop(tx);
+        }
+        if let Some(session) = session {
+            let _ = session.join.join();
         }
     }
 
     fn emit(&self, line: String) {
-        let g = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(h) = g.as_ref() else { return };
-        if h.tx.try_send(line).is_err() {
+        let g = self.tx.read().unwrap_or_else(PoisonError::into_inner);
+        let Some(tx) = g.as_ref() else { return };
+        if tx.try_send(line).is_err() {
             self.dropped.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -230,7 +279,7 @@ impl DebugTracer {
         if !self.is_enabled() {
             return;
         }
-        let mut o = self.base_event("startup_load", 0, "host");
+        let mut o = self.base_event("startup_load", self.now_us(), "host");
         o.u64("assets_load_us", assets_load_us);
         o.u64("service_init_us", service_init_us);
         o.u64("dur_us", assets_load_us + service_init_us);
@@ -269,7 +318,6 @@ impl DebugTracer {
         o.u64("finalize_us", e.finalize_us);
         o.u64("dur_us", e.total_us);
         o.u64("cpu_us", e.cpu_us);
-        o.u64("io_read_bytes_delta", e.io_read_bytes_delta);
         o.bool("handled", e.handled);
         o.bool("composing", e.composing);
         o.bool("window", e.window);
@@ -416,32 +464,13 @@ impl DebugTracer {
         o.obj("res_after", |r| write_resources(r, &after));
         self.emit(o.finish());
     }
-
-    pub fn record_resource_sample(&self, active_conns: u64) {
-        if !self.is_enabled() {
-            return;
-        }
-        let res = sample_process_resources();
-        let mut o = self.base_event("resource_sample", self.now_us(), "sampler");
-        o.u64("wall_ms", wall_time_ms());
-        o.u64("active_conns", active_conns);
-        o.u64("dropped_events", self.dropped.load(Ordering::Relaxed));
-        o.obj("res", |r| write_resources(r, &res));
-        self.emit(o.finish());
-    }
 }
 
 impl Drop for DebugTracer {
     fn drop(&mut self) {
-        let handle = {
-            let mut g = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
-            g.take()
-        };
-        if let Some(h) = handle {
-            self.enabled.store(false, Ordering::Release);
-            set_debug_trace_enabled(false);
-            drop(h.tx);
-            let _ = h.join.join();
+        let mut life = self.lifecycle.lock().unwrap_or_else(PoisonError::into_inner);
+        if life.is_some() {
+            self.stop_locked(&mut life, "shutdown");
         }
     }
 }
@@ -458,8 +487,6 @@ fn write_job_meta(o: &mut JsonObj, meta: &JobTraceMeta) {
         o.u64("cancel_latency_us", latency);
     }
     o.u64("cpu_us", meta.cpu_us);
-    o.u64("io_read_bytes_delta", meta.io_read_bytes_delta);
-    o.u64("page_faults_delta", meta.page_faults_delta);
     o.str("outcome", meta.outcome);
 }
 
@@ -503,6 +530,8 @@ fn write_tinylm(o: &mut JsonObj, s: &TinyLmTraceStats) {
     o.u64("pass3_logits_us", s.pass3_logits_us);
     o.u64("linear_gemm_us", s.linear_gemm_us);
     o.u64("linear_gemm_calls", u64::from(s.linear_gemm_calls));
+    o.u64("dual_linear_calls", u64::from(s.dual_linear_calls));
+    o.u64("dual_logits_calls", u64::from(s.dual_logits_calls));
     o.u64("linear_q8_read_us", s.linear_q8_read_us);
     o.u64("linear_q8_read_bytes", s.linear_q8_read_bytes);
     o.u64("attn_us", s.attn_us);
@@ -514,7 +543,7 @@ fn write_tinylm(o: &mut JsonObj, s: &TinyLmTraceStats) {
     o.u64("softmax_us", s.softmax_us);
 }
 
-fn write_resources(o: &mut JsonObj, r: &ProcessResources) {
+pub(super) fn write_resources(o: &mut JsonObj, r: &ProcessResources) {
     o.u64("working_set_bytes", r.working_set_bytes);
     o.u64("peak_working_set_bytes", r.peak_working_set_bytes);
     o.u64("private_bytes", r.private_bytes);

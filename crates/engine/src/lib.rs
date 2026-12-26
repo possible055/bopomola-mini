@@ -7,6 +7,7 @@ pub mod learn;
 pub mod lexicon;
 pub mod lm;
 pub(crate) mod predict;
+pub mod script;
 pub(crate) mod storage;
 pub mod tinylm;
 

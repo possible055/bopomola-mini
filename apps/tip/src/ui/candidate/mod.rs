@@ -85,13 +85,26 @@ pub type ActionCb = Rc<dyn Fn(CandAction)>;
 /// Presents `v` through `ITfUIElementMgr` (when `selected.is_some()`) and/or the DLL's D2D popup,
 /// strictly outside any edit session (W8-04, W8-07).
 pub fn present_ui(mgr: Option<&ITfUIElementMgr>, v: Show, on_action: Option<ActionCb>) -> Option<Show> {
+    present_with_result(mgr, v, on_action).0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Presented {
+    D2d,
+    Tsf,
+}
+
+pub(crate) fn present_with_result(
+    mgr: Option<&ITfUIElementMgr>,
+    v: Show,
+    on_action: Option<ActionCb>,
+) -> (Option<Show>, Option<Presented>) {
     uielem::bump_hide_gen_and_cancel();
     if let Some(sel) = v.selected {
         match uielem::update_or_begin(mgr, &v.items, sel, v.columns, v.doc_mgr.clone()) {
             uielem::Decision::HostDraws => {
                 hide_d2d_only();
-                drop(v);
-                return None;
+                return (None, Some(Presented::Tsf));
             }
             uielem::Decision::DrawD2D => {}
         }
@@ -99,12 +112,8 @@ pub fn present_ui(mgr: Option<&ITfUIElementMgr>, v: Show, on_action: Option<Acti
         uielem::end_active();
     }
     let drawn = show_with_action(&v, on_action);
-    if v.needs_layout_retry && (drawn || v.rect.is_none()) {
-        Some(v)
-    } else {
-        drop(v);
-        None
-    }
+    let retry = v.needs_layout_retry && (drawn || v.rect.is_none());
+    (retry.then_some(v), drawn.then_some(Presented::D2d))
 }
 
 /// Draws `v` directly in the D2D popup window without an action callback (used by tests).

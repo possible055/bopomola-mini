@@ -354,8 +354,10 @@ pub fn run(launch: Launch, force_debug_trace: bool) -> ! {
             bopomola_config::Settings::default()
         }
     };
-    let tracer = Arc::new(DebugTracer::new(DebugTracer::default_dir(), force_debug_trace));
-    let res_before_load = sample_process_resources();
+    let active_conns = Arc::new(AtomicU64::new(0));
+    let tracer = Arc::new(DebugTracer::new_default(force_debug_trace, Arc::clone(&active_conns)));
+    let trace_startup = force_debug_trace || initial.debug_trace;
+    let res_before_load = trace_startup.then(sample_process_resources);
     let t_assets = Instant::now();
     let onednn_dll = dir.join("dnnl.dll");
     let cache = if initial.inference_backend == 2 { learn_lock::cache_dir() } else { None };
@@ -399,11 +401,12 @@ pub fn run(launch: Launch, force_debug_trace: bool) -> ! {
         .unwrap_or_else(|e| exit_load("InputService", e)),
     );
     let service_init_us = t_svc.elapsed().as_micros() as u64;
-    if tracer.is_enabled() {
-        tracer.record_startup(assets_load_us, service_init_us, res_before_load, sample_process_resources());
+    if let Some(before) = res_before_load
+        && tracer.is_enabled()
+    {
+        tracer.record_startup(assets_load_us, service_init_us, before, sample_process_resources());
     }
 
-    let active_conns = Arc::new(AtomicU64::new(0));
     if !start(&name, &sid, MAX_INSTANCES, me, Arc::clone(&service), Arc::clone(&active_conns)) {
         exit(EXIT_PIPE);
     }
@@ -413,21 +416,9 @@ pub fn run(launch: Launch, force_debug_trace: bool) -> ! {
         guard::run((), || svc_watch.on_settings_changed());
     }));
 
-    spawn_resource_sampler(Arc::clone(&tracer), Arc::clone(&active_conns));
     trim_process_working_set();
     spawn_prefetch_models(dir, initial.profile_mode);
     run_memory_trim_loop(&service);
-}
-
-fn spawn_resource_sampler(tracer: Arc<DebugTracer>, active_conns: Arc<AtomicU64>) {
-    let _ = std::thread::Builder::new().name("bopomola-mini-sampler".into()).spawn(move || {
-        loop {
-            std::thread::sleep(Duration::from_secs(5));
-            if tracer.is_enabled() {
-                tracer.record_resource_sample(active_conns.load(Ordering::Relaxed));
-            }
-        }
-    });
 }
 
 fn run_memory_trim_loop(service: &InputService) -> ! {

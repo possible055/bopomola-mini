@@ -42,8 +42,7 @@ pub fn now_secs() -> u64 {
 /// Connection identifier assigned by the transport layer.
 pub type ConnId = u64;
 
-/// How long Enter waits for an in-flight semantic rerank before committing what is on screen.
-const ENTER_RERANK_WAIT: Duration = Duration::from_millis(100);
+const KEY_RERANK_WAIT: Duration = Duration::from_millis(100);
 /// Minimum gap between host menu write actions (WIN-W12 S7).
 const MENU_WRITE_MIN_GAP: Duration = Duration::from_millis(150);
 
@@ -206,10 +205,7 @@ impl InputService {
                 Settings::default()
             }
         };
-        tracer.sync_enabled(
-            settings.debug_trace,
-            SessionMeta { asset_mode: assets.mode(), settings: &settings, reason: "startup" },
-        );
+        tracer.sync_enabled(settings.debug_trace, SessionMeta::from_assets(&assets, &settings, "startup"));
         let shuangpin = resolve_shuangpin(&settings, shuangpin_loader.as_deref());
         let (build, live, mut client_config) =
             config::map_settings(&settings, shuangpin, Profile::Formal, 1, 0, LEARNING_STATUS_UNAVAILABLE);
@@ -296,9 +292,9 @@ impl InputService {
     /// while the engine is busy or composing.
     pub fn trim_memory(&self, low_memory: bool) -> bool {
         let trace_on = self.tracer.is_enabled();
+        let res_before = trace_on.then(sample_process_resources);
         let start_ts_us = if trace_on { self.tracer.now_us() } else { 0 };
         let t0 = trace_on.then(Instant::now);
-        let res_before = trace_on.then(sample_process_resources);
         let displaced = {
             let mut slot = match self.slot.try_lock() {
                 Ok(g) => g,
@@ -313,15 +309,9 @@ impl InputService {
         };
         drop(displaced);
         if let (Some(t), Some(before)) = (t0, res_before) {
+            let dur_us = t.elapsed().as_micros() as u64;
             let after = sample_process_resources();
-            self.tracer.record_memory_trim(
-                start_ts_us,
-                t.elapsed().as_micros() as u64,
-                low_memory,
-                true,
-                before,
-                after,
-            );
+            self.tracer.record_memory_trim(start_ts_us, dur_us, low_memory, true, before, after);
         }
         true
     }
@@ -522,10 +512,9 @@ impl InputService {
     ) -> Out {
         self.touch_activity();
         let trace_on = self.tracer.is_enabled();
+        let cpu0 = trace_on.then(sample_cpu);
         let start_ts_us = if trace_on { self.tracer.now_us() } else { 0 };
         let t_total = trace_on.then(Instant::now);
-        let cpu0 = trace_on.then(sample_cpu);
-        let res0 = trace_on.then(sample_process_resources);
         let (cfg_gen, space_behavior) = {
             let g = self.config.read().unwrap_or_else(PoisonError::into_inner);
             (g.config_gen, g.settings.space_behavior)
@@ -542,6 +531,7 @@ impl InputService {
                 } else {
                     !slot.window
                         && (core_key.kind == KeyKind::Enter
+                            || (core_key.kind == KeyKind::Tab && core_key.modifiers == 0 && slot.engine.pred_pending())
                             || (core_key.kind == KeyKind::Space
                                 && core_key.modifiers == 0
                                 && slot.space_commits_ready
@@ -655,7 +645,6 @@ impl InputService {
                     finalize_us,
                     t_total,
                     cpu0,
-                    res0,
                     rerank_queued,
                     pred_queued,
                     composing_after,
@@ -678,9 +667,9 @@ impl InputService {
     fn handle_pick(&self, me: Owner, index: u32, allow_learning: bool, auth: &ConnAuth) -> Out {
         self.touch_activity();
         let trace_on = self.tracer.is_enabled();
+        let cpu0 = trace_on.then(sample_cpu);
         let start_ts_us = if trace_on { self.tracer.now_us() } else { 0 };
         let t0 = trace_on.then(Instant::now);
-        let cpu0 = trace_on.then(sample_cpu);
         let cfg_gen = self.config.read().unwrap_or_else(PoisonError::into_inner).config_gen;
         let (displaced, promoted, composing);
         let mut out = {
@@ -715,9 +704,9 @@ impl InputService {
     fn handle_page(&self, me: Owner, delta: i8, auth: &ConnAuth) -> Out {
         self.touch_activity();
         let trace_on = self.tracer.is_enabled();
+        let cpu0 = trace_on.then(sample_cpu);
         let start_ts_us = if trace_on { self.tracer.now_us() } else { 0 };
         let t0 = trace_on.then(Instant::now);
-        let cpu0 = trace_on.then(sample_cpu);
         let cfg_gen = self.config.read().unwrap_or_else(PoisonError::into_inner).config_gen;
         let (displaced, promoted, composing);
         let mut out = {
@@ -752,9 +741,9 @@ impl InputService {
     fn handle_set_ascii(&self, me: Owner, on: bool, allow_learning: bool, auth: &ConnAuth) -> Out {
         self.touch_activity();
         let trace_on = self.tracer.is_enabled();
+        let cpu0 = trace_on.then(sample_cpu);
         let start_ts_us = if trace_on { self.tracer.now_us() } else { 0 };
         let t0 = trace_on.then(Instant::now);
-        let cpu0 = trace_on.then(sample_cpu);
         let cfg_gen = self.config.read().unwrap_or_else(PoisonError::into_inner).config_gen;
         let (displaced, promoted, composing);
         let mut out = {
@@ -831,7 +820,11 @@ impl InputService {
         let mut apply_us = 0u64;
         let mut applied_kind = "none";
         for worker in [&self.rerank_worker, &self.pred_worker] {
-            let Some(result) = worker.take_done(me) else { continue };
+            if !worker.pending(me) {
+                continue;
+            }
+            // A pending rerank can change the text the prediction was computed from.
+            let Some(result) = worker.take_done(me) else { break };
             applied_kind = match &result {
                 JobResult::Rerank(_) => "rerank",
                 JobResult::Predict(_) => "predict",
@@ -906,7 +899,7 @@ impl InputService {
         if !self.rerank_worker.pending(me) {
             return (false, false);
         }
-        let timed_out = self.rerank_worker.wait_until_ready(me, ENTER_RERANK_WAIT);
+        let timed_out = self.rerank_worker.wait_until_ready(me, KEY_RERANK_WAIT);
         let mut applied = false;
         if let Some(result) = self.rerank_worker.take_done(me) {
             let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);

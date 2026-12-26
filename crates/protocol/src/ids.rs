@@ -59,6 +59,9 @@ pub struct Ids {
     pub settings_exe: &'static str,
 }
 
+/// Benchmark builds use their own pipe, settings and data, so a run never reaches the installed host or the user's learning.
+pub const BENCH_BUILD: bool = cfg!(feature = "bench-identity");
+
 /// The single identity of BopoMola Mini.
 /// All 5 GUIDs were generated with PowerShell `[guid]::NewGuid()`.
 pub const IDS: Ids = Ids {
@@ -68,9 +71,9 @@ pub const IDS: Ids = Ids {
     display_attr_active: 0x5daccff3_ce91_4e01_b98f_caa6dd9fd11f,
     ui_element_cand: 0x57921c2c_6a54_4335_8cf4_e6e41533e230,
     profile_name: "善解 Mini",
-    pipe_prefix: "bopomola-mini-",
-    settings_key: r"Software\BopoMolaMini",
-    data_dir: "BopoMolaMini",
+    pipe_prefix: if BENCH_BUILD { "bopomola-bench-" } else { "bopomola-mini-" },
+    settings_key: if BENCH_BUILD { r"Software\BopoMolaMiniBench" } else { r"Software\BopoMolaMini" },
+    data_dir: if BENCH_BUILD { "BopoMolaMiniBench" } else { "BopoMolaMini" },
     host_exe: "bopomola-mini-host.exe",
     tip_dll: "bopomola_mini_tip.dll",
     tip32_dll: "bopomola_mini_tip32.dll",

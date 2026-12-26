@@ -1,0 +1,396 @@
+use crate::driver::cpu_ms;
+use crate::plan::Plan;
+use bopomola_config::{RegistryStore, SettingKey, Settings, SettingsStore};
+use bopomola_engine::eval::sha256_hex;
+use bopomola_engine::script::Script;
+use bopomola_protocol::ids::IDS;
+use bopomola_winutil::{fs as winfs, token};
+use serde_json::{Map, Value, json};
+use std::fs;
+use std::os::windows::io::AsRawHandle;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::HANDLE;
+use windows::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_LIMIT_INFORMATION,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
+};
+use windows::Win32::System::Pipes::WaitNamedPipeW;
+use windows::Win32::System::Threading::{CREATE_NO_WINDOW, GetCurrentProcess};
+use windows::core::{HSTRING, PCWSTR};
+
+const HOST_START: Duration = Duration::from_secs(60);
+const TRACE_END: Duration = Duration::from_secs(5);
+/// Upstream's host opens its pipe before it loads its data, so a host is ready once it has used no CPU time for this long.
+const HOST_IDLE: Duration = Duration::from_secs(1);
+/// Settings an arm may vary, reported apart from the settings that both arms share.
+const FACTORS: [SettingKey; 3] = [SettingKey::InferenceBackend, SettingKey::RerankThreadMode, SettingKey::AssetMode];
+
+/// Where a build keeps what a run touches. Both are benchmark identities, apart from any installed product.
+struct Product {
+    /// `None` for BopoMola Mini.
+    engine: Option<&'static str>,
+    clsid: u128,
+    host_exe: &'static str,
+    tip_dll: &'static str,
+    pipe_prefix: &'static str,
+    settings_key: &'static str,
+    data_dir: &'static str,
+}
+
+const MINI: Product = Product {
+    engine: None,
+    clsid: IDS.clsid,
+    host_exe: IDS.host_exe,
+    tip_dll: IDS.tip_dll,
+    pipe_prefix: IDS.pipe_prefix,
+    settings_key: IDS.settings_key,
+    data_dir: IDS.data_dir,
+};
+
+/// The identity that `apps/upstream-bench/typing-bench.patch` gives upstream's development build.
+const UPSTREAM: Product = Product {
+    engine: Some("upstream"),
+    clsid: 0x3e71b7b0_e549_4c6e_b73b_36ddce57fb30,
+    host_exe: "shanjie-host.exe",
+    tip_dll: "shanjie_tip.dll",
+    pipe_prefix: "shanjie-bench-",
+    settings_key: r"Software\shanjie-bench",
+    data_dir: "shanjie-bench",
+};
+
+struct Arm {
+    name: char,
+    product: &'static Product,
+    kit: PathBuf,
+    settings: Settings,
+    build_sha256: String,
+}
+
+impl Arm {
+    fn parse(name: char, spec: &str, kit: &Path, profile: u8) -> Result<Self, String> {
+        let mut settings = Settings { profile_mode: profile, debug_trace: true, ..Settings::default() };
+        let mut kit = kit.to_path_buf();
+        let mut mini_only = None;
+        for part in spec.split(',').filter(|p| !p.is_empty()) {
+            if part.starts_with("backend=") || part.starts_with("threads=") {
+                mini_only = Some(part);
+            }
+            match part.split_once('=') {
+                Some(("backend", "onednn")) => settings.inference_backend = 0,
+                Some(("backend", "rust" | "plain")) => settings.inference_backend = 1,
+                Some(("backend", "int8")) => settings.inference_backend = 2,
+                Some(("threads", "1")) => settings.rerank_thread_mode = 0,
+                Some(("threads", "2")) => settings.rerank_thread_mode = 1,
+                Some(("asset", "memory")) => settings.asset_mode = 0,
+                Some(("asset", "speed")) => settings.asset_mode = 1,
+                Some(("kit", dir)) => kit = std::path::absolute(dir).map_err(|e| format!("kit {dir:?}: {e}"))?,
+                _ => return Err(format!("invalid setting {part:?} for --{name}")),
+            }
+        }
+        let product = if kit.join(UPSTREAM.host_exe).is_file() { &UPSTREAM } else { &MINI };
+        if product.engine.is_some() {
+            if let Some(part) = mini_only {
+                return Err(format!("upstream has no {part:?} setting"));
+            }
+            settings.inference_backend = 1;
+            // Upstream's default. An asset= in the spec replaces it.
+            if !spec.contains("asset=") {
+                settings.asset_mode = 0;
+            }
+        }
+        let mut build = Vec::new();
+        for file in [product.host_exe, product.tip_dll] {
+            let path = kit.join(file);
+            let bytes = fs::read(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+            let mark = product.pipe_prefix.as_bytes();
+            if !bytes.windows(mark.len()).any(|w| w == mark) {
+                return Err(format!("{} is not a benchmark build and could reach your own data", path.display()));
+            }
+            build.push(sha256_hex(&bytes));
+        }
+        Ok(Self { name, product, kit, settings, build_sha256: sha256_hex(build.concat().as_bytes()) })
+    }
+
+    fn pipe(&self, sid: &str, session: u32) -> HSTRING {
+        HSTRING::from(bopomola_protocol::pipe_name(sid, session).replace(IDS.pipe_prefix, self.product.pipe_prefix))
+    }
+
+    fn write_setting(&self, key: SettingKey, value: u32) -> Result<(), String> {
+        RegistryStore::new(self.product.settings_key).write(key, value).map_err(|e| format!("write settings: {e:?}"))
+    }
+
+    fn backend(&self) -> &'static str {
+        match self.settings.inference_backend {
+            1 => "plain",
+            2 => "int8",
+            _ => "onednn",
+        }
+    }
+}
+
+/// Ends the host and the typing process with this one, even if it is closed early.
+fn end_children_with_this_process() -> windows::core::Result<()> {
+    let info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+        BasicLimitInformation: JOBOBJECT_BASIC_LIMIT_INFORMATION {
+            LimitFlags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    // SAFETY: a new job with a matching information class and size. Its only handle stays open until this process ends.
+    unsafe {
+        let job = CreateJobObjectW(None, PCWSTR::null())?;
+        SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            (&raw const info).cast(),
+            size_of_val(&info) as u32,
+        )?;
+        AssignProcessToJobObject(job, GetCurrentProcess())
+    }
+}
+
+struct Host<'a> {
+    arm: &'a Arm,
+    child: Child,
+    trace: PathBuf,
+}
+
+impl Drop for Host<'_> {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl<'a> Host<'a> {
+    fn start(arm: &'a Arm, user: &User) -> Result<Self, String> {
+        let pipe = &arm.pipe(&user.sid, user.session);
+        let data = user.data.join(arm.product.data_dir);
+        // SAFETY: a NUL-terminated name. Waiting does not connect.
+        let listening = |ms| unsafe { WaitNamedPipeW(pipe, ms) }.as_bool();
+        if listening(1) {
+            return Err("another benchmark host is already running".into());
+        }
+        SettingKey::ALL.into_iter().try_for_each(|key| arm.write_setting(key, arm.settings.get(key)))?;
+        let learning = data.join("learning");
+        match fs::remove_dir_all(&learning) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("clear {}: {e}", learning.display()));
+            }
+            _ => {}
+        }
+        let exe = arm.kit.join(arm.product.host_exe);
+        let child = Command::new(&exe)
+            .arg("--resident")
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .spawn()
+            .map_err(|e| format!("start {}: {e}", exe.display()))?;
+        let mut host = Self { arm, child, trace: data.join("debug") };
+        let start = Instant::now();
+        while !listening(50) {
+            if let Some(status) = host.child.try_wait().map_err(|e| format!("host: {e}"))? {
+                return Err(format!("the host ended early: {status}"));
+            }
+            if start.elapsed() > HOST_START {
+                return Err("the host did not open the benchmark pipe".into());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let process = HANDLE(host.child.as_raw_handle());
+        let (mut used, mut since) = (cpu_ms(process)?, Instant::now());
+        while since.elapsed() < HOST_IDLE {
+            if start.elapsed() > HOST_START {
+                return Err("the host did not finish loading".into());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            let now = cpu_ms(process)?;
+            if now > used {
+                (used, since) = (now, Instant::now());
+            }
+        }
+        Ok(host)
+    }
+
+    /// Turns tracing off so the host writes the end of its trace, then ends the host and returns the trace files.
+    fn finish(self) -> Result<Vec<PathBuf>, String> {
+        if !self.arm.settings.debug_trace {
+            return Ok(Vec::new());
+        }
+        self.arm.write_setting(SettingKey::DebugTrace, 0)?;
+        let mark = format!("-pid{}-", self.child.id());
+        let start = Instant::now();
+        loop {
+            let mut files: Vec<PathBuf> = fs::read_dir(&self.trace)
+                .map_err(|e| format!("read {}: {e}", self.trace.display()))?
+                .filter_map(|entry| Some(entry.ok()?.path()))
+                .filter(|path| path.to_string_lossy().contains(&mark))
+                .collect();
+            files.sort();
+            let ended = files.last().is_some_and(|last| {
+                fs::read_to_string(last)
+                    .is_ok_and(|text| text.lines().next_back().is_some_and(|l| l.contains("\"session_end\"")))
+            });
+            if ended {
+                return Ok(files);
+            }
+            if start.elapsed() > TRACE_END {
+                return Err("the host did not finish its trace".into());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+fn cpu_brand() -> String {
+    let mut bytes = Vec::with_capacity(48);
+    for leaf in 0x8000_0002u32..=0x8000_0004 {
+        let r = std::arch::x86_64::__cpuid(leaf);
+        bytes.extend([r.eax, r.ebx, r.ecx, r.edx].into_iter().flat_map(u32::to_le_bytes));
+    }
+    String::from_utf8_lossy(&bytes).trim_matches(['\0', ' ']).to_string()
+}
+
+/// Whose settings, pipe and data folder a run uses.
+struct User {
+    sid: String,
+    session: u32,
+    data: PathBuf,
+}
+
+fn run_cell(arm: &Arm, plan: &Plan, script: &Script, user: &User, out: &Path) -> Result<(), String> {
+    let host = Host::start(arm, user)?;
+    let typed = out.with_extension("typed.tmp");
+    let status = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+        .arg("drive")
+        .args(plan.args())
+        .arg("--dll")
+        .arg(arm.kit.join(arm.product.tip_dll))
+        .args(["--clsid", &arm.product.clsid.to_string(), "--host-pid", &host.child.id().to_string(), "--out"])
+        .arg(&typed)
+        .status()
+        .map_err(|e| format!("start typing: {e}"))?;
+    if !status.success() {
+        return Err(format!("typing failed: {status}"));
+    }
+    let traces = host.finish()?;
+    let text = fs::read_to_string(&typed).map_err(|e| format!("read {}: {e}", typed.display()))?;
+    let measured: Value = serde_json::from_str(&text).map_err(|e| format!("typing result: {e}"))?;
+    fs::remove_file(&typed).map_err(|e| format!("remove {}: {e}", typed.display()))?;
+
+    let mut trace_names = Vec::new();
+    for (i, file) in traces.iter().enumerate() {
+        let copy = out.with_extension(format!("trace-{i:03}.jsonl"));
+        fs::copy(file, &copy).map_err(|e| format!("copy {}: {e}", file.display()))?;
+        trace_names.push(copy.file_name().unwrap_or_default().to_string_lossy().into_owned());
+    }
+    let settings: Map<String, Value> = SettingKey::ALL
+        .into_iter()
+        .filter(|key| !FACTORS.contains(key))
+        .map(|key| (key.reg_name().to_string(), arm.settings.get(key).into()))
+        .collect();
+    let model = |file: &str| fs::read(arm.kit.join("data/lm").join(file)).map(|b| sha256_hex(&b)).ok();
+    let brand = cpu_brand();
+    let doc = json!({
+        "schema_version": 2,
+        "kind": "typing_session",
+        "measurement": "application",
+        "arm": arm.name.to_string(),
+        "host": {"cpu_brand": brand, "cpu_slug": brand},
+        "artifacts": {
+            "build_sha256": arm.build_sha256,
+            "dataset_name": script.name,
+            "dataset_sha256": script.dataset_sha256,
+            "script_sha256": script.sha256,
+            "script_rows": script.rows.len(),
+            "tinylm_sha256": model("tinylm.sjtl"),
+            "bigram_sha256": model("bigram.sjlm"),
+        },
+        "config": {
+            "engine": arm.product.engine,
+            "backend": arm.backend(),
+            "threads": u32::from(arm.settings.rerank_thread_mode) + 1,
+            "asset_mode": if arm.settings.asset_mode == 0 { "memory" } else { "speed" },
+            "profile": if arm.settings.profile_mode == 2 { "formal" } else { "chat" },
+            "pred": if arm.settings.prediction { "on" } else { "off" },
+            "rerank_mode": "each",
+            "pace": plan.pace(),
+            "settings": settings,
+        },
+        "typed": measured,
+        "traces": trace_names,
+    });
+    let text = serde_json::to_string(&doc).map_err(|e| e.to_string())?;
+    fs::write(out, text).map_err(|e| format!("write {}: {e}", out.display()))
+}
+
+pub fn run(args: &[String]) -> Result<(), String> {
+    let mut plan = Plan { dataset: PathBuf::new(), sentences: Some(24), interval_ms: 240, seed: 1 };
+    let mut specs = [Some(String::new()), None];
+    let (mut rounds, mut profile, mut out) = (2usize, 1u8, None);
+    let mut it = args.iter();
+    while let Some(name) = it.next() {
+        let value = it.next().ok_or_else(|| format!("missing value for {name}"))?;
+        match name.as_str() {
+            "--a" => specs[0] = Some(value.clone()),
+            "--b" => specs[1] = Some(value.clone()),
+            "--rounds" => rounds = value.parse().ok().filter(|&n| n > 0).ok_or("invalid --rounds")?,
+            "--profile" => {
+                profile = match value.as_str() {
+                    "chat" => 1,
+                    "formal" => 2,
+                    _ => return Err(format!("invalid --profile {value:?}")),
+                }
+            }
+            "--out" => out = Some(PathBuf::from(value)),
+            _ if plan.option(name, value)? => {}
+            other => return Err(format!("unknown run option: {other}")),
+        }
+    }
+    let out = out.ok_or("missing --out")?;
+    let script = plan.script()?;
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    let kit = exe.parent().ok_or("this program has no folder")?;
+    let mut arms = Vec::new();
+    for (name, spec) in ['a', 'b'].into_iter().zip(&specs) {
+        if let Some(spec) = spec {
+            arms.push(Arm::parse(name, spec, kit, profile)?);
+        }
+    }
+    // Upstream has no such trace, and writing one would slow only the Mini runs.
+    if arms.iter().any(|arm| arm.product.engine.is_some()) {
+        arms.iter_mut().for_each(|arm| arm.settings.debug_trace = false);
+    }
+    let facts = token::process_facts().ok_or("cannot read this process's token")?;
+    let sid = token::sid_string(&facts.user).ok_or("cannot read the user SID")?;
+    let data = winfs::local_app_data_dir().ok_or("no local application data folder")?;
+    let user = User { sid, session: facts.session, data };
+    fs::create_dir_all(&out).map_err(|e| format!("create {}: {e}", out.display()))?;
+    if fs::read_dir(&out).is_ok_and(|mut dir| dir.next().is_some()) {
+        return Err(format!("{} is not empty", out.display()));
+    }
+    end_children_with_this_process().map_err(|e| format!("job: {e}"))?;
+
+    // The first INT8 start builds a cache, which would count towards that host's memory.
+    if let Some(arm) = arms.iter().find(|arm| arm.backend() == "int8") {
+        eprintln!("[typing] preparing the int8 cache");
+        drop(Host::start(arm, &user)?);
+    }
+    let total = rounds * arms.len();
+    let mut done = 0;
+    for round in 0..rounds {
+        if round > 0 {
+            arms.reverse();
+        }
+        for arm in &arms {
+            done += 1;
+            eprintln!("[typing] {done}/{total}: {} ({} sentences)", arm.name, script.rows.len());
+            let file = out.join(format!("cell-{done:02}-{}.json", arm.name));
+            run_cell(arm, &plan, &script, &user, &file)?;
+        }
+    }
+    Ok(())
+}

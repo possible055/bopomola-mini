@@ -1,6 +1,6 @@
 use super::InputService;
 use super::rerank::Owner;
-use crate::debug_trace::sysinfo::{ProcessResources, ThreadCpu, sample_process_resources};
+use crate::debug_trace::sysinfo::ThreadCpu;
 use crate::debug_trace::{ActionTraceEvent, KeyTraceEvent, PollTraceEvent, sample_cpu};
 use bopomola_engine::lm::Profile;
 use bopomola_protocol::Out;
@@ -17,7 +17,6 @@ pub(super) struct KeyTimings {
     pub finalize_us: u64,
     pub t_total: Option<Instant>,
     pub cpu0: Option<ThreadCpu>,
-    pub res0: Option<ProcessResources>,
     pub rerank_queued: bool,
     pub pred_queued: bool,
     pub composing_after: bool,
@@ -35,8 +34,6 @@ impl InputService {
     ) {
         let total_us = tm.t_total.map_or(0, |t| t.elapsed().as_micros() as u64);
         let cpu_us = tm.cpu0.map_or(0, |c0| sample_cpu().delta_total_us(c0));
-        let io_read_bytes_delta =
-            tm.res0.map_or(0, |r0| sample_process_resources().io_read_bytes.saturating_sub(r0.io_read_bytes));
         self.tracer.record_key(&KeyTraceEvent {
             conn: me.conn,
             ctx: me.ctx,
@@ -51,7 +48,6 @@ impl InputService {
             finalize_us: tm.finalize_us,
             total_us,
             cpu_us,
-            io_read_bytes_delta,
             handled: out.handled,
             composing: tm.composing_after,
             window: tm.window_after,

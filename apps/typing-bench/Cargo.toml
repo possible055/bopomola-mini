@@ -1,0 +1,41 @@
+[package]
+name = "bopomola-typing-bench"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# Types the bench script through the real text service and host. Never installed: scripts/typing-bench.ps1 builds the
+# tool, the DLL and the host together with `bench-identity`, so all three use the benchmark pipe, settings and data.
+
+[features]
+bench-identity = ["bopomola-protocol/bench-identity"]
+
+[[bin]]
+name = "typing-bench"
+path = "src/main.rs"
+required-features = ["bench-identity"]
+
+[dependencies]
+bopomola-config = { path = "../../crates/config" }
+bopomola-engine = { path = "../../crates/engine" }
+bopomola-protocol = { path = "../../crates/protocol" }
+bopomola-winutil = { path = "../../crates/winutil" }
+serde_json = "1"
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_Pipes",
+    "Win32_System_ProcessStatus",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_TextServices",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows-core = "0.62"

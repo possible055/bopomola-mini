@@ -1,4 +1,5 @@
-use crate::{json::JsonObj, percentile_f64};
+use crate::json::JsonObj;
+use crate::measure::percentile;
 use bopomola_engine::api::RerankTrace;
 use bopomola_engine::engine::RerankJob;
 use bopomola_engine::eval::{sha256, sha256_hex};
@@ -8,51 +9,6 @@ use std::path::Path;
 
 type Digest = [u8; 32];
 const REF_MAGIC: &[u8; 8] = b"SJBR0002";
-
-#[derive(Default)]
-pub(super) struct Accuracy {
-    rows: usize,
-    exact_matches: usize,
-    char_errors: usize,
-    gold_chars: usize,
-}
-
-impl Accuracy {
-    pub(super) fn observe(&mut self, actual: &str, expected: &str) {
-        self.rows += 1;
-        self.gold_chars += expected.chars().count();
-        if actual == expected {
-            self.exact_matches += 1;
-        } else {
-            self.char_errors += edit_distance(actual, expected);
-        }
-    }
-
-    pub(super) fn to_json(&self) -> JsonObj {
-        JsonObj::new()
-            .usize("rows", self.rows)
-            .usize("exact_matches", self.exact_matches)
-            .f64("exact_rate", self.exact_matches as f64 / self.rows as f64)
-            .usize("char_errors", self.char_errors)
-            .usize("gold_chars", self.gold_chars)
-            .f64("cer", self.char_errors as f64 / self.gold_chars as f64)
-    }
-}
-
-fn edit_distance(actual: &str, expected: &str) -> usize {
-    let expected: Vec<_> = expected.chars().collect();
-    let mut row: Vec<_> = (0..=expected.len()).collect();
-    for (i, actual) in actual.chars().enumerate() {
-        let mut diagonal = row[0];
-        row[0] = i + 1;
-        for (j, &expected) in expected.iter().enumerate() {
-            let above = row[j + 1];
-            row[j + 1] = (above + 1).min(row[j] + 1).min(diagonal + usize::from(actual != expected));
-            diagonal = above;
-        }
-    }
-    row[expected.len()]
-}
 
 struct RefStretch {
     span: u32,
@@ -341,7 +297,7 @@ pub(super) fn compare_correctness(cur: &RefSnapshot, base: Option<&RefSnapshot>)
 
     let mut comparison = Comparison::compare(cur, base);
     comparison.ll_diffs.sort_by(|a, b| a.total_cmp(b));
-    let p99 = percentile_f64(&comparison.ll_diffs, 0.99);
+    let p99 = percentile(&comparison.ll_diffs, 0.99);
     let max = comparison.ll_diffs.last().copied().unwrap_or(0.0);
     let output_exact = cur.rows.iter().map(|row| row.output).eq(base.rows.iter().map(|row| row.output));
     let fail = nan_count != 0
@@ -379,6 +335,7 @@ pub(super) fn compare_correctness(cur: &RefSnapshot, base: Option<&RefSnapshot>)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::measure::Accuracy;
 
     #[test]
     fn gold_accuracy_counts_unicode_edits_across_rows() {

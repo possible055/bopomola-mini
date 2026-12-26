@@ -235,7 +235,13 @@ fn poll_dispatches_prediction_after_rerank_and_replays_until_ack() {
     let (build, live, _) =
         config::map_settings(&settings, ShuangpinScheme::builtin_microsoft(), Profile::Formal, 0, 0, 0);
     let mut reference = Engine::from_assets(&shared_assets(), &build, &live).unwrap();
-    let (svc, _) = make_service(settings);
+    let (mut svc, _) = make_service(settings);
+    let wait = Duration::from_secs(30);
+    let (resume, paused) = mpsc::channel();
+    svc.rerank_worker = BackgroundWorker::spawn("test-rerank", Arc::clone(svc.tracer()), move |job| {
+        paused.recv_timeout(wait).expect("rerank was not released");
+        run_job(job)
+    });
     let auth = ConnAuth::default();
     let me = Owner { conn: 1, ctx: 1 };
     for c in ['u', '4'] {
@@ -249,7 +255,10 @@ fn poll_dispatches_prediction_after_rerank_and_replays_until_ack() {
     let expected = reference.apply_pred_job(pred).unwrap().unwrap();
     assert!(!expected.candidates.is_empty());
 
-    let wait = Duration::from_secs(30);
+    assert!(!svc.pred_worker.wait_until_ready(me, wait));
+    let early = svc.handle_poll(me, 0);
+    resume.send(()).unwrap();
+    assert!(early.pending && early.pred_pending && matches!(early.what, PollResult::Running));
     assert!(!svc.rerank_worker.wait_until_ready(me, wait));
     let first = svc.handle_poll(me, 0);
     let PollResult::Snapshot { snap, out } = first.what else { panic!("missing rerank snapshot") };
@@ -267,6 +276,17 @@ fn poll_dispatches_prediction_after_rerank_and_replays_until_ack() {
     let commit = reference.key(super::to_core_key(key_enter()).unwrap()).unwrap().commit;
     assert!(!commit.is_empty());
     assert!(utf16_to_string(&send_key(&svc, 1, 1, key_enter(), &auth).commit) == commit);
+
+    for c in ['u', '4'] {
+        send_key(&svc, 1, 1, ch(c), &auth);
+    }
+    resume.send(()).unwrap();
+    assert!(!svc.rerank_worker.wait_until_ready(me, wait));
+    let tab = Key { kind: 13, ch: 0, modifiers: 0 };
+    let preview = send_key(&svc, 1, 1, tab, &auth);
+    assert_eq!(preview.candidate_selected, 0);
+    assert!(!preview.pending && !preview.pred_pending);
+    assert!(preview.candidates == out.candidates);
 }
 
 #[test]
@@ -764,7 +784,10 @@ fn debug_trace_records_timeline_jobs_without_input_or_application_names() {
     assert_eq!(files.len(), 1, "expected one rotated jsonl trace file");
     let content = std::fs::read_to_string(&files[0]).unwrap();
     let lines: Vec<&str> = content.lines().collect();
-    assert!(lines.iter().any(|l| l.contains("\"ev\":\"session_start\"")), "missing session_start");
+    let start_line = lines.iter().find(|l| l.contains("\"ev\":\"session_start\"")).expect("missing session_start");
+    for field in ["\"backend\":", "\"active_isa\":", "\"threads\":"] {
+        assert!(start_line.contains(field), "session_start missing {field}");
+    }
     assert!(lines.iter().any(|l| l.contains("\"ev\":\"session_end\"")), "missing session_end");
     assert!(lines.iter().any(|l| l.contains("\"ev\":\"key\"") && l.contains("\"preedit_utf16\":1")));
     assert!(!content.contains("notepad.exe"));

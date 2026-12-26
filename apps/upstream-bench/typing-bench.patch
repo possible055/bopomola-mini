@@ -1,0 +1,32 @@
+diff --git a/windows/proto/src/ids.rs b/windows/proto/src/ids.rs
+index 96967be..94028da 100644
+--- a/windows/proto/src/ids.rs
++++ b/windows/proto/src/ids.rs
+@@ -36,9 +36,9 @@ pub const DEV: Ids = Ids {
+     display_attr_active: 0x7a4c91e2_3b6f_4d8a_9c12_5e8f1a2b4c6d,
+     ui_element_cand: 0x2f8e4a19_6c3b_4e75_a81d_9b0c3d5e7f12,
+     profile_name: "善解輸入法（開發版）",
+-    pipe_prefix: "shanjie-dev-",
+-    settings_key: r"Software\shanjie-dev",
+-    timing_dir: "shanjie-dev",
++    pipe_prefix: "shanjie-bench-",
++    settings_key: r"Software\shanjie-bench",
++    timing_dir: "shanjie-bench",
+ };
+ 
+ /// The release build (installed by the MSI).
+diff --git a/windows/tip/src/tip.rs b/windows/tip/src/tip.rs
+index 4e238c8..2848c15 100644
+--- a/windows/tip/src/tip.rs
++++ b/windows/tip/src/tip.rs
+@@ -5862,8 +5862,8 @@ impl TextService_Impl {
+         // SAFETY: live interfaces; the sinks are this object's own interfaces.
+         unsafe {
+             let ks: ITfKeystrokeMgr = mgr.cast()?;
+-            ks.AdviseKeyEventSink(tid, &self.to_interface::<ITfKeyEventSink>(), true)?;
+-            self.key_sink_on.set(true);
++            // Windows refuses an unregistered text service here. The typing bench never registers it and hands over the keys itself.
++            self.key_sink_on.set(ks.AdviseKeyEventSink(tid, &self.to_interface::<ITfKeyEventSink>(), true).is_ok());
+             // Best-effort TSF PreserveKey for Ctrl+Alt+G (native TSF hosts skip OnTestKeyDown/OnKeyDown
+             // for Alt-modified chords). Gated on process-level privileges (zero pipe, zero HKCU) and never
+             // fails ActivateEx if another TIP already reserved the chord.

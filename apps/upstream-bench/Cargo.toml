@@ -1,0 +1,18 @@
+# Built by scripts/upstream-bench.ps1 against a checkout of upstream in build/upstream/src, so it is not part of the workspace.
+[workspace]
+
+[package]
+name = "upstream-bench"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+bopomola-engine = { path = "../../crates/engine" }
+upstream = { package = "core", path = "../../build/upstream/src/core" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+
+[profile.release]
+debug = false

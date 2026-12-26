@@ -12,7 +12,7 @@
 use bopomola_protocol::{self as proto, Out};
 
 /// How often the timer fires while it is armed.
-pub const TICK_MS: u32 = 30;
+pub const TICK_MS: u32 = 15;
 /// How long after the last key answer with the flag the polls go on.
 pub const WINDOW_MS: u64 = 600;
 /// How long an in-flight key (composing or idle first key) that hit 0-byte `ERR_TIMEOUT` stays in `PendingKey` recovery mode.
@@ -378,7 +378,7 @@ impl Poller {
                 }
             }
             Asked::Running => {}
-            // One timeout stops the polls until the next key answer with the flag: a host that is slow now is not asked 20 more times.
+            // One timeout stops the polls until the next key answer with the flag so a slow host is not polled repeatedly.
             Asked::TimedOut => self.stop(),
             Asked::Failed => {
                 p.give_up();

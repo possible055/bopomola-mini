@@ -185,8 +185,22 @@ cargo build --locked --release -p bopomola-engine --bin shanjie-bench --features
 
 - `probe`：偵測本機 CPU 拓樸（含 P/E 混合核心）、快取大小與支援的後端／ISA 路徑。
 - `micro`：量測線性層、logits、權重還原與 GELU 等單一算子延遲與吞吐。
-- `replay`：執行端對端按鍵重播，記錄延遲分位數、記憶體用量、各階段耗時與相對於 FP32 `plain` 基準的 `ΔLL`／選字正確性。
-- `matrix`：依 `--suite quick` 或 `--suite full` 自動跑完整組合，輸出個別執行結果與 `<cpu>-bundle.json`。
+- `replay`：執行端對端按鍵重播，記錄重排總耗時、CPU 時間、記憶體用量、延遲分位數，以及相對於 FP32 `plain` 基準的 `ΔLL`／選字正確性。
+- `matrix`：依 `--suite quick` 或 `--suite full` 自動跑完整組合，輸出個別執行結果與 `<cpu>-bundle.json`。各組輪流執行，避免溫度或背景程式只影響其中一組。
+
+例如只比較三種後端的端對端效能，並把結果寫入 `build\bench-results\`：
+
+```powershell
+target\release\shanjie-bench.exe matrix --suite quick --skip-micro
+```
+
+`replay` 與 `matrix` 的常用選項：
+
+- `--sentences N|all`：從資料集平均取 N 句。`matrix` 預設為 24 句（`quick`）或 100 句（`full`）。
+- `--rerank each|final`：每次按鍵解碼後都重排（預設，與實際打字相同），或只在句尾重排一次。
+- `--base-exe FILE`（僅 `matrix`）：加入另一個版本的 `shanjie-bench.exe` 一起輪流執行，用來比較程式修改前後的差異。請在修改前先複製一份執行檔。
+
+各後端執行相同的重排工作，請先比較重排總耗時、CPU 時間與記憶體峰值。p50／p90／p95 附樣本數供參考；樣本少時，p95 只由少數幾次決定。
 
 若要在其他未安裝 Rust 工具鏈的 Windows 機器上測試，可先打包可攜式測試套件（預設輸出至 `build\bench-kit\`，內含執行檔、模型與預編譯索引、可選 `dnnl.dll`、資料集、`manifest.json` 與 `run-bench.ps1`）：
 
@@ -200,11 +214,140 @@ pwsh scripts\pack-bench.ps1
 pwsh run-bench.ps1 -Suite full
 ```
 
+`run-bench.ps1` 可用 `-Sentences` 與 `-Rerank` 指定相同的選項。比較多台機器時，請使用同一份測試套件與相同選項。
+
 收集多台機器的輸出目錄或 JSON bundle 後，可用 Python 3 彙整為 Markdown 與 CSV 報表：
 
 ```powershell
 python scripts\summarize-bench.py <結果目錄或JSON檔...> --md report.md --csv report.csv
 ```
+
+報表只對句子與設定相同的結果計算倍率，條件不同時會列出原因。舊格式的 `replay` 結果會略過，需要重新測量。
+
+### 自動打字測試
+
+`shanjie-bench` 只量測引擎。若要量測經過 TIP DLL 與 host 的實際反應時間，可用 `scripts\typing-bench.ps1` 自動打同一組句子，比較 A、B 兩種設定。需要 PowerShell 7、Python 3，並先執行過 `pwsh scripts\build.ps1`：
+
+```powershell
+pwsh scripts\typing-bench.ps1 -A backend=onednn -B backend=int8
+```
+
+預設打 24 句，依序以下列兩個標準檔位測量。每個檔位依 A、B、B、A 的順序各執行兩輪，合計約需 20 分鐘。測量期間請避免執行其他耗用 CPU 的工作。
+
+| 檔位 | 每鍵平均間隔 | 約當速度 | 依據 |
+| :--- | ---: | ---: | :--- |
+| 一般 | 240 毫秒 | 每分鐘 80 字 | [16.9 萬人英文打字研究](https://www.pokristensson.com/pubs/DhakalEtAlCHI2018.pdf)的平均（239 毫秒） |
+| 快速 | 120 毫秒 | 每分鐘 159 字 | 同一研究中最快 10% 的平均 |
+
+目前沒有注音使用者按鍵間隔的可靠研究，因此以英文打字的間隔為準，並以資料集平均每字 3.14 鍵（含聲調）換算字數。各鍵的間隔會隨機增減最多 25%，Enter 則固定在最後一鍵的一個間隔後按下。所有按鍵時間都在開始打字前由亂數種子算出，A、B 完全相同。
+
+結果與 `summary.md` 會寫入 `build\typing-bench\results\<時間戳>\240ms\` 與 `120ms\`，內容包括：
+
+- 按鍵到顯示組字、按鍵到更新候選窗、句尾最後一鍵到文字穩定，以及 Enter 到送出文字的時間。
+- 重排耗時、取消比例與送出逾時次數。
+- host 與應用程式的 CPU 時間，以及 host 的記憶體峰值。
+
+`-A` 與 `-B` 以逗號分隔多個設定，未指定的項目使用產品預設值：
+
+| 設定 | 可用的值 |
+| :--- | :--- |
+| `backend` | `onednn`、`rust`、`int8` |
+| `threads` | `1`、`2` |
+| `asset` | `speed`、`memory` |
+| `kit` | 另一個版本的測試檔案所在資料夾 |
+
+比較程式修改前後的差異時，先在修改前保存一份測試檔案：
+
+```powershell
+pwsh scripts\typing-bench.ps1 -KitOnly -KitDir build\typing-bench\before
+```
+
+修改後再執行：
+
+```powershell
+pwsh scripts\typing-bench.ps1 -A kit=build\typing-bench\before -B backend=onednn
+```
+
+其他常用選項：
+
+- `-IntervalMs`：只測其中一個檔位，例如 `-IntervalMs 240`，或以逗號列出其他間隔。
+- `-Sentences`、`-Rounds`、`-Seed`：調整句數、輪數與節奏的亂數種子。句數或輪數太少時，兩次執行之間的差異可能大於要比較的差異，建議不要低於預設值。
+- `-Factor`：A、B 有兩個以上的項目不同時，預設不計算差異。確定要一起比較時，列出這些項目，例如 `-Factor method,threads`。可用的值為 `method`（後端）、`threads`、`asset_mode`、`build` 與 `engine`（上游或 Mini）。
+
+要與其他時間或其他電腦的結果比較時，請使用相同的檔位、句子、句數、種子與文體，也就是維持預設值，並比較按鍵與候選窗的時間、CPU 時間和記憶體。測試的總時間由打字速度決定，不能用來比較。
+
+這項測試不會安裝或註冊任何程式。它使用專用的 host、`HKCU\Software\BopoMolaMiniBench` 設定與 `%LOCALAPPDATA%\BopoMolaMiniBench\` 資料夾，不會讀寫已安裝版本的設定與選字記憶，測試結束後可以刪除。按鍵由工具直接交給 TIP，因此時間不包含 Windows 傳送按鍵與螢幕顯示的延遲。
+
+### 與上游比較
+
+上述兩種測試都可以加入[上游 BopoMola](https://github.com/Nanako0129/BopoMola)，用相同的句子和按鍵比較速度、資源用量與選字結果。
+
+#### 建置上游
+
+需要 Git，並先執行過 `pwsh scripts\build.ps1`：
+
+```powershell
+pwsh scripts\upstream-bench.ps1
+```
+
+腳本會從 GitHub 下載上游 v1.3.2 的原始碼到 `build\upstream\src\`，以上游自己的建置選項編譯，並把測試檔案放在 `build\upstream\kit\`。整個 `build\upstream\` 約需 1 GB。語言模型直接使用 `dist\data\lm\` 內的檔案，與上游使用的模型不同時會停止。
+
+為了進行自動打字測試，腳本會套用 [`typing-bench.patch`](apps/upstream-bench/typing-bench.patch)，只修改下載的副本：
+
+- 改用測試專用的名稱、設定與資料夾，不會碰到已安裝的上游版本。
+- 讓未安裝的 TIP DLL 也能由測試工具載入。
+
+要測試其他版本時，先將 `build\upstream\` 改名或移除，再以 `-Version` 指定版本標籤。修補檔與測試程式依 v1.3.2 撰寫，用於其他版本時可能需要修改。
+
+#### 比較引擎
+
+先依[效能基準測試](#效能基準測試shanjie-bench)建置 `shanjie-bench`，再執行：
+
+```powershell
+target\release\shanjie-bench.exe matrix --suite quick --skip-micro --threads 1 --upstream-exe build\upstream\kit\upstream-bench.exe --upstream-modes memory,speed,speed --out-dir build\bench-results\upstream
+```
+
+```powershell
+python scripts\summarize-bench.py build\bench-results\upstream --md build\bench-results\upstream\summary.md --csv build\bench-results\upstream\summary.csv
+```
+
+`--upstream-modes` 指定上游的資料載入模式，預設為 `memory,speed`。同一模式列兩次時會各測一次，兩者的差距就是這次測量的雜訊。結果在報表的「Upstream Comparison」一節，建議依想回答的問題選擇比較對象：
+
+| 想知道的事 | 上游 | Mini |
+| :--- | :--- | :--- |
+| 使用者以預設設定得到的差異 | `memory`（上游預設） | `onednn` 1T（Mini 預設） |
+| 相同載入模式下，Rust 運算程式的差異 | `speed` | `plain` 1T |
+| 更換後端的效果 | 不需要 | `plain`、`onednn` 與 `int8` 互相比較 |
+
+#### 比較實際打字
+
+先讓上游和自己比較，了解這台電腦的雜訊：
+
+```powershell
+pwsh scripts\typing-bench.ps1 -A kit=build\upstream\kit -B kit=build\upstream\kit
+```
+
+再比較兩邊的預設設定：
+
+```powershell
+pwsh scripts\typing-bench.ps1 -A kit=build\upstream\kit -B backend=onednn -Factor engine,asset_mode
+```
+
+上游只能另外指定 `asset`，例如 `-A kit=build\upstream\kit,asset=speed`；沒有指定時使用上游預設的 `memory`。
+
+#### 判讀限制
+
+- 小於雜訊的差異視為無法分辨。雜訊以同一設定重複測量的差距估計。
+- 上游的 host 固定使用單一執行緒，請與 Mini 的 1T 比較。
+- 兩邊各自使用自己的詞庫與詞包，因此選字結果不同時，原因不一定是引擎。
+- 打字報表顯示各次執行送出的文字不同時，先查看各次的候選窗次數（表中的 `n`）與答對句數。同一設定的某一次明顯偏少，代表該次執行異常，請重新測量。
+- 重排次數或位置不同時，報表不會計算單筆倍率，並會列出不一致的筆數。此時只能比較整體的 CPU 時間與記憶體。
+- Markdown 報表只列私有記憶體峰值。速度優先模式會將較多資料檔映射到記憶體，主要增加工作集，因此也要查看工作集峰值：引擎在 CSV 的 `peak_working_set_mib` 欄，打字在各 `cell-*.json` 的 `host_memory.peak_working_set_bytes`。
+- 打字測試的時間都從應用程式端量測，兩邊相同；為了公平，兩邊都會關閉診斷追蹤，因此報表沒有重排耗時、取消比例與逾時次數。
+- 候選窗的時間包含 TIP 查詢結果的間隔（上游 30 毫秒、Mini 15 毫秒），不能全部視為引擎速度的差異。
+- 結果只代表測試時的 CPU、版本與句子，換一台電腦需要重新測量。
+
+上游的打字測試使用 `HKCU\Software\shanjie-bench` 設定與 `%LOCALAPPDATA%\shanjie-bench\` 資料夾，測試結束後可以刪除。
 
 ## 授權與致謝
 

@@ -600,6 +600,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "bopomola-typing-bench"
+version = "0.1.0"
+dependencies = [
+ "bopomola-config",
+ "bopomola-engine",
+ "bopomola-protocol",
+ "bopomola-winutil",
+ "serde_json",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "bopomola-winres"
 version = "0.1.0"
 

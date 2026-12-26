@@ -144,7 +144,8 @@ pub(crate) fn pretty_json(compact: &str) -> String {
             buf.push_str("  ");
         }
     };
-    for ch in compact.chars() {
+    let mut chars = compact.char_indices();
+    while let Some((at, ch)) = chars.next() {
         if in_str {
             out.push(ch);
             if esc {
@@ -160,6 +161,12 @@ pub(crate) fn pretty_json(compact: &str) -> String {
             '"' => {
                 in_str = true;
                 out.push(ch);
+            }
+            '[' if let Some(len) =
+                compact[at..].find(']').filter(|&n| !compact[at + 1..at + n].contains(['[', '{', '"'])) =>
+            {
+                out.push_str(&compact[at..=at + len]);
+                chars.by_ref().take_while(|&(i, _)| i < at + len).for_each(drop);
             }
             '{' | '[' => {
                 out.push(ch);

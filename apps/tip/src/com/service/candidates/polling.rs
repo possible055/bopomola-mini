@@ -48,6 +48,12 @@ impl poll::Port for PollSession<'_> {
                 *self.svc.last_preedit.borrow_mut() =
                     (out.preedit.clone(), out.cursor_utf16, if hl_applied { hl } else { None });
                 self.svc.clear_layout_retry();
+                if let Some(trace) = &self.svc.latency
+                    && !self.svc.last_field_sensitive.get()
+                    && self.svc.presentation.try_borrow().is_ok_and(|pr| pr.generation() == self.expected_ui_gen)
+                {
+                    trace.preedit_changed();
+                }
                 WriteOutcome::Changed
             }
             Err(_) => WriteOutcome::Failed,
@@ -60,7 +66,11 @@ impl poll::Port for PollSession<'_> {
             Some(ctx) => capture_action(self.ec, &ctx, &self.svc.comp, &self.svc.last_anchor, out, false),
             None => poll::row_action_for(out, None),
         };
-        self.svc.schedule_poll_action(self.expected_ui_gen, action);
+        if self.svc.schedule_poll_action(self.expected_ui_gen, action)
+            && let Some(trace) = &self.svc.latency
+        {
+            trace.snapshot();
+        }
     }
     fn on_idle(&mut self, pred_pending: bool) {
         if !pred_pending && cand::is_waiting() {

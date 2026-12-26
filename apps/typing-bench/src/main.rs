@@ -1,0 +1,24 @@
+mod driver;
+mod plan;
+mod session;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match args.first().map(String::as_str) {
+        Some("run") => session::run(&args[1..]),
+        Some("drive") => driver::drive(&args[1..]),
+        _ => Err(concat!(
+            "usage: typing-bench run --dataset FILE --out DIR [--a SPEC] [--b SPEC] [--sentences N] [--rounds N]\n",
+            "         [--interval-ms N] [--seed N] [--profile chat|formal]\n",
+            "  SPEC is a comma-separated list of backend=onednn|rust|int8, threads=1|2, asset=speed|memory and kit=DIR.\n",
+            "  Anything left out keeps the product default, and kit defaults to this program's folder.\n",
+            "  A kit from scripts/upstream-bench.ps1 runs upstream, which takes only asset=.\n",
+            "  With --b, the order is A B, then B A, and so on, with a new host and empty learning data for each.",
+        )
+        .to_string()),
+    };
+    if let Err(e) = result {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
+}

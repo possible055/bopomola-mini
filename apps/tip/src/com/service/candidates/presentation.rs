@@ -15,6 +15,9 @@ use windows_core::{IUnknownImpl, Interface};
 
 impl TextService_Impl {
     pub(in crate::com::service) fn invalidate_presentation(&self) {
+        if let Some(trace) = &self.latency {
+            trace.invalidate();
+        }
         self.kill_present_timer();
         self.clear_layout_retry();
         if let Ok(mut pr) = self.presentation.try_borrow_mut() {
@@ -82,7 +85,15 @@ impl TextService_Impl {
                     svc.handle_cand_action(act);
                 });
                 let mgr = self.ui_elem_mgr();
-                if let Some(retry_show) = cand::present_ui(mgr.as_ref(), show, Some(cb))
+                let (retry, presented) = cand::present_with_result(mgr.as_ref(), show, Some(cb));
+                if let (Some(trace), Some(endpoint)) = (&self.latency, presented)
+                    && self.active.get()
+                    && !self.last_field_sensitive.get()
+                    && self.presentation.try_borrow().is_ok_and(|pr| pr.generation() == ui_gen)
+                {
+                    trace.presented(endpoint);
+                }
+                if let Some(retry_show) = retry
                     && let Some((comp_key, ctx_key)) = comp_keys
                 {
                     let still_valid = self.active.get()

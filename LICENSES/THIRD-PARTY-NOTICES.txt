@@ -241,28 +241,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================================
-9. Google Books Ngram Dataset
-================================================================================
-
-Source:  https://storage.googleapis.com/books/ngrams/books/datasetsv2.html
-         (English 1-grams, version 20120701)
-Notice:  Copyright Google Inc.
-License: Creative Commons Attribution 3.0 Unported (CC-BY-3.0)
-         https://creativecommons.org/licenses/by/3.0/
-
-Used solely during upstream dataset construction to rank ESDB words by print
-frequency for `data/lexicon/english.tsv`; no Ngram frequency counts appear in
-any file distributed with this software.
-
-Citation:
-Jean-Baptiste Michel, Yuan Kui Shen, Aviva Presser Aiden, Adrian Veres,
-Matthew K. Gray, The Google Books Team, Joseph P. Pickett, Dale Hoiberg,
-Dan Clancy, Peter Norvig, Jon Orwant, Steven Pinker, Martin A. Nowak, and
-Erez Lieberman Aiden, "Quantitative Analysis of Culture Using Millions of
-Digitized Books," Science 331(6014):176-182 (2011).
-
-================================================================================
-10. libchewing-data
+9. libchewing-data
 ================================================================================
 
 Source:  https://codeberg.org/chewing/libchewing-data
@@ -276,7 +255,7 @@ License: Creative Commons Attribution 4.0 International (CC-BY-4.0)
 Attribution: Chewing project contributors (`libchewing-data`).
 
 ================================================================================
-11. Slint UI Toolkit
+10. Slint UI Toolkit
 ================================================================================
 
 Source:  https://slint.dev/ (SixtyFPS GmbH)
@@ -291,7 +270,7 @@ application also embeds the Inter variable font via `i-slint-common`'s
 `LICENSES/upstream-rust/slint-inter/` and `THIRD-PARTY-RUST-NOTICES.txt`).
 
 ================================================================================
-12. Statically Linked Rust Dependencies
+11. Statically Linked Rust Dependencies
 ================================================================================
 
 Distributed Windows binaries (`bopomola-mini-host.exe`,
@@ -311,7 +290,7 @@ Skia's `SKIA-LICENSE.txt`) are generated into
 `LICENSES/THIRD-PARTY-RUST-NOTICES.txt` during `scripts/build.ps1`.
 
 ================================================================================
-13. oneAPI Deep Neural Network Library (oneDNN)
+12. oneAPI Deep Neural Network Library (oneDNN)
 ================================================================================
 
 Source:  https://github.com/uxlfoundation/oneDNN (release v3.14.2,

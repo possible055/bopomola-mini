@@ -1,13 +1,13 @@
 mod cpu;
 mod json;
 mod matrix;
+mod measure;
 mod micro;
 mod replay;
 
 use bopomola_engine::engine::AssetMode;
-use bopomola_engine::eval::sha256_hex;
 use bopomola_engine::tinylm::{InferenceBackend, IsaOverride, RerankThreads};
-use std::fs;
+use measure::{cv_pct, file_sha256_opt, median_f64, write_json_output};
 use std::path::{Path, PathBuf};
 
 pub(crate) const SCHEMA_VERSION: u64 = 1;
@@ -46,6 +46,20 @@ impl BackendKind {
     }
 }
 
+pub(crate) fn parse_backends(s: &str) -> Result<Vec<BackendKind>, String> {
+    let mut out = Vec::new();
+    for item in s.split(',').filter(|part| !part.is_empty()) {
+        let kind = BackendKind::parse(item)?;
+        if !out.contains(&kind) {
+            out.push(kind);
+        }
+    }
+    if out.is_empty() {
+        return Err("invalid --backends: must not be empty (expected onednn,rust,int8)".into());
+    }
+    Ok(out)
+}
+
 pub(crate) fn parse_isa(s: &str) -> Result<IsaOverride, String> {
     match s {
         "auto" => Ok(IsaOverride::Auto),
@@ -82,6 +96,17 @@ pub(crate) fn parse_asset_mode(s: &str) -> Result<AssetMode, String> {
     }
 }
 
+/// `None` takes every row of the dataset.
+pub(crate) fn parse_sentences(s: &str) -> Result<Option<usize>, String> {
+    match s {
+        "all" => Ok(None),
+        _ => match s.parse() {
+            Ok(n) if n > 0 => Ok(Some(n)),
+            _ => Err(format!("invalid --sentences {s:?} (expected all or a positive number)")),
+        },
+    }
+}
+
 pub(crate) fn asset_mode_str(m: AssetMode) -> &'static str {
     match m {
         AssetMode::SpeedFirst => "speed",
@@ -89,19 +114,38 @@ pub(crate) fn asset_mode_str(m: AssetMode) -> &'static str {
     }
 }
 
+fn has_model_dir(root: &Path) -> bool {
+    root.join("data/lm/tinylm.sjtl").is_file()
+}
+
+fn has_precompiled_dir(root: &Path) -> bool {
+    has_model_dir(root) && root.join("data/lexicon/lexicon-core.sjlx").is_file()
+}
+
 pub(crate) fn default_data_root() -> PathBuf {
-    if let Ok(cwd) = std::env::current_dir()
-        && cwd.join("data/lm/tinylm.sjtl").is_file()
-    {
-        return cwd;
+    if let Ok(cwd) = std::env::current_dir() {
+        let dist = cwd.join("dist");
+        if has_precompiled_dir(&dist) {
+            return dist;
+        }
+        if has_model_dir(&cwd) {
+            return cwd;
+        }
     }
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
-        && dir.join("data/lm/tinylm.sjtl").is_file()
     {
-        return dir.to_path_buf();
+        if has_model_dir(dir) {
+            return dir.to_path_buf();
+        }
+        let dist = dir.join("dist");
+        if has_precompiled_dir(&dist) {
+            return dist;
+        }
     }
-    Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
+    let dist = repo.join("dist");
+    if has_precompiled_dir(&dist) { dist } else { repo.to_path_buf() }
 }
 
 pub(crate) fn default_dll_path(data_root: &Path) -> PathBuf {
@@ -111,64 +155,15 @@ pub(crate) fn default_dll_path(data_root: &Path) -> PathBuf {
             return p;
         }
     }
-    data_root.join("data/onednn/dnnl.dll")
-}
-
-pub(crate) fn file_sha256_opt(path: &Path) -> Option<String> {
-    fs::read(path).ok().map(|b| sha256_hex(&b))
-}
-
-pub(crate) fn percentile_u64(sorted: &[u64], p: f64) -> u64 {
-    if sorted.is_empty() {
-        return 0;
-    }
-    let idx = ((sorted.len() as f64) * p).floor() as usize;
-    sorted[idx.min(sorted.len() - 1)]
-}
-
-pub(crate) fn percentile_f64(sorted: &[f64], p: f64) -> f64 {
-    if sorted.is_empty() {
-        return 0.0;
-    }
-    let idx = ((sorted.len() as f64) * p).floor() as usize;
-    sorted[idx.min(sorted.len() - 1)]
-}
-
-pub(crate) fn median_f64(vals: &[f64]) -> f64 {
-    if vals.is_empty() {
-        return 0.0;
-    }
-    let mut s = vals.to_vec();
-    s.sort_by(|a, b| a.total_cmp(b));
-    let mid = s.len() / 2;
-    if s.len() % 2 == 1 { s[mid] } else { 0.5 * (s[mid - 1] + s[mid]) }
-}
-
-pub(crate) fn cv_pct(vals: &[f64]) -> f64 {
-    if vals.len() < 2 {
-        return 0.0;
-    }
-    let mean = vals.iter().sum::<f64>() / vals.len() as f64;
-    if mean <= 0.0 {
-        return 0.0;
-    }
-    let var = vals.iter().map(|&v| (v - mean) * (v - mean)).sum::<f64>() / (vals.len() - 1) as f64;
-    (var.sqrt() / mean) * 100.0
-}
-
-pub(crate) fn write_json_output(out: Option<&Path>, compact_json: &str) -> Result<(), String> {
-    let pretty = json::pretty_json(compact_json);
-    if let Some(path) = out {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent).map_err(|e| format!("create dir {}: {e}", parent.display()))?;
+    if data_root.file_name().is_some_and(|n| n == "dist")
+        && let Some(parent) = data_root.parent()
+    {
+        let p = parent.join("data/onednn/dnnl.dll");
+        if p.is_file() {
+            return p;
         }
-        fs::write(path, pretty).map_err(|e| format!("write {}: {e}", path.display()))
-    } else {
-        print!("{pretty}");
-        Ok(())
     }
+    data_root.join("data/onednn/dnnl.dll")
 }
 
 fn run() -> Result<(), String> {
@@ -179,7 +174,7 @@ fn run() -> Result<(), String> {
         Some("replay") => replay::run_replay(&args[1..]),
         Some("matrix") => matrix::run_matrix(&args[1..]),
         _ => Err(
-            "usage: shanjie-bench (probe|micro|replay|matrix) [options]\n  probe  [--data DIR] [--dll FILE] [--out FILE]\n  micro  [--model FILE] [--backend plain|onednn|int8] [--isa ...] [--threads 1|2] [--asset-mode speed|memory] [--affinity MODE] [--warmup N] [--runs N] [--out FILE]\n  replay [--data DIR] [--dataset FILE|builtin-synth] [--variants FILE] [--profile chat|formal] [--backend ...] [--isa ...] [--threads 1|2] [--asset-mode speed|memory] [--pred off|on|model] [--affinity MODE] [--warmup N] [--runs N] [--ref-ll FILE] [--dump-ll FILE] [--out FILE]\n  matrix [--suite quick|full] [--data DIR] [--dataset FILE ...] [--variants FILE] [--dll FILE] [--affinity MODE[,MODE...]] [--threads 1,2] [--asset-modes speed,memory] [--out-dir DIR]\n\nAffinity modes: auto (default, unpinned), 0xMASK (Windows only), p-core and e-core (supported Intel hybrid CPUs on Windows only)."
+            "usage: shanjie-bench (probe|micro|replay|matrix) [options]\n  probe  [--data DIR] [--dll FILE] [--out FILE]\n  micro  [--model FILE] [--backend plain|onednn|int8] [--isa ...] [--threads 1|2] [--asset-mode speed|memory] [--affinity MODE] [--warmup N] [--runs N] [--out FILE]\n  replay [--data DIR] [--dataset FILE|builtin-synth] [--sentences N|all] [--rerank each|final] [--variants FILE] [--profile chat|formal] [--backend ...] [--isa ...] [--threads 1|2] [--asset-mode speed|memory] [--pred off|on|model] [--affinity MODE] [--warmup N] [--runs N] [--ref-ll FILE] [--dump-ll FILE] [--out FILE]\n  matrix [--suite quick|full|isa] [--data DIR] [--dataset FILE ...] [--sentences N|all] [--rerank each|final] [--variants FILE] [--dll FILE] [--backends onednn,rust,int8] [--base-exe FILE] [--upstream-exe FILE] [--upstream-modes memory,speed] [--affinity MODE[,MODE...]] [--threads 1,2] [--asset-mode speed|memory] [--pred off|on|model] [--out-dir DIR]\n\nDefault matrix: --asset-mode speed --threads 1,2 --backends onednn,rust,int8 --pred off --rerank each, with 24 sentences (quick, isa) or 100 (full).\nCells take turns running one pass each. --base-exe adds the same cells from another build, to compare code changes. --upstream-exe adds upstream's engine, built by scripts/upstream-bench.ps1. Compare the total rerank time, CPU time and memory first; percentiles describe the same jobs.\nAffinity modes: auto (default, unpinned), 0xMASK (Windows only), p-core and e-core (supported Intel hybrid CPUs on Windows only)."
                 .into(),
         ),
     }

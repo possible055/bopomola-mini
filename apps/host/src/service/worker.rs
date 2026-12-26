@@ -1,5 +1,4 @@
 use super::rerank::{Owner, Slots};
-use crate::debug_trace::sysinfo::sample_process_resources;
 use crate::debug_trace::{DebugTracer, JobTraceMeta, sample_cpu};
 use bopomola_engine::api::{BackgroundJob, JobResult, PredTrace, RerankOutcome, RerankTrace};
 use bopomola_winutil::guard;
@@ -109,10 +108,9 @@ impl BackgroundWorker {
                         }
                     };
                     let trace_on = t_worker.is_enabled();
+                    let cpu0 = trace_on.then(sample_cpu);
                     let started_at_us = if trace_on { t_worker.now_us() } else { 0 };
                     let t0 = trace_on.then(Instant::now);
-                    let cpu0 = trace_on.then(sample_cpu);
-                    let res0 = trace_on.then(sample_process_resources);
                     let job_id = tj.job_id;
                     let generation = tj.generation;
                     let owner = tj.owner;
@@ -120,6 +118,8 @@ impl BackgroundWorker {
                     let is_rerank = tj.is_rerank;
 
                     let outcome = guard::run(None, || Some(run(tj.job, Arc::clone(&live_worker), token)));
+                    let dur_us = t0.map_or(0, |t| t.elapsed().as_micros() as u64);
+                    let cpu_us = cpu0.map_or(0, |c0| sample_cpu().delta_total_us(c0));
                     let (result, cancelled, captured) = match outcome {
                         Some(WorkerOutcome::Completed(res)) => {
                             let cap = if trace_on {
@@ -152,12 +152,6 @@ impl BackgroundWorker {
                     drop(dropped);
 
                     if trace_on {
-                        let dur_us = t0.map_or(0, |t| t.elapsed().as_micros() as u64);
-                        let cpu_us = cpu0.map_or(0, |c0| sample_cpu().delta_total_us(c0));
-                        let res1 = sample_process_resources();
-                        let io_read_bytes_delta =
-                            res0.map_or(0, |r0| res1.io_read_bytes.saturating_sub(r0.io_read_bytes));
-                        let page_faults_delta = res0.map_or(0, |r0| res1.page_faults.saturating_sub(r0.page_faults));
                         let outcome_str = if cancelled {
                             "cancelled"
                         } else if !ran_ok {
@@ -177,8 +171,6 @@ impl BackgroundWorker {
                             dur_us,
                             cancel_latency_us,
                             cpu_us,
-                            io_read_bytes_delta,
-                            page_faults_delta,
                             outcome: outcome_str,
                         };
                         match captured {

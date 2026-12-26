@@ -7,5 +7,9 @@ publish = false
 # Wire format between the BopoMola Mini TSF client DLL, settings app, and resident host.
 # Pure Rust, no platform code and no runtime dependencies.
 
+[features]
+# Enabled only by scripts/typing-bench.ps1, which builds into its own target directory.
+bench-identity = []
+
 [build-dependencies]
 bopomola-winres = { path = "../winres" }

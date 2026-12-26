@@ -1,9 +1,127 @@
-use crate::cpu::{AffinitySpec, HostInfo, candidates_to_json, enumerate_candidates};
+use crate::cpu::{AffinitySpec, HostInfo};
 use crate::json::{JsonArr, JsonObj};
-use crate::{SCHEMA_VERSION, default_data_root, default_dll_path, file_sha256_opt, write_json_output};
+use crate::{
+    BackendKind, SCHEMA_VERSION, asset_mode_str, default_data_root, default_dll_path, file_sha256_opt,
+    parse_asset_mode, parse_backends, parse_sentences, write_json_output,
+};
+use bopomola_engine::api::Assets;
+use bopomola_engine::engine::AssetMode;
+use bopomola_engine::tinylm::{IsaOverride, RerankThreads};
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, ChildStdout, Command, Stdio};
+
+#[derive(Clone, Debug)]
+struct BackendIsaCandidate {
+    backend: &'static str,
+    isa: IsaOverride,
+    supported: bool,
+    reason: Option<&'static str>,
+}
+
+impl BackendIsaCandidate {
+    fn to_json(&self) -> JsonObj {
+        JsonObj::new()
+            .str("backend", self.backend)
+            .str("isa", self.isa.as_str())
+            .bool("supported", self.supported)
+            .opt_str("reason", self.reason)
+    }
+}
+
+fn enumerate_backend_candidates(
+    host: &HostInfo,
+    has_onednn_dll: bool,
+    backends: &[BackendKind],
+) -> Vec<BackendIsaCandidate> {
+    let f = &host.isa;
+    backends
+        .iter()
+        .map(|&kind| match kind {
+            BackendKind::OneDnn => BackendIsaCandidate {
+                backend: "onednn",
+                isa: IsaOverride::Auto,
+                supported: has_onednn_dll && f.avx2 && f.fma,
+                reason: if !(f.avx2 && f.fma) {
+                    Some("missing avx2+fma")
+                } else if !has_onednn_dll {
+                    Some("dnnl.dll not found")
+                } else {
+                    None
+                },
+            },
+            BackendKind::Plain => {
+                BackendIsaCandidate { backend: "plain", isa: IsaOverride::Auto, supported: true, reason: None }
+            }
+            BackendKind::Int8 => BackendIsaCandidate {
+                backend: "int8",
+                isa: IsaOverride::Auto,
+                supported: f.avx2,
+                reason: (!f.avx2).then_some("missing avx2"),
+            },
+        })
+        .collect()
+}
+
+fn enumerate_candidates(host: &HostInfo, has_onednn_dll: bool) -> Vec<BackendIsaCandidate> {
+    let f = &host.isa;
+    let mut out = vec![
+        BackendIsaCandidate { backend: "plain", isa: IsaOverride::PlainScalar, supported: true, reason: None },
+        BackendIsaCandidate {
+            backend: "plain",
+            isa: IsaOverride::PlainAvx2,
+            supported: f.avx2,
+            reason: (!f.avx2).then_some("missing avx2"),
+        },
+        BackendIsaCandidate {
+            backend: "plain",
+            isa: IsaOverride::PlainAvx512,
+            supported: f.avx512f,
+            reason: (!f.avx512f).then_some("missing avx512f"),
+        },
+        BackendIsaCandidate {
+            backend: "onednn",
+            isa: IsaOverride::Auto,
+            supported: has_onednn_dll && f.avx2 && f.fma,
+            reason: if !(f.avx2 && f.fma) {
+                Some("missing avx2+fma")
+            } else if !has_onednn_dll {
+                Some("dnnl.dll not found")
+            } else {
+                None
+            },
+        },
+        BackendIsaCandidate {
+            backend: "int8",
+            isa: IsaOverride::Int8Avx2,
+            supported: f.avx2,
+            reason: (!f.avx2).then_some("missing avx2"),
+        },
+        BackendIsaCandidate {
+            backend: "int8",
+            isa: IsaOverride::Int8AvxVnni,
+            supported: f.avx2 && f.avxvnni,
+            reason: (!(f.avx2 && f.avxvnni)).then_some("missing avxvnni"),
+        },
+        BackendIsaCandidate {
+            backend: "int8",
+            isa: IsaOverride::Int8Avx512Vnni,
+            supported: f.avx2 && f.avx512vnni && f.avx512vl,
+            reason: (!(f.avx2 && f.avx512vnni && f.avx512vl)).then_some("missing avx512vnni+avx512vl"),
+        },
+    ];
+    let _ = &mut out;
+    out
+}
+
+fn candidates_to_json(cands: &[BackendIsaCandidate]) -> JsonArr {
+    let mut arr = JsonArr::new();
+    for c in cands {
+        arr.push_obj(c.to_json());
+    }
+    arr
+}
 
 pub(crate) fn run_probe(args: &[String]) -> Result<(), String> {
     let mut data_root = default_data_root();
@@ -63,7 +181,7 @@ pub(crate) fn run_probe(args: &[String]) -> Result<(), String> {
     write_json_output(out_path.as_deref(), &doc)
 }
 
-fn spawn_child(exe: &Path, sub_args: &[String], onednn_max_isa: Option<&str>) -> Result<(), String> {
+fn command(exe: &Path, sub_args: &[String], onednn_max_isa: Option<&str>) -> Command {
     let mut cmd = Command::new(exe);
     cmd.args(sub_args);
     if let Some(isa) = onednn_max_isa {
@@ -71,7 +189,16 @@ fn spawn_child(exe: &Path, sub_args: &[String], onednn_max_isa: Option<&str>) ->
     } else {
         cmd.env_remove("ONEDNN_MAX_CPU_ISA");
     }
-    let out = cmd.output().map_err(|e| format!("spawn {}: {e}", exe.display()))?;
+    cmd
+}
+
+fn run_child(exe: &Path, sub_args: &[String], onednn_max_isa: Option<&str>) -> Result<(), String> {
+    let child = command(exe, sub_args, onednn_max_isa).stdout(Stdio::null()).stderr(Stdio::piped()).spawn();
+    wait_child(child.map_err(|e| format!("spawn {}: {e}", exe.display()))?)
+}
+
+fn wait_child(child: Child) -> Result<(), String> {
+    let out = child.wait_with_output().map_err(|e| format!("wait: {e}"))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         return Err(format!("exit {}: {}", out.status, stderr.trim()));
@@ -79,10 +206,79 @@ fn spawn_child(exe: &Path, sub_args: &[String], onednn_max_isa: Option<&str>) ->
     Ok(())
 }
 
+/// A `replay --stepped` process that is loaded and warm, and runs one pass each time it is given a turn.
+struct Cell {
+    tag: String,
+    out: PathBuf,
+    child: Child,
+    steps: BufReader<ChildStdout>,
+}
+
+impl Cell {
+    fn start(exe: &Path, tag: String, out: PathBuf, args: &[String], isa: Option<&str>) -> Result<Self, String> {
+        let mut child = command(exe, args, isa)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("spawn {}: {e}", exe.display()))?;
+        let steps = BufReader::new(child.stdout.take().ok_or("no stdout")?);
+        Self { tag, out, child, steps }.wait_ready()
+    }
+
+    fn wait_ready(mut self) -> Result<Self, String> {
+        let mut line = String::new();
+        let read = self.steps.read_line(&mut line).map_err(|e| format!("read step: {e}"))?;
+        if read > 0 && line.trim_end() == "ready" {
+            return Ok(self);
+        }
+        wait_child(self.child)?;
+        Err("the cell ended before its measured passes".into())
+    }
+
+    fn go(&mut self) -> Result<(), String> {
+        let stdin = self.child.stdin.as_mut().ok_or("no stdin")?;
+        stdin.write_all(b"\n").and_then(|()| stdin.flush()).map_err(|e| format!("start step: {e}"))
+    }
+
+    fn pass(mut self) -> Result<Self, String> {
+        self.go()?;
+        self.wait_ready()
+    }
+
+    fn finish(mut self) -> Result<String, String> {
+        self.go()?;
+        wait_child(self.child)?;
+        fs::read_to_string(&self.out).map_err(|e| format!("read {}: {e}", self.out.display()))
+    }
+}
+
+struct Failures(JsonArr);
+
+impl Failures {
+    fn push(&mut self, tag: &str, err: &str) {
+        eprintln!("  FAILED {tag}: {err}");
+        self.0.push_obj(JsonObj::new().str("tag", tag).str("error", err));
+    }
+}
+
 fn sanitize_tag(s: &str) -> String {
     s.chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c.to_ascii_lowercase() } else { '_' })
         .collect()
+}
+
+fn default_dataset(data_root: &Path) -> String {
+    let mut candidates = vec![data_root.join("eval/bench/suite-v1/dev302.txt"), data_root.join("datasets/dev302.txt")];
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("eval/bench/suite-v1/dev302.txt"));
+    }
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
+    candidates.push(repo.join("eval/bench/suite-v1/dev302.txt"));
+    candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        .map_or_else(|| "builtin-synth".to_string(), |p| p.to_string_lossy().into_owned())
 }
 
 pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
@@ -94,7 +290,8 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
     let mut variants = None;
     let mut affinities_arg: Option<String> = None;
     let mut threads_arg: Option<String> = None;
-    let mut modes_arg: Option<String> = None;
+    let mut asset_mode = AssetMode::SpeedFirst;
+    let mut backends = vec![BackendKind::OneDnn, BackendKind::Plain, BackendKind::Int8];
     let mut onednn_isas: Vec<Option<String>> = vec![None];
     let mut profile = "chat".to_string();
     let mut pred = "off".to_string();
@@ -103,6 +300,11 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
     let mut out_dir = PathBuf::from("build/bench-results");
     let mut skip_micro = false;
     let mut skip_replay = false;
+    let mut sentences_opt: Option<Option<usize>> = None;
+    let mut rerank = "each".to_string();
+    let mut base_exe: Option<PathBuf> = None;
+    let mut upstream_exe: Option<PathBuf> = None;
+    let mut upstream_modes = vec![AssetMode::MemoryFirst, AssetMode::SpeedFirst];
 
     let mut it = args.iter();
     while let Some(arg) = it.next() {
@@ -113,10 +315,18 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
             "--dll" => dll_path = Some(PathBuf::from(val()?)),
             "--cache-dir" => cache_dir = Some(PathBuf::from(val()?)),
             "--dataset" => datasets.push(val()?),
+            "--sentences" => sentences_opt = Some(parse_sentences(&val()?)?),
+            "--rerank" => rerank = val()?,
+            "--base-exe" => base_exe = Some(PathBuf::from(val()?)),
+            "--upstream-exe" => upstream_exe = Some(PathBuf::from(val()?)),
+            "--upstream-modes" => {
+                upstream_modes = val()?.split(',').map(parse_asset_mode).collect::<Result<_, _>>()?;
+            }
             "--variants" => variants = Some(val()?),
             "--affinity" => affinities_arg = Some(val()?),
             "--threads" => threads_arg = Some(val()?),
-            "--asset-modes" => modes_arg = Some(val()?),
+            "--asset-mode" => asset_mode = parse_asset_mode(&val()?)?,
+            "--backends" => backends = parse_backends(&val()?)?,
             "--onednn-max-isa" => {
                 onednn_isas = val()?
                     .split(',')
@@ -138,15 +348,21 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
         }
     }
 
-    let (def_warmup, def_runs, def_modes, def_m_list) = match suite.as_str() {
-        "quick" => (1usize, 2usize, "speed", "1,8,32"),
-        "full" => (1usize, 3usize, "speed,memory", "1,4,7,8,9,10,11,16,32,33,64,65"),
-        other => return Err(format!("invalid --suite {other:?} (expected quick|full)")),
+    if upstream_exe.is_some() && pred != "off" {
+        return Err("--upstream-exe measures without prediction; use --pred off".into());
+    }
+
+    let (def_runs, def_sentences, def_m_list, all_isas) = match suite.as_str() {
+        "quick" => (2usize, 24usize, "1,8,32", false),
+        "full" => (3usize, 100usize, "1,4,8,16,32,64", false),
+        "isa" => (3usize, 24usize, "1,4,7,8,9,10,11,16,32,33,64,65", true),
+        other => return Err(format!("invalid --suite {other:?} (expected quick|full|isa)")),
     };
-    let warmup = warmup_opt.unwrap_or(def_warmup);
+    let warmup = warmup_opt.unwrap_or(1);
     let runs = runs_opt.unwrap_or(def_runs);
-    let modes: Vec<String> =
-        modes_arg.as_deref().unwrap_or(def_modes).split(',').filter(|s| !s.is_empty()).map(String::from).collect();
+    let sentences_opt = sentences_opt.unwrap_or(Some(def_sentences));
+    let sentences = sentences_opt.map_or_else(|| "all".to_string(), |n| n.to_string());
+    let mode_str = asset_mode_str(asset_mode);
     let threads_list: Vec<usize> = threads_arg
         .as_deref()
         .unwrap_or("1,2")
@@ -154,6 +370,9 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
         .filter(|s| !s.is_empty())
         .map(|s| s.parse::<usize>().map_err(|_| format!("bad thread count: {s}")))
         .collect::<Result<Vec<_>, _>>()?;
+    if threads_list.is_empty() {
+        return Err("--threads must not be empty".into());
+    }
 
     let host = HostInfo::detect();
     let affinities = affinities_arg
@@ -169,17 +388,19 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
     }
 
     if datasets.is_empty() {
-        let dev302 = data_root.join("eval/bench/suite-v1/dev302.txt");
-        if dev302.is_file() {
-            datasets.push(dev302.to_string_lossy().into_owned());
-        } else {
-            datasets.push("builtin-synth".to_string());
-        }
+        datasets.push(default_dataset(&data_root));
     }
 
     let dll_path = dll_path.unwrap_or_else(|| default_dll_path(&data_root));
     let has_dll = dll_path.is_file();
-    let cands = enumerate_candidates(&host, has_dll);
+    let cands = if all_isas {
+        enumerate_candidates(&host, has_dll)
+            .into_iter()
+            .filter(|c| backends.iter().any(|b| b.as_str() == c.backend))
+            .collect()
+    } else {
+        enumerate_backend_candidates(&host, has_dll, &backends)
+    };
     let supported: Vec<_> = cands.iter().filter(|c| c.supported).collect();
     if supported.is_empty() {
         return Err("no supported backend/ISA candidates found".into());
@@ -195,7 +416,18 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     let mut micro_docs = JsonArr::new();
     let mut replay_docs = JsonArr::new();
-    let mut failures = JsonArr::new();
+    let mut failures = Failures(JsonArr::new());
+
+    // Building the cache inside a cell would count towards its load time and peak memory.
+    if let Some(cand) = supported.iter().find(|c| c.backend == "int8") {
+        eprintln!("[matrix] preparing the int8 cache");
+        let request = BackendKind::Int8.to_request(&dll_path, Some(&int8_cache));
+        if let Err(err) =
+            Assets::load_with_bench_options(&data_root, asset_mode, request, cand.isa, RerankThreads::Single)
+        {
+            failures.push("int8_cache", &err.to_string());
+        }
+    }
 
     if !skip_micro {
         for &aff in &affinities {
@@ -206,10 +438,11 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
                     for od_isa in isa_variants {
                         let od_tag = od_isa.as_deref().unwrap_or("default");
                         let tag = format!(
-                            "micro_{}_{}_{}_{}t_{}",
+                            "micro_{}_{}_{}_{}_{}t_{}",
                             cand.backend,
                             sanitize_tag(cand.isa.as_str()),
                             sanitize_tag(od_tag),
+                            sanitize_tag(mode_str),
                             th,
                             sanitize_tag(&aff.label())
                         );
@@ -229,7 +462,7 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
                             "--threads".to_string(),
                             th.to_string(),
                             "--asset-mode".to_string(),
-                            "speed".to_string(),
+                            mode_str.to_string(),
                             "--affinity".to_string(),
                             aff.label(),
                             "--m-list".to_string(),
@@ -242,15 +475,12 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
                             out_file.to_string_lossy().into_owned(),
                         ];
                         eprintln!("[matrix] {tag}");
-                        match spawn_child(&exe, &sub_args, od_isa.as_deref()) {
+                        match run_child(&exe, &sub_args, od_isa.as_deref()) {
                             Ok(()) => {
                                 let text = fs::read_to_string(&out_file).map_err(|e| format!("read {tag}: {e}"))?;
                                 micro_docs.push_raw(text.trim().to_string());
                             }
-                            Err(err) => {
-                                eprintln!("  FAILED {tag}: {err}");
-                                failures.push_obj(JsonObj::new().str("tag", &tag).str("error", &err));
-                            }
+                            Err(err) => failures.push(&tag, &err),
                         }
                     }
                 }
@@ -260,114 +490,149 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
 
     if !skip_replay {
         for (ds_idx, ds) in datasets.iter().enumerate() {
-            let ref_file = refs_dir.join(format!("ref_{ds_idx}.bin"));
-            let ref_out = runs_dir.join(format!("ref_{ds_idx}_plain.json"));
-            let mut ref_args = vec![
-                "replay".to_string(),
-                "--data".to_string(),
-                data_root.to_string_lossy().into_owned(),
-                "--dll".to_string(),
-                dll_path.to_string_lossy().into_owned(),
-                "--dataset".to_string(),
-                ds.clone(),
-                "--profile".to_string(),
-                profile.clone(),
-                "--pred".to_string(),
-                pred.clone(),
-                "--backend".to_string(),
-                "plain".to_string(),
-                "--isa".to_string(),
-                "auto".to_string(),
-                "--threads".to_string(),
-                "1".to_string(),
-                "--asset-mode".to_string(),
-                "speed".to_string(),
-                "--affinity".to_string(),
-                "auto".to_string(),
-                "--warmup".to_string(),
-                "0".to_string(),
-                "--runs".to_string(),
-                "1".to_string(),
-                "--dump-ll".to_string(),
-                ref_file.to_string_lossy().into_owned(),
-                "--out".to_string(),
-                ref_out.to_string_lossy().into_owned(),
-            ];
-            if let Some(variants) = &variants {
-                ref_args.extend(["--variants".to_string(), variants.clone()]);
-            }
-            eprintln!("[matrix] generating reference LL for dataset #{ds_idx} ({ds})");
-            spawn_child(&exe, &ref_args, None)?;
+            let ref_file = refs_dir.join(format!("ref_{ds_idx}.bin")).to_string_lossy().into_owned();
+            let replay_args = |options: &[(&str, &str)], out: &Path| {
+                let out = out.to_string_lossy();
+                let data = data_root.to_string_lossy();
+                let dll = dll_path.to_string_lossy();
+                let cache = int8_cache.to_string_lossy();
+                let mut args = vec!["replay".to_string()];
+                let common = [
+                    ("--data", &*data),
+                    ("--dll", &*dll),
+                    ("--cache-dir", &*cache),
+                    ("--dataset", ds),
+                    ("--sentences", &sentences),
+                    ("--rerank", &rerank),
+                    ("--profile", &profile),
+                    ("--pred", &pred),
+                    ("--out", &*out),
+                ];
+                let variants = variants.as_deref().map(|v| ("--variants", v));
+                for (name, value) in common.into_iter().chain(variants).chain(options.iter().copied()) {
+                    args.extend([name.to_string(), value.to_string()]);
+                }
+                args
+            };
 
+            let builds: Vec<(&Path, &str)> =
+                base_exe.as_deref().map(|base| (base, "_base")).into_iter().chain([(exe.as_path(), "")]).collect();
+            let mut specs = Vec::new();
             for &aff in &affinities {
-                for mode in &modes {
-                    for &th in &threads_list {
-                        for cand in &supported {
-                            let isa_variants: Vec<Option<String>> =
-                                if cand.backend == "onednn" { onednn_isas.clone() } else { vec![None] };
-                            for od_isa in isa_variants {
-                                let od_tag = od_isa.as_deref().unwrap_or("default");
-                                let tag = format!(
-                                    "replay_ds{ds_idx}_{}_{}_{}_{}_{}t_{}",
-                                    cand.backend,
-                                    sanitize_tag(cand.isa.as_str()),
-                                    sanitize_tag(od_tag),
-                                    sanitize_tag(mode),
-                                    th,
-                                    sanitize_tag(&aff.label())
-                                );
-                                let out_file = runs_dir.join(format!("{tag}.json"));
-                                let mut sub_args = vec![
-                                    "replay".to_string(),
-                                    "--data".to_string(),
-                                    data_root.to_string_lossy().into_owned(),
-                                    "--dll".to_string(),
-                                    dll_path.to_string_lossy().into_owned(),
-                                    "--cache-dir".to_string(),
-                                    int8_cache.to_string_lossy().into_owned(),
-                                    "--dataset".to_string(),
-                                    ds.clone(),
-                                    "--profile".to_string(),
-                                    profile.clone(),
-                                    "--pred".to_string(),
-                                    pred.clone(),
-                                    "--backend".to_string(),
-                                    cand.backend.to_string(),
-                                    "--isa".to_string(),
-                                    cand.isa.as_str().to_string(),
-                                    "--threads".to_string(),
-                                    th.to_string(),
-                                    "--asset-mode".to_string(),
-                                    mode.clone(),
-                                    "--affinity".to_string(),
-                                    aff.label(),
-                                    "--warmup".to_string(),
-                                    warmup.to_string(),
-                                    "--runs".to_string(),
-                                    runs.to_string(),
-                                    "--ref-ll".to_string(),
-                                    ref_file.to_string_lossy().into_owned(),
-                                    "--out".to_string(),
-                                    out_file.to_string_lossy().into_owned(),
-                                ];
-                                if let Some(variants) = &variants {
-                                    sub_args.extend(["--variants".to_string(), variants.clone()]);
-                                }
-                                eprintln!("[matrix] {tag}");
-                                match spawn_child(&exe, &sub_args, od_isa.as_deref()) {
-                                    Ok(()) => {
-                                        let text =
-                                            fs::read_to_string(&out_file).map_err(|e| format!("read {tag}: {e}"))?;
-                                        replay_docs.push_raw(text.trim().to_string());
-                                    }
-                                    Err(err) => {
-                                        eprintln!("  FAILED {tag}: {err}");
-                                        failures.push_obj(JsonObj::new().str("tag", &tag).str("error", &err));
-                                    }
-                                }
-                            }
+                for &th in &threads_list {
+                    for &cand in &supported {
+                        let isa_variants: Vec<Option<String>> =
+                            if cand.backend == "onednn" { onednn_isas.clone() } else { vec![None] };
+                        for od_isa in isa_variants {
+                            specs.extend(builds.iter().map(|&build| (build, aff, th, cand, od_isa.clone())));
                         }
                     }
+                }
+            }
+
+            // The first plain 1T cell also writes the reference snapshot, so it starts and is checked first.
+            let ref_spec = specs.iter().position(|(_, _, th, cand, _)| *th == 1 && cand.backend == "plain");
+            if let Some(idx) = ref_spec {
+                specs[..=idx].rotate_right(1);
+            } else {
+                let ref_out = runs_dir.join(format!("ref_{ds_idx}_plain.json"));
+                let options = [("--warmup", "0"), ("--runs", "0"), ("--dump-ll", ref_file.as_str())];
+                eprintln!("[matrix] generating verify-only reference LL for dataset #{ds_idx} ({ds})");
+                run_child(&exe, &replay_args(&options, &ref_out), None)?;
+            }
+
+            let mut cells = Vec::new();
+            for (idx, (build, aff, th, cand, od_isa)) in specs.iter().enumerate() {
+                let is_ref = ref_spec.is_some() && idx == 0;
+                let od_tag = od_isa.as_deref().unwrap_or("default");
+                let tag = format!(
+                    "replay_ds{ds_idx}_{}_{}_{}_{}_{}t_{}{}",
+                    cand.backend,
+                    sanitize_tag(cand.isa.as_str()),
+                    sanitize_tag(od_tag),
+                    sanitize_tag(mode_str),
+                    th,
+                    sanitize_tag(&aff.label()),
+                    build.1
+                );
+                let out_file = runs_dir.join(format!("{tag}.json"));
+                let options = [
+                    ("--backend", cand.backend),
+                    ("--isa", cand.isa.as_str()),
+                    ("--threads", &th.to_string()),
+                    ("--asset-mode", mode_str),
+                    ("--affinity", &aff.label()),
+                    ("--warmup", &warmup.to_string()),
+                    ("--runs", &runs.to_string()),
+                    (if is_ref { "--dump-ll" } else { "--ref-ll" }, &ref_file),
+                ];
+                let mut args = replay_args(&options, &out_file);
+                args.push("--stepped".into());
+                eprintln!("[matrix] warming {tag}");
+                match Cell::start(build.0, tag.clone(), out_file, &args, od_isa.as_deref()) {
+                    Ok(cell) => cells.push(cell),
+                    Err(err) if is_ref => return Err(format!("reference cell {tag} failed: {err}")),
+                    Err(err) => failures.push(&tag, &err),
+                }
+            }
+
+            // Upstream has one backend and its host always uses one thread. A mode given twice measures the noise.
+            if let Some(exe) = &upstream_exe {
+                for (idx, &mode) in upstream_modes.iter().enumerate() {
+                    for aff in &affinities {
+                        let mode = asset_mode_str(mode);
+                        let tag = format!("replay_ds{ds_idx}_upstream{idx}_{mode}_1t_{}", sanitize_tag(&aff.label()));
+                        let out_file = runs_dir.join(format!("{tag}.json"));
+                        let out = out_file.to_string_lossy();
+                        let mut args = vec!["--stepped".to_string()];
+                        let options = [
+                            ("--dataset", ds.as_str()),
+                            ("--sentences", &sentences),
+                            ("--rerank", &rerank),
+                            ("--profile", &profile),
+                            ("--asset-mode", mode),
+                            ("--affinity", &aff.label()),
+                            ("--warmup", &warmup.to_string()),
+                            ("--runs", &runs.to_string()),
+                            ("--out", &*out),
+                        ];
+                        let variants = variants.as_deref().map(|v| ("--variants", v));
+                        for (name, value) in options.into_iter().chain(variants) {
+                            args.extend([name.to_string(), value.to_string()]);
+                        }
+                        eprintln!("[matrix] warming {tag}");
+                        match Cell::start(exe, tag.clone(), out_file.clone(), &args, None) {
+                            Ok(cell) => cells.push(cell),
+                            Err(err) => failures.push(&tag, &err),
+                        }
+                    }
+                }
+            }
+
+            for round in 0..runs {
+                eprintln!("[matrix] pass {}/{runs} of {} cells", round + 1, cells.len());
+                let mut turns = std::mem::take(&mut cells);
+                if round % 2 == 1 {
+                    turns.reverse();
+                }
+                for cell in turns {
+                    let tag = cell.tag.clone();
+                    match cell.pass() {
+                        Ok(cell) => cells.push(cell),
+                        Err(err) => failures.push(&tag, &err),
+                    }
+                }
+                if round % 2 == 1 {
+                    cells.reverse();
+                }
+            }
+
+            eprintln!("[matrix] checking results against the reference");
+            for cell in cells {
+                let tag = cell.tag.clone();
+                match cell.finish() {
+                    Ok(text) => replay_docs.push_raw(text.trim().to_string()),
+                    Err(err) => failures.push(&tag, &err),
                 }
             }
         }
@@ -382,12 +647,15 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
         .u64("schema_version", SCHEMA_VERSION)
         .str("kind", "bundle")
         .str("suite", &suite)
+        .str("asset_mode", mode_str)
+        .str("sentences", &sentences)
+        .str("rerank_mode", &rerank)
         .obj("host", host.to_json())
         .obj("artifacts", artifacts)
         .arr("candidates", candidates_to_json(&cands))
         .arr("micro_runs", micro_docs)
         .arr("replay_runs", replay_docs)
-        .arr("failures", failures)
+        .arr("failures", failures.0)
         .finish();
 
     let bundle_path = out_dir.join(format!("{}-bundle.json", host.cpu_slug()));

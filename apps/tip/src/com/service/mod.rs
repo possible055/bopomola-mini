@@ -1,6 +1,7 @@
 mod candidates;
 mod focus;
 mod keyboard;
+mod latency;
 mod layout;
 mod lifecycle;
 mod mode;
@@ -112,6 +113,7 @@ pub struct TextService {
     pub(in crate::com::service) poller: RefCell<Poller>,
     /// Generation-guarded UI presentation queue + 100 ms inertia state.
     pub(in crate::com::service) presentation: RefCell<Presentation<cand::Show>>,
+    latency: Option<latency::Latency>,
     /// Single in-flight key metadata while `PendingKey` waits for late `Out(N)`.
     pub(in crate::com::service) pending_key_meta: RefCell<Option<PendingKeyMeta>>,
     /// Context associated with an in-flight `PendingKey`.
@@ -176,6 +178,7 @@ impl TextService {
             last_char_kind: Cell::new(LastCharKind::Unknown),
             poller: RefCell::new(Poller::default()),
             presentation: RefCell::new(Presentation::default()),
+            latency: latency::Latency::open(),
             pending_key_meta: RefCell::new(None),
             pending_ctx: RefCell::new(None),
             last_anchor: RefCell::new(CompAnchorCache::default()),

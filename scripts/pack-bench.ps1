@@ -88,12 +88,10 @@ if ($dllSrc) {
 }
 
 if ($Datasets.Count -eq 0) {
-    $defaultSets = @(
-        (Join-Path $root 'eval\bench\suite-v1\dev302.txt'),
-        (Join-Path $root 'eval\dev\user-typing.txt'),
-        (Join-Path $root 'local\rerank-replay\synth-31.txt')
-    )
-    $Datasets = @($defaultSets | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+    $defaultSet = Join-Path $root 'eval\bench\suite-v1\dev302.txt'
+    if (Test-Path -LiteralPath $defaultSet -PathType Leaf) {
+        $Datasets = @($defaultSet)
+    }
 }
 
 $bundledDatasets = @()
@@ -109,13 +107,18 @@ foreach ($ds in $Datasets) {
 
 $runnerScript = @'
 param(
-    [ValidateSet('quick', 'full')]
+    [ValidateSet('quick', 'full', 'isa')]
     [string]$Suite = 'full',
-    [string]$Affinity = '',
+    [ValidateSet('speed', 'memory')]
+    [string]$AssetMode = 'speed',
+    [string]$Backends = 'onednn,rust,int8',
     [string]$Threads = '1,2',
-    [string]$AssetModes = '',
+    [string]$Affinity = '',
     [string]$Profile = 'chat',
     [string]$Pred = 'off',
+    [string]$Sentences = '',
+    [ValidateSet('each', 'final')]
+    [string]$Rerank = 'each',
     [switch]$SkipMicro,
     [switch]$SkipReplay,
     [string]$OutDir = ''
@@ -154,13 +157,16 @@ $argsList = @(
     'matrix',
     '--suite', $Suite,
     '--data', $kitRoot,
+    '--asset-mode', $AssetMode,
+    '--backends', $Backends,
     '--threads', $Threads,
     '--profile', $Profile,
     '--pred', $Pred,
+    '--rerank', $Rerank,
     '--out-dir', $targetOut
 )
+if ($Sentences) { $argsList += @('--sentences', $Sentences) }
 if ($Affinity) { $argsList += @('--affinity', $Affinity) }
-if ($AssetModes) { $argsList += @('--asset-modes', $AssetModes) }
 if ($SkipMicro) { $argsList += '--skip-micro' }
 if ($SkipReplay) { $argsList += '--skip-replay' }
 
@@ -172,7 +178,7 @@ if ($manifest.datasets.Count -gt 0) {
     $argsList += @('--dataset', 'builtin-synth')
 }
 
-Write-Host "[RUN]   Running benchmark matrix ($Suite)..."
+Write-Host "[RUN]   Running benchmark matrix ($Suite, mode=$AssetMode, backends=$Backends, threads=$Threads)..."
 & $exe @argsList
 if ($LASTEXITCODE -ne 0) { throw "matrix failed with exit code $LASTEXITCODE" }
 Write-Host "[DONE]  Results saved under $targetOut"
@@ -191,8 +197,8 @@ $checkFiles = @('shanjie-bench.exe')
 if (Test-Path -LiteralPath (Join-Path $outPath 'dnnl.dll') -PathType Leaf) {
     $checkFiles += 'dnnl.dll'
 }
-Get-ChildItem -LiteralPath (Join-Path $dstData 'lm') -File | ForEach-Object {
-    $checkFiles += "data/lm/$($_.Name)"
+Get-ChildItem -LiteralPath $dstData -Recurse -File | ForEach-Object {
+    $checkFiles += 'data' + $_.FullName.Substring((Get-Item -LiteralPath $dstData).FullName.Length).Replace('\', '/')
 }
 foreach ($ds in $bundledDatasets) {
     $checkFiles += $ds

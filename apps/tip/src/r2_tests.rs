@@ -207,18 +207,22 @@ fn r2_popups_and_uielem_keep_empty_title_and_zero_on_clear_and_panic() {
     assert_cleared("panic");
 
     // 4. present_ui retry contract: HostDraws drops Show immediately; DrawD2D returns Some(Show).
-    assert!(cand::present_ui(Some(&mgr), make_show(Some(rect), true), None).is_none());
+    let (retry, endpoint) = cand::present_with_result(Some(&mgr), make_show(Some(rect), true), None);
+    assert!(retry.is_none());
+    assert_eq!(endpoint, Some(cand::Presented::Tsf));
     cand::hide();
 
-    let returned = cand::present_ui(None, make_show(Some(rect), true), None)
-        .expect("DrawD2D && needs_layout_retry returns Some(Show)");
+    let (retry, endpoint) = cand::present_with_result(None, make_show(Some(rect), true), None);
+    assert_eq!(endpoint, Some(cand::Presented::D2d));
+    let returned = retry.expect("DrawD2D && needs_layout_retry returns Some(Show)");
     assert!(returned.needs_layout_retry);
     assert_eq!(returned.anchor_span, Some((0, 1)));
     drop(returned);
     cand::hide();
 
-    let returned_none =
-        cand::present_ui(None, make_show(None, true), None).expect("Fallback C DrawD2D returns Some(Show)");
+    let (retry, endpoint) = cand::present_with_result(None, make_show(None, true), None);
+    assert_eq!(endpoint, None);
+    let returned_none = retry.expect("Fallback C DrawD2D returns Some(Show)");
     let r2: Result<()> = guard::com_with(
         || -> Result<()> {
             let _held = returned_none;

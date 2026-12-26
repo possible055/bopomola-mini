@@ -125,6 +125,15 @@ repos:
         groups: [rust]
         priority: 31
 
+      - id: cargo-clippy-typing-bench
+        name: "[rust] clippy (typing bench)"
+        language: system
+        entry: cargo clippy --locked -p bopomola-typing-bench --features bench-identity -- -D warnings
+        files: *rust_inputs
+        pass_filenames: false
+        groups: [rust]
+        priority: 31
+
       - id: cargo-test
         name: "[rust] test (workspace)"
         language: system

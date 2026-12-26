@@ -13,6 +13,7 @@ use crate::link::client;
 use crate::tsf::same_com_identity;
 use crate::ui::candidate as cand;
 use crate::ui::modehint;
+use bopomola_protocol::ids::BENCH_BUILD;
 use std::cell::Cell;
 use windows::Win32::Foundation::E_INVALIDARG;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
@@ -55,8 +56,12 @@ impl TextService_Impl {
         // SAFETY: live interfaces; the sinks are this object's own interfaces.
         unsafe {
             let ks: ITfKeystrokeMgr = mgr.cast()?;
-            ks.AdviseKeyEventSink(tid, &self.to_interface::<ITfKeyEventSink>(), true)?;
-            self.key_sink_on.set(true);
+            match ks.AdviseKeyEventSink(tid, &self.to_interface::<ITfKeyEventSink>(), true) {
+                Ok(()) => self.key_sink_on.set(true),
+                // Windows refuses an unregistered text service here. The typing bench never registers it and hands over the keys itself.
+                Err(_) if BENCH_BUILD => {}
+                Err(e) => return Err(e),
+            }
             if should_preserve_simplified_hotkey(
                 client::may_connect(),
                 client::may_menu_action(),

@@ -1,5 +1,4 @@
-use crate::json::{JsonArr, JsonObj};
-use bopomola_engine::tinylm::IsaOverride;
+use crate::json::JsonObj;
 
 #[derive(Clone, Debug)]
 pub(crate) struct IsaFlags {
@@ -363,6 +362,7 @@ impl AffinitySpec {
 pub(crate) struct AppliedAffinity {
     pub(crate) spec: String,
     pub(crate) applied_mask: Option<u64>,
+    pub(crate) priority: &'static str,
     pub(crate) ecoqos_disabled: bool,
 }
 
@@ -371,6 +371,7 @@ impl AppliedAffinity {
         JsonObj::new()
             .str("spec", &self.spec)
             .opt_str("applied_mask", self.applied_mask.map(|m| format!("0x{m:x}")).as_deref())
+            .str("priority", self.priority)
             .bool("ecoqos_disabled", self.ecoqos_disabled)
     }
 }
@@ -382,15 +383,16 @@ pub(crate) fn configure_process(
     threads: usize,
 ) -> Result<AppliedAffinity, String> {
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, HIGH_PRIORITY_CLASS, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-        PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling,
-        SetPriorityClass, SetProcessAffinityMask, SetProcessInformation,
+        GetCurrentProcess, MEMORY_PRIORITY_INFORMATION, MEMORY_PRIORITY_NORMAL, NORMAL_PRIORITY_CLASS,
+        PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        PROCESS_POWER_THROTTLING_STATE, ProcessMemoryPriority, ProcessPowerThrottling, SetPriorityClass,
+        SetProcessAffinityMask, SetProcessInformation,
     };
 
     let mask = spec.resolve_mask(host, threads)?;
     let proc = unsafe { GetCurrentProcess() };
     unsafe {
-        SetPriorityClass(proc, HIGH_PRIORITY_CLASS);
+        SetPriorityClass(proc, NORMAL_PRIORITY_CLASS);
     }
     let mut throttle = PROCESS_POWER_THROTTLING_STATE {
         Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
@@ -405,6 +407,15 @@ pub(crate) fn configure_process(
             core::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
         ) != 0
     };
+    let mem_prio = MEMORY_PRIORITY_INFORMATION { MemoryPriority: MEMORY_PRIORITY_NORMAL };
+    unsafe {
+        SetProcessInformation(
+            proc,
+            ProcessMemoryPriority,
+            (&mem_prio as *const MEMORY_PRIORITY_INFORMATION).cast(),
+            core::mem::size_of::<MEMORY_PRIORITY_INFORMATION>() as u32,
+        );
+    }
 
     if let Some(m) = mask {
         let ok = unsafe { SetProcessAffinityMask(proc, m as usize) };
@@ -413,7 +424,7 @@ pub(crate) fn configure_process(
         }
     }
 
-    Ok(AppliedAffinity { spec: spec.label(), applied_mask: mask, ecoqos_disabled })
+    Ok(AppliedAffinity { spec: spec.label(), applied_mask: mask, priority: "normal", ecoqos_disabled })
 }
 
 #[cfg(not(windows))]
@@ -423,7 +434,7 @@ pub(crate) fn configure_process(
     threads: usize,
 ) -> Result<AppliedAffinity, String> {
     let mask = spec.resolve_mask(host, threads)?;
-    Ok(AppliedAffinity { spec: spec.label(), applied_mask: mask, ecoqos_disabled: false })
+    Ok(AppliedAffinity { spec: spec.label(), applied_mask: mask, priority: "normal", ecoqos_disabled: false })
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -489,81 +500,23 @@ pub(crate) fn sample_mem() -> ProcMem {
     ProcMem::default()
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct BackendIsaCandidate {
-    pub(crate) backend: &'static str,
-    pub(crate) isa: IsaOverride,
-    pub(crate) supported: bool,
-    pub(crate) reason: Option<&'static str>,
-}
-
-impl BackendIsaCandidate {
-    pub(crate) fn to_json(&self) -> JsonObj {
-        JsonObj::new()
-            .str("backend", self.backend)
-            .str("isa", self.isa.as_str())
-            .bool("supported", self.supported)
-            .opt_str("reason", self.reason)
+/// User and kernel time of every thread of this process so far.
+#[cfg(windows)]
+pub(crate) fn process_cpu_ms() -> f64 {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    let mut times = [FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }; 4];
+    let [created, exited, kernel, user] = &mut times;
+    if unsafe { GetProcessTimes(GetCurrentProcess(), created, exited, kernel, user) } == 0 {
+        return f64::NAN;
     }
+    let ticks = |t: &FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    (ticks(kernel) + ticks(user)) as f64 / 1e4
 }
 
-pub(crate) fn enumerate_candidates(host: &HostInfo, has_onednn_dll: bool) -> Vec<BackendIsaCandidate> {
-    let f = &host.isa;
-    let mut out = vec![
-        BackendIsaCandidate { backend: "plain", isa: IsaOverride::PlainScalar, supported: true, reason: None },
-        BackendIsaCandidate {
-            backend: "plain",
-            isa: IsaOverride::PlainAvx2,
-            supported: f.avx2,
-            reason: (!f.avx2).then_some("missing avx2"),
-        },
-        BackendIsaCandidate {
-            backend: "plain",
-            isa: IsaOverride::PlainAvx512,
-            supported: f.avx512f,
-            reason: (!f.avx512f).then_some("missing avx512f"),
-        },
-        BackendIsaCandidate {
-            backend: "onednn",
-            isa: IsaOverride::Auto,
-            supported: has_onednn_dll && f.avx2 && f.fma,
-            reason: if !(f.avx2 && f.fma) {
-                Some("missing avx2+fma")
-            } else if !has_onednn_dll {
-                Some("dnnl.dll not found")
-            } else {
-                None
-            },
-        },
-        BackendIsaCandidate {
-            backend: "int8",
-            isa: IsaOverride::Int8Avx2,
-            supported: f.avx2,
-            reason: (!f.avx2).then_some("missing avx2"),
-        },
-        BackendIsaCandidate {
-            backend: "int8",
-            isa: IsaOverride::Int8AvxVnni,
-            supported: f.avx2 && f.avxvnni,
-            reason: (!(f.avx2 && f.avxvnni)).then_some("missing avxvnni"),
-        },
-        BackendIsaCandidate {
-            backend: "int8",
-            isa: IsaOverride::Int8Avx512Vnni,
-            supported: f.avx2 && f.avx512vnni && f.avx512vl,
-            reason: (!(f.avx2 && f.avx512vnni && f.avx512vl)).then_some("missing avx512vnni+avx512vl"),
-        },
-    ];
-    let _ = &mut out;
-    out
-}
-
-pub(crate) fn candidates_to_json(cands: &[BackendIsaCandidate]) -> JsonArr {
-    let mut arr = JsonArr::new();
-    for c in cands {
-        arr.push_obj(c.to_json());
-    }
-    arr
+#[cfg(not(windows))]
+pub(crate) fn process_cpu_ms() -> f64 {
+    f64::NAN
 }
 
 #[cfg(test)]

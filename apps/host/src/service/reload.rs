@@ -18,9 +18,9 @@ impl InputService {
     pub fn on_settings_changed(&self) {
         let _rebuild_guard = self.rebuild_lock.lock().unwrap_or_else(PoisonError::into_inner);
         let trace_was_on = self.tracer.is_enabled();
-        let start_ts_us = self.tracer.now_us();
+        let cpu0 = trace_was_on.then(sample_cpu);
+        let mut start_ts_us = if trace_was_on { self.tracer.now_us() } else { 0 };
         let t0 = Instant::now();
-        let cpu0 = if trace_was_on { Some(sample_cpu()) } else { None };
         let mut next = match self.store.load() {
             Ok(s) => s,
             Err(e) => {
@@ -29,10 +29,10 @@ impl InputService {
             }
         };
         let debug_trace_flag = next.debug_trace;
-        self.tracer.sync_enabled(
-            debug_trace_flag,
-            SessionMeta { asset_mode: self.assets.mode(), settings: &next, reason: "settings_changed" },
-        );
+        self.tracer.sync_enabled(debug_trace_flag, SessionMeta::from_assets(&self.assets, &next, "settings_changed"));
+        if !trace_was_on && self.tracer.is_enabled() {
+            start_ts_us = self.tracer.now_us();
+        }
         let mut rebuilt_engine = false;
         let mut rebuild_us = 0u64;
         let mut installed_immediately = false;
@@ -182,10 +182,11 @@ impl InputService {
         cfg.app_profiles_hashed = new_hashed;
         drop(cfg);
         if self.tracer.is_enabled() {
+            let dur_us = t0.elapsed().as_micros() as u64;
             let cpu_us = cpu0.map_or(0, |c0| sample_cpu().delta_total_us(c0));
             self.tracer.record_settings_reload(&SettingsReloadTrace {
                 start_ts_us,
-                dur_us: t0.elapsed().as_micros() as u64,
+                dur_us,
                 cpu_us,
                 need_live,
                 rebuilt_engine,

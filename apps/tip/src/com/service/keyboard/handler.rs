@@ -238,6 +238,7 @@ impl TextService_Impl {
     }
 
     fn key_down(&self, pic: Ref<'_, ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<bool> {
+        let started = self.latency.as_ref().map(|_| std::time::Instant::now());
         let vk = wparam.0 as u32;
         if self.observe_shift_or_interrupt_down(vk, lparam) {
             self.simplified_hotkey_held.set(None);
@@ -271,6 +272,7 @@ impl TextService_Impl {
         }
         self.poller.borrow_mut().key();
         self.invalidate_presentation();
+        let timing = started.and_then(|start| Some((start, self.presentation.try_borrow().ok()?.generation())));
         if keys::is_ctrl_a(vk, mods) && self.has_input_in_progress() {
             let sel_open = self.sel_open.get();
             if self.settle_composition(&ctx).is_err() {
@@ -572,7 +574,17 @@ impl TextService_Impl {
             }
             Ok(())
         });
-        Ok(self.finish_sync_outcome(outcome.take(), granted.is_ok(), Some(me), true, Some(ascii_mode)))
+        let outcome = outcome.take();
+        if let (Some(trace), Some((start, generation))) = (&self.latency, timing)
+            && granted.is_ok()
+            && (outcome.ran || outcome.entered_pending)
+            && self.active.get()
+            && !self.last_field_sensitive.get()
+            && self.presentation.try_borrow().is_ok_and(|pr| pr.generation() == generation)
+        {
+            trace.key(start, outcome.entered_pending);
+        }
+        Ok(self.finish_sync_outcome(outcome, granted.is_ok(), Some(me), true, Some(ascii_mode)))
     }
 }
 
