@@ -91,6 +91,7 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
     let mut dll_path: Option<PathBuf> = None;
     let mut cache_dir: Option<PathBuf> = None;
     let mut datasets: Vec<String> = Vec::new();
+    let mut variants = None;
     let mut affinities_arg: Option<String> = None;
     let mut threads_arg: Option<String> = None;
     let mut modes_arg: Option<String> = None;
@@ -112,6 +113,7 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
             "--dll" => dll_path = Some(PathBuf::from(val()?)),
             "--cache-dir" => cache_dir = Some(PathBuf::from(val()?)),
             "--dataset" => datasets.push(val()?),
+            "--variants" => variants = Some(val()?),
             "--affinity" => affinities_arg = Some(val()?),
             "--threads" => threads_arg = Some(val()?),
             "--asset-modes" => modes_arg = Some(val()?),
@@ -154,20 +156,17 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
         .collect::<Result<Vec<_>, _>>()?;
 
     let host = HostInfo::detect();
-    let affinities: Vec<AffinitySpec> = match affinities_arg {
-        Some(raw) => {
-            raw.split(',').filter(|s| !s.is_empty()).map(AffinitySpec::parse).collect::<Result<Vec<_>, _>>()?
+    let affinities = affinities_arg
+        .as_deref()
+        .unwrap_or("auto")
+        .split(',')
+        .map(AffinitySpec::parse)
+        .collect::<Result<Vec<_>, _>>()?;
+    for &affinity in &affinities {
+        for &threads in &threads_list {
+            affinity.resolve_mask(&host, threads)?;
         }
-        None => {
-            if host.has_hybrid && suite == "full" {
-                vec![AffinitySpec::PCore, AffinitySpec::ECore]
-            } else if host.p_core_first_threads.len() >= 2 {
-                vec![AffinitySpec::PCore]
-            } else {
-                vec![AffinitySpec::Auto]
-            }
-        }
-    };
+    }
 
     if datasets.is_empty() {
         let dev302 = data_root.join("eval/bench/suite-v1/dev302.txt");
@@ -263,7 +262,7 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
         for (ds_idx, ds) in datasets.iter().enumerate() {
             let ref_file = refs_dir.join(format!("ref_{ds_idx}.bin"));
             let ref_out = runs_dir.join(format!("ref_{ds_idx}_plain.json"));
-            let ref_args = vec![
+            let mut ref_args = vec![
                 "replay".to_string(),
                 "--data".to_string(),
                 data_root.to_string_lossy().into_owned(),
@@ -294,6 +293,9 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
                 "--out".to_string(),
                 ref_out.to_string_lossy().into_owned(),
             ];
+            if let Some(variants) = &variants {
+                ref_args.extend(["--variants".to_string(), variants.clone()]);
+            }
             eprintln!("[matrix] generating reference LL for dataset #{ds_idx} ({ds})");
             spawn_child(&exe, &ref_args, None)?;
 
@@ -315,7 +317,7 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
                                     sanitize_tag(&aff.label())
                                 );
                                 let out_file = runs_dir.join(format!("{tag}.json"));
-                                let sub_args = vec![
+                                let mut sub_args = vec![
                                     "replay".to_string(),
                                     "--data".to_string(),
                                     data_root.to_string_lossy().into_owned(),
@@ -348,6 +350,9 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
                                     "--out".to_string(),
                                     out_file.to_string_lossy().into_owned(),
                                 ];
+                                if let Some(variants) = &variants {
+                                    sub_args.extend(["--variants".to_string(), variants.clone()]);
+                                }
                                 eprintln!("[matrix] {tag}");
                                 match spawn_child(&exe, &sub_args, od_isa.as_deref()) {
                                     Ok(()) => {

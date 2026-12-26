@@ -69,14 +69,14 @@ impl HostInfo {
         let isa = IsaFlags::detect();
         let cpu_brand = detect_cpu_brand();
         let topo = detect_topology();
-        let (p_first, e_first, has_hybrid) = classify_cores(&topo.cores);
+        let (p_first, e_first) = classify_cores(&topo.cores, is_intel_hybrid());
         Self {
             cpu_brand,
             arch: std::env::consts::ARCH,
             os: std::env::consts::OS,
             logical_cores: topo.logical_cores,
             physical_cores: topo.cores.len().max(1),
-            has_hybrid,
+            has_hybrid: !p_first.is_empty() && !e_first.is_empty(),
             p_core_first_threads: p_first,
             e_core_first_threads: e_first,
             l1d_kb: topo.l1d_kb,
@@ -126,32 +126,41 @@ impl HostInfo {
     }
 }
 
-fn classify_cores(cores: &[CoreInfo]) -> (Vec<u64>, Vec<u64>, bool) {
-    if cores.is_empty() {
-        return (Vec::new(), Vec::new(), false);
+fn classify_cores(cores: &[CoreInfo], intel_hybrid: bool) -> (Vec<u64>, Vec<u64>) {
+    if !intel_hybrid {
+        return (Vec::new(), Vec::new());
     }
-    let min_eff = cores.iter().map(|c| c.efficiency_class).min().unwrap_or(0);
-    let max_eff = cores.iter().map(|c| c.efficiency_class).max().unwrap_or(0);
-    let first_bit = |m: u64| m.isolate_lowest_one();
-    if min_eff == max_eff {
-        let all: Vec<u64> = cores.iter().map(|c| first_bit(c.mask)).filter(|&b| b != 0).collect();
-        return (all, Vec::new(), false);
-    }
+    let cores = cores.iter().filter(|core| core.mask != 0);
+    let mut classes: Vec<_> = cores.clone().map(|core| core.efficiency_class).collect();
+    classes.sort_unstable();
+    classes.dedup();
+    let [_, p_class] = classes[..] else { return (Vec::new(), Vec::new()) };
     let mut p = Vec::new();
     let mut e = Vec::new();
-    for c in cores {
-        let bit = first_bit(c.mask);
-        if bit == 0 {
-            continue;
-        }
-        if c.efficiency_class == max_eff {
-            p.push(bit);
+    for core in cores {
+        if core.efficiency_class == p_class {
+            p.push(core.mask.isolate_lowest_one());
         } else {
-            e.push(bit);
+            e.push(core.mask.isolate_lowest_one());
         }
     }
-    let hybrid = !p.is_empty() && !e.is_empty();
-    (p, e, hybrid)
+    (p, e)
+}
+
+fn is_intel_hybrid() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use core::arch::x86_64::{__cpuid, __cpuid_count};
+
+        const HYBRID: u32 = 1 << 15;
+        let basic = __cpuid(0);
+        let vendor = [basic.ebx.to_le_bytes(), basic.edx.to_le_bytes(), basic.ecx.to_le_bytes()].concat();
+        basic.eax >= 7 && vendor == b"GenuineIntel" && (__cpuid_count(7, 0).edx & HYBRID) != 0
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
 }
 
 fn detect_cpu_brand() -> String {
@@ -327,6 +336,28 @@ impl AffinitySpec {
             Self::Mask(m) => format!("0x{m:x}"),
         }
     }
+
+    pub(crate) fn resolve_mask(self, host: &HostInfo, threads: usize) -> Result<Option<u64>, String> {
+        if !cfg!(windows) && self != Self::Auto {
+            return Err("affinity pinning is only supported on Windows".into());
+        }
+        let cores = match self {
+            Self::Auto => return Ok(None),
+            Self::Mask(mask) => return Ok(Some(mask)),
+            Self::PCore => &host.p_core_first_threads,
+            Self::ECore => &host.e_core_first_threads,
+        };
+        if !host.has_hybrid {
+            return Err(format!(
+                "--affinity {} requires an Intel hybrid CPU with distinct P-cores and E-cores; use --affinity auto",
+                self.label()
+            ));
+        }
+        if cores.len() < threads {
+            return Err(format!("requested {} for {threads} threads, found only {} cores", self.label(), cores.len()));
+        }
+        Ok(Some(cores.iter().take(threads).copied().fold(0, |mask, core| mask | core)))
+    }
 }
 
 pub(crate) struct AppliedAffinity {
@@ -356,6 +387,7 @@ pub(crate) fn configure_process(
         SetPriorityClass, SetProcessAffinityMask, SetProcessInformation,
     };
 
+    let mask = spec.resolve_mask(host, threads)?;
     let proc = unsafe { GetCurrentProcess() };
     unsafe {
         SetPriorityClass(proc, HIGH_PRIORITY_CLASS);
@@ -374,30 +406,6 @@ pub(crate) fn configure_process(
         ) != 0
     };
 
-    let mask = match spec {
-        AffinitySpec::Auto => None,
-        AffinitySpec::Mask(m) => Some(m),
-        AffinitySpec::PCore => {
-            if host.p_core_first_threads.len() < threads {
-                return Err(format!(
-                    "requested p-core for {threads} threads, found only {} p-cores",
-                    host.p_core_first_threads.len()
-                ));
-            }
-            Some(host.p_core_first_threads.iter().take(threads).copied().fold(0, |a, b| a | b))
-        }
-        AffinitySpec::ECore => {
-            if !host.has_hybrid || host.e_core_first_threads.len() < threads {
-                return Err(format!(
-                    "requested e-core for {threads} threads, found {} e-cores (hybrid={})",
-                    host.e_core_first_threads.len(),
-                    host.has_hybrid
-                ));
-            }
-            Some(host.e_core_first_threads.iter().take(threads).copied().fold(0, |a, b| a | b))
-        }
-    };
-
     if let Some(m) = mask {
         let ok = unsafe { SetProcessAffinityMask(proc, m as usize) };
         if ok == 0 {
@@ -410,14 +418,12 @@ pub(crate) fn configure_process(
 
 #[cfg(not(windows))]
 pub(crate) fn configure_process(
-    _host: &HostInfo,
+    host: &HostInfo,
     spec: AffinitySpec,
-    _threads: usize,
+    threads: usize,
 ) -> Result<AppliedAffinity, String> {
-    if spec != AffinitySpec::Auto {
-        return Err("affinity pinning is only supported on Windows".into());
-    }
-    Ok(AppliedAffinity { spec: spec.label(), applied_mask: None, ecoqos_disabled: false })
+    let mask = spec.resolve_mask(host, threads)?;
+    Ok(AppliedAffinity { spec: spec.label(), applied_mask: mask, ecoqos_disabled: false })
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -558,4 +564,24 @@ pub(crate) fn candidates_to_json(cands: &[BackendIsaCandidate]) -> JsonArr {
         arr.push_obj(c.to_json());
     }
     arr
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CoreInfo, classify_cores};
+
+    #[test]
+    fn core_affinity_requires_an_unambiguous_intel_hybrid_topology() {
+        let cores = [
+            CoreInfo { mask: 0b11, efficiency_class: 1 },
+            CoreInfo { mask: 0b100, efficiency_class: 0 },
+            CoreInfo { mask: 0b11000, efficiency_class: 1 },
+            CoreInfo { mask: 0b100000, efficiency_class: 2 },
+        ];
+
+        assert_eq!(classify_cores(&cores[..3], true), (vec![0b1, 0b1000], vec![0b100]));
+        assert_eq!(classify_cores(&cores[..3], false), (vec![], vec![]));
+        assert_eq!(classify_cores(&cores[..1], true), (vec![], vec![]));
+        assert_eq!(classify_cores(&cores, true), (vec![], vec![]));
+    }
 }

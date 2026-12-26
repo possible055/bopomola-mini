@@ -75,6 +75,46 @@ def method_label(cfg: dict[str, Any]) -> str:
     return f"{be}/{isa}"
 
 
+def replay_measurement(run: dict[str, Any]) -> str:
+    return run.get("measurement", "legacy-traced" if run.get("schema_version", 1) == 1 else "unknown")
+
+
+def replay_context(run: dict[str, Any]) -> tuple[str, str, str, str, str, str]:
+    art = run.get("artifacts", {})
+    cfg = run.get("config", {})
+    return (
+        art.get("dataset_name", "?"),
+        art.get("dataset_sha256", ""),
+        cfg.get("profile", "?"),
+        cfg.get("pred", "?"),
+        cfg.get("packs", "?"),
+        replay_measurement(run),
+    )
+
+
+def replay_context_label(context: tuple[str, ...]) -> str:
+    name, dataset_sha, profile, pred, packs, measurement = context
+    dataset = f"`{name}` (`{dataset_sha[:12]}`)" if dataset_sha else f"`{name}`"
+    return f"{dataset}, profile=`{profile}`, pred=`{pred}`, packs=`{packs}`, `{measurement}`"
+
+
+def matches_reference_output(run: dict[str, Any]) -> bool:
+    c = run.get("correctness", {})
+    if c.get("status") not in ("pass", "review") or c.get("output_exact") is not True:
+        return False
+    if c.get("pick_diffs") != 0 or c.get("commit_diffs") != 0:
+        return False
+    return replay_measurement(run) == "legacy-traced" or (
+        c.get("candidate_cases", 0) > 0
+        and c.get("candidate_order_diffs") == 0
+        and c.get("candidate_commit_diffs") == 0
+    )
+
+
+def percent(value: Any) -> str:
+    return f"{value:.2%}" if isinstance(value, (int, float)) else "-"
+
+
 def check_artifact_consistency(replay_runs: list[dict[str, Any]], micro_runs: list[dict[str, Any]]) -> list[str]:
     warnings: list[str] = []
     tl_hashes = {
@@ -140,17 +180,16 @@ def build_markdown(
         lines.append("")
 
     if replay_runs:
-        lines.append("## 2. End-to-End Replay Latency & Memory")
+        lines.append("## 2. Engine Replay Latency & Memory")
         lines.append("")
-        grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
+        lines.append("`untraced-engine` timings exclude tracing. Legacy traced runs use separate baselines.")
+        lines.append("")
+        grouped: dict[tuple[str, ...], list[dict[str, Any]]] = defaultdict(list)
         for r in replay_runs:
-            art = r.get("artifacts", {})
-            cfg = r.get("config", {})
-            key = (art.get("dataset_name", "?"), cfg.get("profile", "?"), cfg.get("pred", "?"))
-            grouped[key].append(r)
+            grouped[replay_context(r)].append(r)
 
-        for (ds_name, profile, pred), runs in sorted(grouped.items()):
-            lines.append(f"### Dataset: `{ds_name}` (profile=`{profile}`, pred=`{pred}`)")
+        for context, runs in sorted(grouped.items()):
+            lines.append(f"### Dataset: {replay_context_label(context)}")
             lines.append("")
             # Baseline per (cpu_slug, affinity, asset_mode): plain/avx2 1T, falling back to plain/scalar 1T.
             baseline_p50: dict[tuple[str, str, str], float] = {}
@@ -168,7 +207,7 @@ def build_markdown(
                         baseline_p50[k] = p50
 
             lines.append(
-                "| CPU | Affinity | Mode | Method | T | p50 (ms) | p95 (ms) | CV% | Speedup | Load (ms) | Peak Priv (MiB) | Trim Priv (MiB) | Gate (max \\|ΔLL\\|) |"
+                "| CPU | Affinity | Mode | Method | T | Rerank p50 (ms) | Rerank p95 (ms) | CV% | Speedup | Load (ms) | Peak Priv (MiB) | Trim Priv (MiB) | Reference Check (max \\|ΔLL\\|) |"
             )
             lines.append("|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|")
             runs_sorted = sorted(
@@ -203,12 +242,52 @@ def build_markdown(
                 )
             lines.append("")
 
-        lines.append("## 3. Rerank Stage Breakdown (TinyLMTraceStats)")
+        scored_runs = [r for r in replay_runs if "accuracy" in r or "candidate_cases" in r.get("correctness", {})]
+        if scored_runs:
+            lines.append("## 3. Gold Accuracy & Candidate Verification")
+            lines.append("")
+            lines.append(
+                "Exact and CER compare committed text with dataset gold. Candidate differences compare with the "
+                "supplied reference; `-` means no result was reported."
+            )
+            lines.append("")
+            lines.append(
+                "| CPU | Affinity | Mode | Method | T | Replay | Gold Exact (matches/rows) | Gold CER | "
+                "Lenient Exact (matches/rows) | Lenient CER | Variants SHA-256 | Candidate Cases | "
+                "Order Diffs | Commit Diffs | Rerank Job Mismatches | Candidate Set Mismatches |"
+            )
+            lines.append("|---|---|---|---|---:|---|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|")
+            for r in scored_runs:
+                art = r.get("artifacts", {})
+                cfg = r.get("config", {})
+                scores = r.get("accuracy", {})
+                lenient = scores.get("lenient", {})
+                exact = percent(scores.get("exact_rate"))
+                lenient_exact = percent(lenient.get("exact_rate"))
+                if "exact_matches" in scores:
+                    exact += f" ({scores['exact_matches']}/{scores['rows']})"
+                if "exact_matches" in lenient:
+                    lenient_exact += f" ({lenient['exact_matches']}/{lenient['rows']})"
+                c = r.get("correctness", {})
+                lines.append(
+                    f"| {r.get('host', {}).get('cpu_brand', '?')} | {cfg.get('affinity', {}).get('spec', 'auto')} "
+                    f"| {cfg.get('asset_mode', '?')} | `{method_label(cfg)}` | {cfg.get('threads', 1)} "
+                    f"| {replay_context_label(replay_context(r))} | {exact} | {percent(scores.get('cer'))} "
+                    f"| {lenient_exact} | {percent(lenient.get('cer'))} | {(art.get('variants_sha256') or '-')[:12]} "
+                    f"| {c.get('candidate_cases', '-')} | {c.get('candidate_order_diffs', '-')} "
+                    f"| {c.get('candidate_commit_diffs', '-')} | {c.get('rerank_job_mismatches', '-')} "
+                    f"| {c.get('candidate_set_mismatches', '-')} |"
+                )
+            lines.append("")
+
+        lines.append("## 4. Rerank Diagnostics (TinyLMTraceStats)")
+        lines.append("")
+        lines.append("For `untraced-engine` runs these diagnostics come from a separate pass, not the timing sample.")
         lines.append("")
         lines.append(
-            "| CPU | Affinity | Mode | Method | T | Observed Kernel | Linear GEMM % | Logits GEMM % | Q8 Read % | GELU % | Attn % | Dual Calls (Lin/Log) |"
+            "| CPU | Affinity | Mode | Method | T | Replay | Observed Kernel | Linear GEMM % | Logits GEMM % | Q8 Read % | GELU % | Attn % | Dual Calls (Lin/Log) |"
         )
-        lines.append("|---|---|---|---|---:|---|---:|---:|---:|---:|---:|---:|")
+        lines.append("|---|---|---|---|---:|---|---|---:|---:|---:|---:|---:|---:|")
         for r in sorted(
             replay_runs,
             key=lambda x: (
@@ -220,7 +299,11 @@ def build_markdown(
             ),
         ):
             cfg = r.get("config", {})
-            tr = r.get("metrics", {}).get("trace_last_round", {})
+            tr = r.get("diagnostics", {}).get("rerank_trace")
+            if tr is None:
+                tr = r.get("metrics", {}).get("trace_last_round")
+            if not tr:
+                continue
             lin = float(tr.get("linear_gemm_us", 0))
             log = float(tr.get("logits_gemm_us", 0))
             q8 = float(tr.get("linear_q8_read_us", 0) + tr.get("logits_q8_read_us", 0))
@@ -232,37 +315,39 @@ def build_markdown(
             dual = f"{tr.get('dual_linear_calls', 0)}/{tr.get('dual_logits_calls', 0)}"
             lines.append(
                 f"| {r.get('host', {}).get('cpu_brand', '?')} | {cfg.get('affinity', {}).get('spec', 'auto')} "
-                f"| {cfg.get('asset_mode', '?')} | `{method_label(cfg)}` | {cfg.get('threads', 1)} | `{obs}` "
+                f"| {cfg.get('asset_mode', '?')} | `{method_label(cfg)}` | {cfg.get('threads', 1)} "
+                f"| {replay_context_label(replay_context(r))} | `{obs}` "
                 f"| {100*lin/tot:.1f}% | {100*log/tot:.1f}% | {100*q8/tot:.1f}% | {100*gelu/tot:.1f}% "
                 f"| {100*attn/tot:.1f}% | {dual} |"
             )
         lines.append("")
 
-        lines.append("## 4. Recommended Deployment Configurations")
+        lines.append("## 5. Recommended Deployment Configurations")
         lines.append("")
         lines.append(
-            "| CPU | Affinity | Dataset | Fastest Exact-Output (p95 / p50) | Fastest Strict-FP32 `pass` (p95 / p50) | Lowest-Memory Exact-Output (Peak Priv / p95) | Best Exact Plain (p95) |"
+            "Recommendations require matching the supplied replay reference. For untraced runs they also require "
+            "matching candidate order and commits on the candidate cases. Gold accuracy is shown separately."
+        )
+        lines.append("")
+        lines.append(
+            "| CPU | Affinity | Replay | Fastest Exact-Output (p95 / p50) | Fastest LL `pass` (p95 / p50) | Lowest-Memory Exact-Output (Peak Priv / p95) | Best Exact Plain (p95) |"
         )
         lines.append("|---|---|---|---|---|---|---|")
-        rec_groups: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
+        rec_groups: dict[tuple[str, str, str, tuple[str, ...]], list[dict[str, Any]]] = defaultdict(list)
         for r in replay_runs:
             key = (
                 r.get("host", {}).get("cpu_brand", "?"),
+                r.get("host", {}).get("cpu_slug", "?"),
                 r.get("config", {}).get("affinity", {}).get("spec", "auto"),
-                r.get("artifacts", {}).get("dataset_name", "?"),
+                replay_context(r),
             )
             rec_groups[key].append(r)
-        for (cpu_name, aff, ds_name), grp in sorted(rec_groups.items()):
-            exact = [
-                r
-                for r in grp
-                if r.get("correctness", {}).get("status") in ("pass", "reference", "review")
-                and r.get("correctness", {}).get("pick_diffs", 0) == 0
-                and r.get("correctness", {}).get("commit_diffs", 0) == 0
-            ]
-            strict = [r for r in grp if r.get("correctness", {}).get("status") in ("pass", "reference")]
+        for (cpu_name, _, aff, context), grp in sorted(rec_groups.items()):
+            context_label = replay_context_label(context)
+            exact = [r for r in grp if matches_reference_output(r)]
+            strict = [r for r in exact if r.get("correctness", {}).get("status") == "pass"]
             if not exact:
-                lines.append(f"| {cpu_name} | {aff} | `{ds_name}` | *(no exact-output run)* | - | - | - |")
+                lines.append(f"| {cpu_name} | {aff} | {context_label} | *(no verified exact-output run)* | - | - | - |")
                 continue
             fastest_any = min(
                 exact,
@@ -309,11 +394,11 @@ def build_markdown(
                 p_str = f"`{method_label(p_cfg)}` {p_cfg['threads']}T ({p_m['rerank_p95_median_ms']:.2f} ms)"
             else:
                 p_str = "-"
-            lines.append(f"| {cpu_name} | {aff} | `{ds_name}` | {f_str} | {s_str} | {l_str} | {p_str} |")
+            lines.append(f"| {cpu_name} | {aff} | {context_label} | {f_str} | {s_str} | {l_str} | {p_str} |")
         lines.append("")
 
     if micro_runs:
-        lines.append("## 5. Kernel Microbench Highlights (m = 1, 8, 32)")
+        lines.append("## 6. Kernel Microbench Highlights (m = 1, 8, 32)")
         lines.append("")
         lines.append("| CPU | Affinity | Method | T | Op | m | Median (µs) | CV% | GFLOP/s | Weight BW (GB/s) |")
         lines.append("|---|---|---|---:|---|---:|---:|---:|---:|---:|")
@@ -342,6 +427,14 @@ def build_markdown(
 
 
 def write_csv(path: Path, replay_runs: list[dict[str, Any]]) -> None:
+    score_fields = ("rows", "exact_matches", "exact_rate", "char_errors", "gold_chars", "cer")
+    candidate_fields = (
+        "candidate_cases",
+        "candidate_order_diffs",
+        "candidate_commit_diffs",
+        "rerank_job_mismatches",
+        "candidate_set_mismatches",
+    )
     fields = [
         "cpu_brand",
         "cpu_slug",
@@ -366,6 +459,13 @@ def write_csv(path: Path, replay_runs: list[dict[str, Any]]) -> None:
         "max_abs_ll_diff",
         "pick_diffs",
         "commit_diffs",
+        "measurement",
+        "dataset_sha256",
+        "packs",
+        "variants_sha256",
+        *(f"strict_{key}" for key in score_fields),
+        *(f"lenient_{key}" for key in score_fields),
+        *candidate_fields,
     ]
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="", encoding="utf-8") as fh:
@@ -377,6 +477,8 @@ def write_csv(path: Path, replay_runs: list[dict[str, Any]]) -> None:
             cfg = r.get("config", {})
             m = r.get("metrics", {})
             c = r.get("correctness", {})
+            scores = r.get("accuracy", {})
+            lenient = scores.get("lenient", {})
             w.writerow(
                 {
                     "cpu_brand": h.get("cpu_brand", ""),
@@ -400,8 +502,15 @@ def write_csv(path: Path, replay_runs: list[dict[str, Any]]) -> None:
                     "trim_private_mib": f"{mib(m.get('mem_after_trim', {}).get('private_bytes')):.2f}",
                     "correctness_status": c.get("status", ""),
                     "max_abs_ll_diff": c.get("max_abs_ll_diff", ""),
-                    "pick_diffs": c.get("pick_diffs", 0),
-                    "commit_diffs": c.get("commit_diffs", 0),
+                    "pick_diffs": c.get("pick_diffs", ""),
+                    "commit_diffs": c.get("commit_diffs", ""),
+                    "measurement": replay_measurement(r),
+                    "dataset_sha256": art.get("dataset_sha256", ""),
+                    "packs": cfg.get("packs", ""),
+                    "variants_sha256": art.get("variants_sha256", ""),
+                    **{f"strict_{key}": scores.get(key, "") for key in score_fields},
+                    **{f"lenient_{key}": lenient.get(key, "") for key in score_fields},
+                    **{key: c.get(key, "") for key in candidate_fields},
                 }
             )
 

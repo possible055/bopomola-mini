@@ -1,9 +1,10 @@
+mod verification;
+
 use crate::cpu::{AffinitySpec, HostInfo, configure_process, sample_mem};
 use crate::json::{JsonArr, JsonObj};
 use crate::{
-    BackendKind, SCHEMA_VERSION, asset_mode_str, cv_pct, default_data_root, default_dll_path, file_sha256_opt,
-    median_f64, parse_asset_mode, parse_isa, parse_threads, percentile_f64, percentile_u64, threads_count,
-    write_json_output,
+    BackendKind, asset_mode_str, cv_pct, default_data_root, default_dll_path, file_sha256_opt, median_f64,
+    parse_asset_mode, parse_isa, parse_threads, percentile_u64, threads_count, write_json_output,
 };
 use bopomola_engine::api::{
     Assets, BuildConfig, CandidateConfig, EnglishConfig, KeyConfig, LiveConfig, PunctConfig, RerankTrace,
@@ -12,7 +13,7 @@ use bopomola_engine::api::{
 use bopomola_engine::engine::{
     AssetMode, Engine, Key, KeyKind, Layout, Output, PACK_ACG, PACK_ALL, PACK_BEAUTY, PACK_IT, PACK_MEME, ResetMode,
 };
-use bopomola_engine::eval::{sha256, sha256_hex};
+use bopomola_engine::eval::{Lenient, sha256, sha256_hex};
 use bopomola_engine::flypy::ShuangpinScheme;
 use bopomola_engine::lm::Profile;
 use bopomola_engine::tinylm::{IsaOverride, RerankLevel, RerankThreads};
@@ -20,9 +21,9 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+use verification::{Accuracy, CandidateCase, RefJob, RefRow, RefSnapshot, compare_correctness};
 
 const DEFAULT_PACKS: u32 = PACK_ACG | PACK_IT | PACK_MEME | PACK_BEAUTY;
-const REF_MAGIC: &[u8; 8] = b"SJBR0001";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PredMode {
@@ -53,10 +54,11 @@ impl PredMode {
 #[derive(Clone)]
 struct Row {
     ctx: String,
+    gold: String,
     syls: Vec<String>,
 }
 
-fn builtin_synth_rows() -> Vec<Row> {
+fn builtin_synth_rows() -> Result<Vec<Row>, String> {
     let lines = [
         "|今天天氣真好|ㄐㄧㄣ ㄊㄧㄢ ㄊㄧㄢ ㄑㄧˋ ㄓㄣ ㄏㄠˇ",
         "昨天看到的|我們下午一起去公園散步|ㄨㄛˇ ㄇㄣ˙ ㄒㄧㄚˋ ㄨˇ ㄧˋ ㄑㄧˇ ㄑㄩˋ ㄍㄨㄥ ㄩㄢˊ ㄙㄢˋ ㄅㄨˋ",
@@ -78,29 +80,35 @@ fn builtin_synth_rows() -> Vec<Row> {
     parse_rows(&lines.join("\n"))
 }
 
-fn parse_rows(text: &str) -> Vec<Row> {
+fn parse_rows(text: &str) -> Result<Vec<Row>, String> {
     let mut out = Vec::new();
-    for line in text.lines() {
+    for (i, line) in text.lines().enumerate() {
         if line.starts_with('#') || line.trim().is_empty() {
             continue;
         }
-        let parts: Vec<&str> = line.split('|').collect();
-        if parts.len() == 3 {
-            let syls: Vec<String> = parts[2].split_whitespace().map(String::from).collect();
-            if !syls.is_empty() {
-                out.push(Row { ctx: parts[0].to_string(), syls });
-            }
+        let invalid = || format!("invalid dataset row {}: expected context|gold|syllables", i + 1);
+        let mut fields = line.split('|');
+        let (Some(ctx), Some(gold), Some(syls), None) = (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            return Err(invalid());
+        };
+        let syls: Vec<String> = syls.split_whitespace().map(String::from).collect();
+        if gold.trim().is_empty() || syls.is_empty() {
+            return Err(invalid());
         }
+        out.push(Row { ctx: ctx.to_string(), gold: gold.to_string(), syls });
     }
-    out
+    Ok(out)
 }
 
 fn load_dataset(spec: &str) -> Result<(String, String, Vec<Row>), String> {
     if spec == "builtin-synth" {
-        let rows = builtin_synth_rows();
+        let rows = builtin_synth_rows()?;
         let mut canon = String::new();
         for r in &rows {
             canon.push_str(&r.ctx);
+            canon.push('|');
+            canon.push_str(&r.gold);
             canon.push('|');
             canon.push_str(&r.syls.join(" "));
             canon.push('\n');
@@ -111,7 +119,7 @@ fn load_dataset(spec: &str) -> Result<(String, String, Vec<Row>), String> {
     let raw = fs::read(path).map_err(|e| format!("read dataset {}: {e}", path.display()))?;
     let hash = sha256_hex(&raw);
     let text = String::from_utf8(raw).map_err(|_| format!("dataset {} is not UTF-8", path.display()))?;
-    let rows = parse_rows(&text);
+    let rows = parse_rows(&text).map_err(|e| format!("dataset {}: {e}", path.display()))?;
     if rows.is_empty() {
         return Err(format!("dataset {} has no valid rows", path.display()));
     }
@@ -159,83 +167,6 @@ fn append_output(buf: &mut Vec<u8>, tag: u8, o: &Output) {
     buf.extend_from_slice(&o.first.to_le_bytes());
     buf.extend_from_slice(&o.total.to_le_bytes());
     buf.extend_from_slice(&o.vertical.to_le_bytes());
-}
-
-struct RefStretch {
-    pick: u32,
-    ll: Vec<f64>,
-}
-
-struct RefRow {
-    commit_sha: [u8; 32],
-    stretches: Vec<RefStretch>,
-}
-
-struct RefSnapshot {
-    output_sha: [u8; 32],
-    commits_sha: [u8; 32],
-    rows: Vec<RefRow>,
-}
-
-impl RefSnapshot {
-    fn encode(&self) -> Vec<u8> {
-        let mut b = Vec::new();
-        b.extend_from_slice(REF_MAGIC);
-        b.extend_from_slice(&(self.rows.len() as u32).to_le_bytes());
-        b.extend_from_slice(&self.output_sha);
-        b.extend_from_slice(&self.commits_sha);
-        for row in &self.rows {
-            b.extend_from_slice(&row.commit_sha);
-            b.extend_from_slice(&(row.stretches.len() as u32).to_le_bytes());
-            for st in &row.stretches {
-                b.extend_from_slice(&st.pick.to_le_bytes());
-                b.extend_from_slice(&(st.ll.len() as u32).to_le_bytes());
-                for &v in &st.ll {
-                    b.extend_from_slice(&v.to_le_bytes());
-                }
-            }
-        }
-        b
-    }
-
-    fn decode(bytes: &[u8]) -> Result<Self, String> {
-        if bytes.len() < 8 + 4 + 64 || &bytes[..8] != REF_MAGIC {
-            return Err("invalid ref-ll file header".into());
-        }
-        let mut at = 8usize;
-        let take_u32 = |at: &mut usize| -> Result<u32, String> {
-            let s = bytes.get(*at..*at + 4).ok_or("truncated ref-ll")?;
-            *at += 4;
-            Ok(u32::from_le_bytes(s.try_into().unwrap()))
-        };
-        let take_32 = |at: &mut usize| -> Result<[u8; 32], String> {
-            let s = bytes.get(*at..*at + 32).ok_or("truncated ref-ll")?;
-            *at += 32;
-            Ok(s.try_into().unwrap())
-        };
-        let n_rows = take_u32(&mut at)? as usize;
-        let output_sha = take_32(&mut at)?;
-        let commits_sha = take_32(&mut at)?;
-        let mut rows = Vec::with_capacity(n_rows);
-        for _ in 0..n_rows {
-            let commit_sha = take_32(&mut at)?;
-            let n_st = take_u32(&mut at)? as usize;
-            let mut stretches = Vec::with_capacity(n_st);
-            for _ in 0..n_st {
-                let pick = take_u32(&mut at)?;
-                let n_ll = take_u32(&mut at)? as usize;
-                let mut ll = Vec::with_capacity(n_ll);
-                for _ in 0..n_ll {
-                    let s = bytes.get(at..at + 8).ok_or("truncated ref-ll")?;
-                    at += 8;
-                    ll.push(f64::from_le_bytes(s.try_into().unwrap()));
-                }
-                stretches.push(RefStretch { pick, ll });
-            }
-            rows.push(RefRow { commit_sha, stretches });
-        }
-        Ok(Self { output_sha, commits_sha, rows })
-    }
 }
 
 #[derive(Default)]
@@ -321,154 +252,193 @@ impl TraceAgg {
     }
 }
 
-struct RoundResult {
-    wall_ms: f64,
+#[derive(Default)]
+struct Timings {
     key_us: Vec<u64>,
     rerank_us: Vec<u64>,
     pred_us: Vec<u64>,
     pred_model_scored: u64,
-    trace: TraceAgg,
-    snapshot: RefSnapshot,
 }
 
-fn run_one_round(
-    eng: &mut Engine,
-    rows: &[Row],
-    pred_mode: PredMode,
-    capture_ref: bool,
-) -> Result<RoundResult, String> {
-    let layout = Layout::Standard;
-    let mut key_us = Vec::new();
-    let mut rerank_us = Vec::new();
-    let mut pred_us = Vec::new();
-    let mut pred_model_scored = 0u64;
-    let mut trace_agg = TraceAgg::default();
-    let mut out_buf = Vec::new();
-    let mut commits_buf = Vec::new();
-    let mut ref_rows = Vec::with_capacity(if capture_ref { rows.len() } else { 0 });
+#[derive(Default)]
+struct RowCapture {
+    output: Vec<u8>,
+    commit: String,
+    jobs: Vec<RefJob>,
+}
 
-    let t_round = Instant::now();
-    for row in rows {
-        let _ = eng.reset(ResetMode::Discard);
-        eng.set_left_context(&row.ctx);
-        let mut commit = String::new();
-        let mut last_trace: Option<RerankTrace> = None;
+enum Record<'a> {
+    Warmup,
+    Timed(&'a mut Timings),
+    Verify(&'a mut RowCapture, &'a mut TraceAgg),
+}
 
-        let mut step_key = |eng: &mut Engine, key: Key| -> Result<(), String> {
-            let tk = Instant::now();
-            let o = eng.key(key).map_err(|e| format!("key: {e:?}"))?;
-            key_us.push(tk.elapsed().as_micros() as u64);
-            if capture_ref {
-                append_output(&mut out_buf, b'K', &o);
-            }
-            commit.push_str(&o.commit);
-            if pred_mode == PredMode::Model
-                && let Some(job) = eng.take_rerank_job()
-            {
-                let tr0 = Instant::now();
-                let res = job.run();
-                rerank_us.push(tr0.elapsed().as_micros() as u64);
-                if let Some(tr) = res.trace() {
-                    trace_agg.absorb(tr);
-                    last_trace = Some(tr.clone());
-                }
-                if let Some(ro) = eng.apply_rerank(res).map_err(|e| format!("apply_rerank: {e:?}"))? {
-                    if capture_ref {
-                        append_output(&mut out_buf, b'R', &ro);
-                    }
-                    commit.push_str(&ro.commit);
-                }
-            }
-            if pred_mode != PredMode::Off
-                && let Some(pjob) = eng.take_pred_job()
-            {
-                let tp = Instant::now();
-                let pres = pjob.run();
-                pred_us.push(tp.elapsed().as_micros() as u64);
-                if pres.model_scored() {
-                    pred_model_scored += 1;
-                }
-                if let Some(po) = eng.apply_pred_job(pres).map_err(|e| format!("apply_pred: {e:?}"))? {
-                    if capture_ref {
-                        append_output(&mut out_buf, b'P', &po);
-                    }
-                    commit.push_str(&po.commit);
-                }
-            }
-            Ok(())
-        };
+impl Record<'_> {
+    fn start(&self) -> Option<Instant> {
+        matches!(self, Self::Timed(_)).then(Instant::now)
+    }
 
-        for syl in &row.syls {
-            for c in syl.chars() {
-                let key = match layout.key_of_tone(c) {
-                    Some(tk) if "ˊˇˋ˙".contains(c) => Key::ch(tk, 0),
-                    _ => Key::ch(layout.key_of_symbol(c).ok_or("unmapped symbol")?, 0),
-                };
-                step_key(eng, key)?;
-            }
-            if !syl.chars().any(|c| "ˊˇˋ˙".contains(c)) {
-                step_key(eng, Key::new(KeyKind::Space))?;
-            }
-        }
-
-        if let Some(job) = eng.take_rerank_job() {
-            let tr0 = Instant::now();
-            let res = job.run();
-            rerank_us.push(tr0.elapsed().as_micros() as u64);
-            if let Some(tr) = res.trace() {
-                trace_agg.absorb(tr);
-                last_trace = Some(tr.clone());
-            }
-            if let Some(ro) = eng.apply_rerank(res).map_err(|e| format!("apply_rerank: {e:?}"))? {
-                if capture_ref {
-                    append_output(&mut out_buf, b'R', &ro);
-                }
-                commit.push_str(&ro.commit);
-            }
-        }
-        if pred_mode != PredMode::Off
-            && let Some(pjob) = eng.take_pred_job()
-        {
-            let tp = Instant::now();
-            let pres = pjob.run();
-            pred_us.push(tp.elapsed().as_micros() as u64);
-            if pres.model_scored() {
-                pred_model_scored += 1;
-            }
-            if let Some(po) = eng.apply_pred_job(pres).map_err(|e| format!("apply_pred: {e:?}"))? {
-                if capture_ref {
-                    append_output(&mut out_buf, b'P', &po);
-                }
-                commit.push_str(&po.commit);
-            }
-        }
-
-        let tk = Instant::now();
-        let enter = eng.key(Key::new(KeyKind::Enter)).map_err(|e| format!("enter: {e:?}"))?;
-        key_us.push(tk.elapsed().as_micros() as u64);
-        if capture_ref {
-            append_output(&mut out_buf, b'E', &enter);
-        }
-        commit.push_str(&enter.commit);
-
-        if capture_ref {
-            let csha = sha256(commit.as_bytes());
-            commits_buf.extend_from_slice(&csha);
-            let stretches = last_trace.map_or_else(Vec::new, |tr| {
-                tr.stretches
-                    .into_iter()
-                    .map(|st| RefStretch { pick: st.pick as u32, ll: st.ll.unwrap_or_default() })
-                    .collect()
-            });
-            ref_rows.push(RefRow { commit_sha: csha, stretches });
+    fn output(&mut self, tag: u8, output: &Output) {
+        if let Self::Verify(row, _) = self {
+            append_output(&mut row.output, tag, output);
+            row.commit.push_str(&output.commit);
         }
     }
 
-    let wall_ms = t_round.elapsed().as_secs_f64() * 1e3;
-    let snapshot = RefSnapshot { output_sha: sha256(&out_buf), commits_sha: sha256(&commits_buf), rows: ref_rows };
-    Ok(RoundResult { wall_ms, key_us, rerank_us, pred_us, pred_model_scored, trace: trace_agg, snapshot })
+    fn key(&mut self, eng: &mut Engine, key: Key, tag: u8) -> Result<(), String> {
+        let start = self.start();
+        let output = eng.key(key).map_err(|e| format!("key: {e:?}"))?;
+        if let (Self::Timed(timings), Some(start)) = (&mut *self, start) {
+            timings.key_us.push(start.elapsed().as_micros() as u64);
+        }
+        self.output(tag, &output);
+        Ok(())
+    }
+
+    fn rerank(&mut self, eng: &mut Engine, event: usize) -> Result<(), String> {
+        let Some(job) = eng.take_rerank_job() else { return Ok(()) };
+        let start = self.start();
+        let result = job.run();
+        match (&mut *self, start) {
+            (Self::Timed(timings), Some(start)) => timings.rerank_us.push(start.elapsed().as_micros() as u64),
+            (Self::Verify(row, trace), _) => {
+                let job_trace = result.trace().ok_or("missing trace for verification rerank")?;
+                trace.absorb(job_trace);
+                row.jobs.push(RefJob::capture(event, &job, job_trace)?);
+            }
+            _ => {}
+        }
+        if let Some(output) = eng.apply_rerank(result).map_err(|e| format!("apply_rerank: {e:?}"))? {
+            self.output(b'R', &output);
+        }
+        Ok(())
+    }
+
+    fn predict(&mut self, eng: &mut Engine, pred_mode: PredMode) -> Result<(), String> {
+        if pred_mode != PredMode::Off
+            && let Some(job) = eng.take_pred_job()
+        {
+            let start = self.start();
+            let result = job.run();
+            if let (Self::Timed(timings), Some(start)) = (&mut *self, start) {
+                timings.pred_us.push(start.elapsed().as_micros() as u64);
+                timings.pred_model_scored += u64::from(result.model_scored());
+            }
+            if let Some(output) = eng.apply_pred_job(result).map_err(|e| format!("apply_pred: {e:?}"))? {
+                self.output(b'P', &output);
+            }
+        }
+        Ok(())
+    }
 }
 
+fn compose_row(
+    eng: &mut Engine,
+    ctx: &str,
+    syls: impl IntoIterator<Item = impl AsRef<str>>,
+    pred_mode: PredMode,
+    record: &mut Record<'_>,
+) -> Result<(), String> {
+    let _ = eng.reset(ResetMode::Discard);
+    eng.set_left_context(ctx);
+    let layout = Layout::Standard;
+    let mut event = 0;
+    let mut step_key = |eng: &mut Engine, key: Key| -> Result<(), String> {
+        record.key(eng, key, b'K')?;
+        if pred_mode == PredMode::Model {
+            record.rerank(eng, event)?;
+        }
+        event += 1;
+        record.predict(eng, pred_mode)
+    };
+
+    for syl in syls {
+        let syl = syl.as_ref();
+        for c in syl.chars() {
+            let key = match layout.key_of_tone(c) {
+                Some(tk) if "ˊˇˋ˙".contains(c) => Key::ch(tk, 0),
+                _ => Key::ch(layout.key_of_symbol(c).ok_or("unmapped symbol in dataset")?, 0),
+            };
+            step_key(eng, key)?;
+        }
+        if !syl.chars().any(|c| "ˊˇˋ˙".contains(c)) {
+            step_key(eng, Key::new(KeyKind::Space))?;
+        }
+    }
+    record.rerank(eng, event)?;
+    record.predict(eng, pred_mode)
+}
+
+fn commit_row(eng: &mut Engine, row: &Row, pred_mode: PredMode, record: &mut Record<'_>) -> Result<(), String> {
+    compose_row(eng, &row.ctx, &row.syls, pred_mode, record)?;
+    record.key(eng, Key::new(KeyKind::Enter), b'E')
+}
+
+fn candidate_cases(eng: &mut Engine, pred_mode: PredMode) -> Result<Vec<CandidateCase>, String> {
+    const CASES: [&str; 2] = ["ㄋㄧˇ ㄏㄠˇ", "ㄐㄧㄣ ㄊㄧㄢ ㄊㄧㄢ ㄑㄧˋ"];
+    let mut cases = Vec::with_capacity(CASES.len());
+    for (index, syllables) in CASES.into_iter().enumerate() {
+        let case = index + 1;
+        compose_row(eng, "", syllables.split_whitespace(), pred_mode, &mut Record::Warmup)?;
+        let opened = eng.key(Key::new(KeyKind::Down)).map_err(|e| format!("candidate window: {e:?}"))?;
+        if opened.selected.is_none() || opened.candidates.len() < 2 {
+            return Err(format!("candidate case {case}: expected an open list with at least two candidates"));
+        }
+        let selected = eng.key(Key::ch('2', 0)).map_err(|e| format!("candidate selection: {e:?}"))?;
+        if !selected.handled {
+            return Err(format!("candidate case {case}: second candidate was not selected"));
+        }
+        let mut commit = selected.commit;
+        if !selected.preedit.is_empty() {
+            let output = eng.key(Key::new(KeyKind::Enter)).map_err(|e| format!("candidate commit: {e:?}"))?;
+            commit.push_str(&output.commit);
+        }
+        if commit.is_empty() {
+            return Err(format!("candidate case {case}: no text was committed"));
+        }
+        cases.push(CandidateCase::capture(&opened.candidates, &commit));
+    }
+    Ok(cases)
+}
+
+fn verify_replay(
+    eng: &mut Engine,
+    rows: &[Row],
+    pred_mode: PredMode,
+    workload: [u8; 32],
+    lenient: Option<&Lenient>,
+) -> Result<(RefSnapshot, JsonObj, TraceAgg), String> {
+    let mut trace = TraceAgg::default();
+    let mut strict = Accuracy::default();
+    let mut normalized = Accuracy::default();
+    let mut ref_rows = Vec::with_capacity(rows.len());
+    set_debug_trace_enabled(true);
+    let checked = (|| {
+        for row in rows {
+            let mut capture = RowCapture::default();
+            commit_row(eng, row, pred_mode, &mut Record::Verify(&mut capture, &mut trace))?;
+            strict.observe(&capture.commit, &row.gold);
+            if let Some(variants) = lenient {
+                normalized.observe(&variants.apply(&capture.commit), &variants.apply(&row.gold));
+            }
+            ref_rows.push(RefRow {
+                output: sha256(&capture.output),
+                commit: sha256(capture.commit.as_bytes()),
+                jobs: capture.jobs,
+            });
+        }
+        Ok::<(), String>(())
+    })();
+    set_debug_trace_enabled(false);
+    checked?;
+    let cases = candidate_cases(eng, pred_mode)?;
+    let snapshot = RefSnapshot { workload, rows: ref_rows, cases };
+    let mut accuracy = strict.to_json();
+    if lenient.is_some() {
+        accuracy = accuracy.obj("lenient", normalized.to_json());
+    }
+    Ok((snapshot, accuracy, trace))
+}
 fn summarize_us(samples: &[u64]) -> JsonObj {
     let mut s = samples.to_vec();
     s.sort_unstable();
@@ -480,96 +450,12 @@ fn summarize_us(samples: &[u64]) -> JsonObj {
         .u64("max_us", s.last().copied().unwrap_or(0))
 }
 
-fn hex32(bytes: &[u8; 32]) -> String {
-    let mut out = String::with_capacity(64);
-    for &b in bytes {
-        use std::fmt::Write;
-        let _ = write!(out, "{b:02x}");
-    }
-    out
-}
-
-fn compare_correctness(cur: &RefSnapshot, ref_snap: Option<&RefSnapshot>) -> JsonObj {
-    let mut nan_count = 0u64;
-    for r in &cur.rows {
-        for st in &r.stretches {
-            for &v in &st.ll {
-                if !v.is_finite() {
-                    nan_count += 1;
-                }
-            }
-        }
-    }
-    let Some(base) = ref_snap else {
-        let status = if nan_count == 0 { "reference" } else { "fail" };
-        return JsonObj::new()
-            .str("status", status)
-            .u64("nan_count", nan_count)
-            .str("output_sha256", &hex32(&cur.output_sha))
-            .str("commits_sha256", &hex32(&cur.commits_sha));
-    };
-
-    let mut diffs = Vec::new();
-    let mut pick_diffs = 0u64;
-    let mut commit_diffs = 0u64;
-    let mut shape_mismatches = 0u64;
-    if cur.rows.len() != base.rows.len() {
-        shape_mismatches += 1;
-    }
-    for (r, b) in cur.rows.iter().zip(&base.rows) {
-        if r.commit_sha != b.commit_sha {
-            commit_diffs += 1;
-        }
-        if r.stretches.len() != b.stretches.len() {
-            shape_mismatches += 1;
-        }
-        for (st, bst) in r.stretches.iter().zip(&b.stretches) {
-            if st.pick != bst.pick {
-                pick_diffs += 1;
-            }
-            if st.ll.len() != bst.ll.len() {
-                shape_mismatches += 1;
-            }
-            for (&x, &y) in st.ll.iter().zip(&bst.ll) {
-                if x.is_finite() && y.is_finite() {
-                    diffs.push((x - y).abs());
-                } else {
-                    nan_count += 1;
-                }
-            }
-        }
-    }
-    diffs.sort_by(|a, b| a.total_cmp(b));
-    let p99 = percentile_f64(&diffs, 0.99);
-    let max_d = diffs.last().copied().unwrap_or(0.0);
-    let output_exact = cur.output_sha == base.output_sha;
-    let status = if nan_count > 0 || shape_mismatches > 0 || pick_diffs > 0 || commit_diffs > 0 || !output_exact {
-        "fail"
-    } else if max_d > 1e-4 {
-        "review"
-    } else {
-        "pass"
-    };
-
-    JsonObj::new()
-        .str("status", status)
-        .bool("output_exact", output_exact)
-        .u64("nan_count", nan_count)
-        .u64("shape_mismatches", shape_mismatches)
-        .u64("pick_diffs", pick_diffs)
-        .u64("commit_diffs", commit_diffs)
-        .usize("compared_lls", diffs.len())
-        .f64_sci("p99_abs_ll_diff", p99)
-        .f64_sci("max_abs_ll_diff", max_d)
-        .str("output_sha256", &hex32(&cur.output_sha))
-        .str("commits_sha256", &hex32(&cur.commits_sha))
-}
-
 pub(crate) fn run_replay(args: &[String]) -> Result<(), String> {
     let mut data_root = default_data_root();
     let mut dll_path: Option<PathBuf> = None;
     let mut cache_dir: Option<PathBuf> = None;
     let mut dataset_spec = "builtin-synth".to_string();
+    let mut variants_path: Option<PathBuf> = None;
     let mut profile = Profile::Chat;
     let mut packs_name = "default".to_string();
     let mut backend = BackendKind::Plain;
@@ -592,6 +478,7 @@ pub(crate) fn run_replay(args: &[String]) -> Result<(), String> {
             "--dll" => dll_path = Some(PathBuf::from(val()?)),
             "--cache-dir" => cache_dir = Some(PathBuf::from(val()?)),
             "--dataset" => dataset_spec = val()?,
+            "--variants" => variants_path = Some(PathBuf::from(val()?)),
             "--profile" => {
                 profile = match val()?.as_str() {
                     "chat" => Profile::Chat,
@@ -644,58 +531,57 @@ pub(crate) fn run_replay(args: &[String]) -> Result<(), String> {
 
     set_debug_trace_enabled(false);
     for _ in 0..warmup {
-        let _ = run_one_round(&mut eng, &rows, pred_mode, false)?;
+        for row in &rows {
+            commit_row(&mut eng, row, pred_mode, &mut Record::Warmup)?;
+        }
     }
 
-    set_debug_trace_enabled(true);
     let mut round_p50_ms = Vec::with_capacity(runs);
     let mut round_p95_ms = Vec::with_capacity(runs);
     let mut round_wall_ms = Vec::with_capacity(runs);
     let mut all_key_us = Vec::new();
     let mut all_rerank_us = Vec::new();
     let mut all_pred_us = Vec::new();
-    let mut last_trace = TraceAgg::default();
-    let mut first_snap: Option<RefSnapshot> = None;
     let mut total_pred_scored = 0u64;
 
-    for r in 0..runs {
-        let res = run_one_round(&mut eng, &rows, pred_mode, r == 0)?;
-        let mut r_sorted = res.rerank_us.clone();
-        r_sorted.sort_unstable();
-        round_p50_ms.push(percentile_u64(&r_sorted, 0.50) as f64 / 1000.0);
-        round_p95_ms.push(percentile_u64(&r_sorted, 0.95) as f64 / 1000.0);
-        round_wall_ms.push(res.wall_ms);
-        all_key_us.extend_from_slice(&res.key_us);
-        all_rerank_us.extend_from_slice(&res.rerank_us);
-        all_pred_us.extend_from_slice(&res.pred_us);
-        total_pred_scored += res.pred_model_scored;
-        if r == 0 {
-            first_snap = Some(res.snapshot);
+    for _ in 0..runs {
+        let mut timings = Timings::default();
+        let start = Instant::now();
+        for row in &rows {
+            commit_row(&mut eng, row, pred_mode, &mut Record::Timed(&mut timings))?;
         }
-        last_trace = res.trace;
+        round_wall_ms.push(start.elapsed().as_secs_f64() * 1e3);
+        timings.rerank_us.sort_unstable();
+        round_p50_ms.push(percentile_u64(&timings.rerank_us, 0.50) as f64 / 1000.0);
+        round_p95_ms.push(percentile_u64(&timings.rerank_us, 0.95) as f64 / 1000.0);
+        all_key_us.extend_from_slice(&timings.key_us);
+        all_rerank_us.extend_from_slice(&timings.rerank_us);
+        all_pred_us.extend_from_slice(&timings.pred_us);
+        total_pred_scored += timings.pred_model_scored;
     }
-    set_debug_trace_enabled(false);
 
     let mem_peak = sample_mem();
     eng.trim_memory();
     let mem_after_trim = sample_mem();
+    drop(eng);
 
-    let snap = first_snap.expect("runs >= 1");
-    if let Some(dump_p) = &dump_ll_path {
-        if let Some(parent) = dump_p.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent).map_err(|e| format!("create dir {}: {e}", parent.display()))?;
-        }
-        fs::write(dump_p, snap.encode()).map_err(|e| format!("write {}: {e}", dump_p.display()))?;
-    }
-    let ref_snap = match &ref_ll_path {
-        Some(p) => {
-            let bytes = fs::read(p).map_err(|e| format!("read ref-ll {}: {e}", p.display()))?;
-            Some(RefSnapshot::decode(&bytes)?)
-        }
-        None => None,
+    let (variants, variants_sha) = if let Some(path) = variants_path {
+        let text = fs::read_to_string(&path).map_err(|e| format!("read variants {}: {e}", path.display()))?;
+        let table = Lenient::parse(&text).map_err(|e| format!("invalid variants {}: {e}", path.display()))?;
+        (Some(table), Some(sha256_hex(text.as_bytes())))
+    } else {
+        (None, None)
     };
+    let profile_name = if profile == Profile::Chat { "chat" } else { "formal" };
+    let workload = sha256(format!("{dataset_sha}|{profile_name}|{packs_mask}|{}", pred_mode.as_str()).as_bytes());
+    let ref_snap = ref_ll_path.as_deref().map(|path| RefSnapshot::read(path, workload)).transpose()?;
+    let mut eng = Engine::from_assets(&assets, &BuildConfig::new(Layout::Standard, packs_mask), &live)
+        .map_err(|e| format!("verification Engine::from_assets failed: {e:?}"))?;
+    eng.set_pred_model(pred_mode == PredMode::Model);
+    let (snap, accuracy, trace) = verify_replay(&mut eng, &rows, pred_mode, workload, variants.as_ref())?;
+    if let Some(dump_p) = &dump_ll_path {
+        snap.write(dump_p)?;
+    }
     let correctness = compare_correctness(&snap, ref_snap.as_ref());
 
     let mut p50_arr = JsonArr::new();
@@ -716,6 +602,7 @@ pub(crate) fn run_replay(args: &[String]) -> Result<(), String> {
         .str("dataset_name", &dataset_name)
         .str("dataset_sha256", &dataset_sha)
         .usize("dataset_rows", rows.len())
+        .opt_str("variants_sha256", variants_sha.as_deref())
         .opt_str("tinylm_sha256", file_sha256_opt(&data_root.join("data/lm/tinylm.sjtl")).as_deref())
         .opt_str("bigram_sha256", file_sha256_opt(&data_root.join("data/lm/bigram.sjlm")).as_deref())
         .opt_str(
@@ -730,7 +617,7 @@ pub(crate) fn run_replay(args: &[String]) -> Result<(), String> {
         .opt_str("onednn_max_isa", onednn_max_isa.as_deref())
         .usize("threads", threads_count(threads))
         .str("asset_mode", asset_mode_str(asset_mode))
-        .str("profile", if profile == Profile::Chat { "chat" } else { "formal" })
+        .str("profile", profile_name)
         .str("packs", &packs_name)
         .str("pred", pred_mode.as_str())
         .obj("affinity", applied_aff.to_json())
@@ -751,18 +638,20 @@ pub(crate) fn run_replay(args: &[String]) -> Result<(), String> {
         .obj("key_latency", summarize_us(&all_key_us))
         .obj("pred_latency", summarize_us(&all_pred_us))
         .u64("pred_model_scored_total", total_pred_scored)
-        .obj("trace_last_round", last_trace.to_json())
         .obj("mem_after_load", mem_after_load.to_json())
         .obj("mem_peak", mem_peak.to_json())
         .obj("mem_after_trim", mem_after_trim.to_json());
 
     let doc = JsonObj::new()
-        .u64("schema_version", SCHEMA_VERSION)
+        .u64("schema_version", 2)
         .str("kind", "replay")
+        .str("measurement", "untraced-engine")
         .obj("host", host.to_json())
         .obj("artifacts", artifacts)
         .obj("config", config)
         .obj("metrics", metrics)
+        .obj("diagnostics", JsonObj::new().obj("rerank_trace", trace.to_json()))
+        .obj("accuracy", accuracy)
         .obj("correctness", correctness)
         .finish();
 
