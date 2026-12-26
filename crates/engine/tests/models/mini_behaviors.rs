@@ -222,3 +222,70 @@ fn symbol_still_drops_pending_when_mixed_english_disabled() {
     assert_eq!((c.as_str(), p.as_str()), ("P", ""));
     e.reset(ResetMode::Discard);
 }
+
+#[test]
+fn tab_previews_zhuyin_prediction_keeps_menu_and_chains_on_enter() {
+    let mut e = engine_ms_lm(true, false);
+
+    let passive = e.key(Key::ch('y', 0)).expect("type ㄗ");
+    assert_eq!(passive.preedit, "ㄗ");
+    assert_eq!(passive.selected, None);
+    assert!(passive.candidates.len() >= 2, "expected predictions for ㄗ");
+    let c0 = passive.candidates[0].clone();
+    let c1 = passive.candidates[1].clone();
+
+    let t0 = e.key(Key::new(KeyKind::Tab)).expect("Tab 0");
+    assert_eq!((t0.preedit.as_str(), t0.selected), (c0.as_str(), Some(0)));
+    assert_eq!(t0.candidates, passive.candidates);
+
+    for direction in [KeyKind::Up, KeyKind::Down] {
+        assert!(e.key(Key::new(direction)).unwrap() == t0, "horizontal arrows must not accept a preview");
+    }
+    assert!(e.set_english(false).unwrap() == passive);
+    e.set_english(true).unwrap();
+    assert!(e.key(Key::new(KeyKind::Tab)).unwrap() == t0);
+
+    let t1 = e.key(Key::new(KeyKind::Tab)).expect("Tab 1");
+    assert_eq!((t1.preedit.as_str(), t1.selected), (c1.as_str(), Some(1)));
+    assert_eq!(t1.candidates, passive.candidates);
+
+    let prev = e.key(Key { kind: KeyKind::Tab, ch: '\0', modifiers: MOD_SHIFT }).expect("Shift+Tab to 0");
+    assert_eq!((prev.preedit.as_str(), prev.selected), (c0.as_str(), Some(0)));
+
+    let cancelled = e.key(Key::new(KeyKind::Backspace)).expect("Backspace cancels preview");
+    assert_eq!((cancelled.preedit.as_str(), cancelled.selected), ("ㄗ", None));
+    assert_eq!(cancelled.candidates, passive.candidates);
+
+    let _ = e.key(Key::new(KeyKind::Tab)).expect("re-enter Tab 0");
+    let confirmed = e.key(Key::new(KeyKind::Enter)).expect("Enter confirms in composition");
+    assert_eq!(confirmed.commit, "");
+    assert_eq!(confirmed.preedit, c0);
+    assert_eq!(confirmed.selected, None);
+    assert!(!confirmed.candidates.is_empty(), "Enter must trigger next-word chain predictions");
+
+    let chain0 = confirmed.candidates[0].clone();
+    let chain_tab = e.key(Key::new(KeyKind::Tab)).expect("Tab on chain row");
+    assert_eq!(chain_tab.selected, Some(0));
+    assert_eq!(chain_tab.preedit, format!("{c0}{chain0}"));
+
+    let cont = e.key(Key::ch('2', 0)).expect("digit 2 picks second chain item directly");
+    let chain1 = confirmed.candidates[1].clone();
+    assert_eq!(cont.selected, None);
+    assert_eq!(cont.preedit, format!("{c0}{chain1}"));
+    e.reset(ResetMode::Discard);
+
+    let p_syl = e.key(Key::ch('y', 0)).expect("type ㄗ");
+    let first = p_syl.candidates[0].clone();
+    let _ = e.key(Key::new(KeyKind::Tab)).expect("Tab preview first");
+    let next = e.key(Key::ch('f', 0)).expect("type ㄑ directly after Tab preview");
+    assert_eq!(next.selected, None);
+    assert_eq!(next.preedit, format!("{first}ㄑ"));
+
+    e.reset(ResetMode::Discard);
+    e.set_space_behavior(1).unwrap();
+    e.key(Key::ch('y', 0)).unwrap();
+    e.key(Key::new(KeyKind::Tab)).unwrap();
+    let space = e.key(Key::new(KeyKind::Space)).unwrap();
+    assert!(space == confirmed, "Space on a preview should pick and chain, not send a trailing space");
+    assert_eq!(e.key(Key::new(KeyKind::Enter)).unwrap().commit, c0);
+}

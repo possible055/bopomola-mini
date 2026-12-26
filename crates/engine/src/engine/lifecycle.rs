@@ -251,7 +251,7 @@ impl Engine {
             display: String::new(),
             cands: None,
             pred: Vec::new(),
-            pred_sel: None,
+            pred_preview: None,
             predict_on: true,
             cand_vertical: false,
             candidate_forward: false,

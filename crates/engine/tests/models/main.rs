@@ -317,6 +317,18 @@ fn check_background_rerank(assets: &Assets) {
     let fresh_res = fresh_job.run();
     let applied = e.apply_rerank(fresh_res).unwrap().expect("current rerank job must apply");
     assert!(!applied.preedit.is_empty());
+
+    e.reset(ResetMode::Discard);
+    type_keys(&mut e, "su3cl3w0 ");
+    let job = e.take_rerank_job().unwrap();
+    e.set_english(true).unwrap();
+    e.key(Key::ch('k', bopomola_engine::engine::MOD_SHIFT)).unwrap();
+    let preview = e.key(Key::new(KeyKind::Tab)).unwrap();
+    assert_eq!(preview.selected, Some(0));
+    assert!(e.apply_rerank(job.run()).unwrap().is_none());
+    let cancelled = e.key(Key::new(KeyKind::Esc)).unwrap();
+    assert_eq!(cancelled.preedit, format!("{}K", applied.preedit));
+    assert!(e.take_rerank_job().is_none(), "a completed rerank should not run again");
 }
 
 #[test]

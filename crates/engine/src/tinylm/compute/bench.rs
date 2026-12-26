@@ -110,7 +110,7 @@ impl TinyLm {
         scratch: &mut BenchScratch,
     ) -> Result<(), TinyLmError> {
         let mut dual = Dual::borrow(&self.worker, &mut scratch.dual_right, m);
-        self.mul_logits_with_worker::<1>(self.logits_backend(), a, c, (m, self.d, self.v), dual.as_mut())
+        self.mul_logits_with_worker::<true>(self.logits_backend(), a, c, (m, self.d, self.v), dual.as_mut())
     }
 
     pub fn bench_restore(

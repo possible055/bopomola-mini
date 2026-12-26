@@ -1,13 +1,15 @@
 use super::dual::Dual;
 use crate::tinylm::cancel;
-use crate::tinylm::compute::kernel::{bias_rows_into, exp_into, layer_norm_into};
+use crate::tinylm::compute::kernel::{bias_rows_into, layer_norm_into, logit_norm};
 use crate::tinylm::inference::{Scratch, ensure_len, mul_checked};
 use crate::tinylm::load::TinyLm;
 use crate::tinylm::trace;
-use crate::tinylm::{Backend, LN10, TinyLmError};
+use crate::tinylm::{ActiveBackend, Backend, LN10, MAX_CTX, TinyLmError};
 use std::collections::HashMap;
 
 const AVX2_RERANK_PASSES: usize = 1;
+// Keep each split on a full SIMD vector so only the final chunk can use the scalar tanh tail.
+const GELU_BLOCK: usize = 1024;
 
 struct TreeNode {
     parent: Option<usize>,
@@ -21,25 +23,21 @@ struct PrefixTree {
     anc_off: Vec<usize>,
     anc_flat: Vec<usize>,
     scored_nodes: Vec<usize>,
-    row_edges: Vec<Vec<(usize, usize)>>,
-    cand_edges: Vec<Vec<usize>>,
-    n_edges: usize,
-    max_depth: usize,
+    cand_edges: Vec<Vec<(usize, usize)>>,
 }
 
 fn build_prefix_tree(seqs: &[(Vec<u32>, usize)]) -> PrefixTree {
     let mut nodes: Vec<TreeNode> = Vec::new();
     let mut lookup: HashMap<(u32, u32), usize> = HashMap::new();
     let mut scored_nodes: Vec<usize> = Vec::new();
-    let mut row_edges: Vec<Vec<(usize, usize)>> = Vec::new();
-    let mut cand_edges: Vec<Vec<usize>> = vec![Vec::new(); seqs.len()];
-    let mut n_edges = 0usize;
-    let mut max_depth = 0usize;
+    let mut cand_edges = Vec::with_capacity(seqs.len());
 
-    for (cand_idx, (q, st)) in seqs.iter().enumerate() {
+    for (q, st) in seqs {
         if q.len() <= *st {
+            cand_edges.push(Vec::new());
             continue;
         }
+        let mut edges = Vec::with_capacity(q.len() - st);
         let mut parent: Option<usize> = None;
         for pos in 0..q.len() - 1 {
             let tok = q[pos];
@@ -50,7 +48,6 @@ fn build_prefix_tree(seqs: &[(Vec<u32>, usize)]) -> PrefixTree {
                     let idx = nodes.len();
                     nodes.push(TreeNode { parent, depth: pos, tok, logits_row: None });
                     lookup.insert(key, idx);
-                    max_depth = max_depth.max(pos);
                     idx
                 }
             };
@@ -61,17 +58,14 @@ fn build_prefix_tree(seqs: &[(Vec<u32>, usize)]) -> PrefixTree {
                         let r = scored_nodes.len();
                         nodes[ni].logits_row = Some(r);
                         scored_nodes.push(ni);
-                        row_edges.push(Vec::new());
                         r
                     }
                 };
-                let eid = n_edges;
-                n_edges += 1;
-                row_edges[lrow].push((eid, q[pos + 1] as usize));
-                cand_edges[cand_idx].push(eid);
+                edges.push((lrow, q[pos + 1] as usize));
             }
             parent = Some(ni);
         }
+        cand_edges.push(edges);
     }
 
     let n_nodes = nodes.len();
@@ -92,7 +86,14 @@ fn build_prefix_tree(seqs: &[(Vec<u32>, usize)]) -> PrefixTree {
     }
     anc_off.push(anc_flat.len());
 
-    PrefixTree { nodes, anc_off, anc_flat, scored_nodes, row_edges, cand_edges, n_edges, max_depth }
+    PrefixTree { nodes, anc_off, anc_flat, scored_nodes, cand_edges }
+}
+
+fn layer_norm(dual: Option<&Dual<'_>>, x: &[f32], w: &[f32], b: &[f32], dst: &mut [f32]) -> Result<(), TinyLmError> {
+    Dual::map_rows(dual, dst, w.len(), |start, out| {
+        layer_norm_into(&x[start * w.len()..][..out.len()], w, b, out);
+        Ok(())
+    })
 }
 
 impl TinyLm {
@@ -114,7 +115,7 @@ impl TinyLm {
         let dh = d / h;
         let scale = (dh as f32).sqrt();
         let rd = mul_checked(n_nodes, d);
-        let big_need = mul_checked(12, rd);
+        let big_need = mul_checked(8, rd);
 
         // The tree does not need the prediction path's K/V buffer.
         let mut dual = Dual::borrow(&self.worker, &mut scratch.kv, n_nodes);
@@ -136,9 +137,7 @@ impl TinyLm {
             trace::record(|st| st.emb_us += dt);
         }
 
-        let mut s = vec![0f32; tree.max_depth + 1];
-        let (seg0, rest) = big.split_at_mut(mul_checked(4, rd));
-        let (fc1, tanh_buf) = rest.split_at_mut(mul_checked(4, rd));
+        let (seg0, fc1) = big.split_at_mut(mul_checked(4, rd));
 
         for l in &self.layers {
             cancel::check()?;
@@ -146,7 +145,7 @@ impl TinyLm {
                 let (qkv, att) = seg0.split_at_mut(mul_checked(3, rd));
                 bias_rows_into(&l.qkv_b, n_nodes, qkv);
                 let t_ln = trace::start();
-                layer_norm_into(x, &l.ln1_w, &l.ln1_b, ln);
+                layer_norm(dual.as_ref(), x, &l.ln1_w, &l.ln1_b, ln)?;
                 if t_ln.is_some() {
                     let dt = trace::elapsed_us(t_ln);
                     trace::record(|st| st.layernorm_us += dt);
@@ -155,27 +154,32 @@ impl TinyLm {
                 cancel::check()?;
 
                 let t_att = trace::start();
-                att.fill(0.0);
-                for hd in 0..h {
-                    let hd_off = hd * dh;
-                    for ni in 0..n_nodes {
-                        let chain = &tree.anc_flat[tree.anc_off[ni]..tree.anc_off[ni + 1]];
-                        let q = &qkv[ni * 3 * d + hd_off..][..dh];
-                        for (tj, &aj) in chain.iter().enumerate() {
-                            let k = &qkv[aj * 3 * d + d + hd_off..][..dh];
-                            s[tj] = q.iter().zip(k).map(|(a, b)| a * b).sum::<f32>() / scale;
-                        }
-                        let len = chain.len();
-                        let m = s[..len].iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-                        s[..len].iter_mut().for_each(|e| *e = (*e - m).exp());
-                        let sum: f32 = s[..len].iter().sum();
-                        let o = &mut att[ni * d + hd_off..][..dh];
-                        for (tj, &aj) in chain.iter().enumerate() {
-                            let v = &qkv[aj * 3 * d + 2 * d + hd_off..][..dh];
-                            o.iter_mut().zip(v).for_each(|(o, v)| *o += s[tj] / sum * v);
+                Dual::map_rows(dual.as_ref(), att, d, |start, att| {
+                    let mut s = [0f32; MAX_CTX];
+                    att.fill(0.0);
+                    for hd in 0..h {
+                        let hd_off = hd * dh;
+                        for (i, row) in att.chunks_exact_mut(d).enumerate() {
+                            let ni = start + i;
+                            let chain = &tree.anc_flat[tree.anc_off[ni]..tree.anc_off[ni + 1]];
+                            let q = &qkv[ni * 3 * d + hd_off..][..dh];
+                            for (tj, &aj) in chain.iter().enumerate() {
+                                let k = &qkv[aj * 3 * d + d + hd_off..][..dh];
+                                s[tj] = q.iter().zip(k).map(|(a, b)| a * b).sum::<f32>() / scale;
+                            }
+                            let len = chain.len();
+                            let m = s[..len].iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+                            s[..len].iter_mut().for_each(|e| *e = (*e - m).exp());
+                            let sum: f32 = s[..len].iter().sum();
+                            let o = &mut row[hd_off..][..dh];
+                            for (tj, &aj) in chain.iter().enumerate() {
+                                let v = &qkv[aj * 3 * d + 2 * d + hd_off..][..dh];
+                                o.iter_mut().zip(v).for_each(|(o, v)| *o += s[tj] / sum * v);
+                            }
                         }
                     }
-                }
+                    Ok(())
+                })?;
                 if t_att.is_some() {
                     let dt = trace::elapsed_us(t_att);
                     trace::record(|st| st.attn_us += dt);
@@ -188,7 +192,7 @@ impl TinyLm {
             cancel::check()?;
             bias_rows_into(&l.fc1_b, n_nodes, fc1);
             let t_ln2 = trace::start();
-            layer_norm_into(x, &l.ln2_w, &l.ln2_b, ln);
+            layer_norm(dual.as_ref(), x, &l.ln2_w, &l.ln2_b, ln)?;
             if t_ln2.is_some() {
                 let dt = trace::elapsed_us(t_ln2);
                 trace::record(|st| st.layernorm_us += dt);
@@ -196,7 +200,15 @@ impl TinyLm {
             self.mul_with_worker::<AVX2_RERANK_PASSES>(be, ln, &l.fc1_w, fc1, (n_nodes, d, 4 * d), dual.as_mut())?;
             cancel::check()?;
             let t_gelu = trace::start();
-            Self::gelu(be, fc1, seg0, tanh_buf)?;
+            Dual::map_rows(dual.as_ref(), fc1, GELU_BLOCK, |_, part| {
+                let mut u = [0f32; GELU_BLOCK];
+                let mut t = [0f32; GELU_BLOCK];
+                for chunk in part.chunks_mut(GELU_BLOCK) {
+                    let len = chunk.len();
+                    Self::gelu(be, chunk, &mut u[..len], &mut t[..len])?;
+                }
+                Ok(())
+            })?;
             if t_gelu.is_some() {
                 let dt = trace::elapsed_us(t_gelu);
                 trace::record(|st| st.gelu_us += dt);
@@ -214,7 +226,7 @@ impl TinyLm {
         }
         let logits_in = ensure_len(&mut scratch.rows, rows_need);
         let t_lnf = trace::start();
-        layer_norm_into(scored_x, &self.lnf_w, &self.lnf_b, logits_in);
+        layer_norm(dual.as_ref(), scored_x, &self.lnf_w, &self.lnf_b, logits_in)?;
         if t_lnf.is_some() {
             let dt = trace::elapsed_us(t_lnf);
             trace::record(|st| st.layernorm_us += dt);
@@ -237,31 +249,28 @@ impl TinyLm {
         let v = self.v;
         let logits_need = mul_checked(n_scored, v);
         let logits = ensure_len(&mut scratch.big, logits_need);
-        logits.fill(0.0);
-        self.mul_logits_with_worker::<AVX2_RERANK_PASSES>(be, logits_in, logits, (n_scored, d, v), dual.as_mut())?;
+        self.mul_logits_with_worker::<true>(be, logits_in, logits, (n_scored, d, v), dual.as_mut())?;
 
         let t_sm = trace::start();
-        let mut edge_scores = vec![0f64; tree.n_edges];
-        let mut e = vec![0f32; v];
-        for (z, edges) in logits.chunks_exact_mut(v).zip(&tree.row_edges) {
-            cancel::check()?;
-            let m = z.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-            let zts: Vec<(usize, f32)> = edges.iter().map(|&(eid, target)| (eid, z[target] - m)).collect();
-            z.iter_mut().for_each(|x| *x -= m);
-            exp_into(be, z, &mut e);
-            let sum: f64 = e.iter().map(|&x| x as f64).sum();
-            let log_sum = sum.ln();
-            for (eid, zt) in zts {
-                edge_scores[eid] = (zt as f64 - log_sum) / LN10;
+        // Two-pass VNNI scores must match the prediction path's scalar normalization.
+        let fast = be == Backend::Int8 && self.active_backend() == ActiveBackend::Avx2;
+        let mut norms = vec![(0f32, 0f64); n_scored];
+        Dual::map_rows(dual.as_ref(), &mut norms, 1, |start, out| {
+            let input = &logits[start * v..];
+            for (z, norm) in input.chunks_exact(v).zip(out) {
+                cancel::check()?;
+                *norm = logit_norm(z, fast);
             }
-        }
-        let mut ll = vec![0f64; seqs.len()];
-        for (cand_idx, eids) in tree.cand_edges.iter().enumerate() {
-            let mut acc = 0.0f64;
-            for &eid in eids {
-                acc += edge_scores[eid];
+            Ok(())
+        })?;
+        let mut ll = Vec::with_capacity(seqs.len());
+        for edges in tree.cand_edges {
+            let mut score = 0.0f64;
+            for (row, target) in edges {
+                let (m, log_sum) = norms[row];
+                score += (f64::from(logits[row * v + target] - m) - log_sum) / LN10;
             }
-            ll[cand_idx] = acc;
+            ll.push(score);
         }
         if t_p3.is_some() {
             let dt_sm = trace::elapsed_us(t_sm);

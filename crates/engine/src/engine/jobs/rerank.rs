@@ -375,7 +375,7 @@ impl Engine {
     /// docs/spec/semantic-rerank.md §6.4: puts the chosen paths into the composition and returns the new output. `None` (nothing changes) when the
     /// result is stale (another decode since the job, docs/spec/semantic-rerank.md §6.2), `path` no longer holds the words the job was
     /// made from at every stretch (e.g. the same job's other result was applied), the candidate window is open, the
-    /// prediction row is entered, or every stretch kept its first path. Syllables, cursor, fixed words and the candidate window
+    /// prediction row is entered (defer until cancellation), or every stretch kept its first path. Syllables, cursor, fixed words and the candidate window
     /// are not touched; the prediction row is recomputed only when one is showing (a row the key rules cleared stays cleared).
     pub fn apply_rerank(&mut self, r: RerankResult) -> Result<Option<Output>, EngineError> {
         let cands_ok = self.punct_popup.is_none()
@@ -387,7 +387,11 @@ impl Engine {
                 Layout::Pinyin => self.pinyin.sel == 0 && self.pinyin.has_cands(),
                 _ => self.cands.is_none(),
             };
-        if r.generation != self.generation || !cands_ok || self.pred_sel.is_some() {
+        if r.generation != self.generation || !cands_ok {
+            return Ok(None);
+        }
+        if let Some(preview) = &mut self.pred_preview {
+            preview.rerank = Some(r);
             return Ok(None);
         }
         let holds = |c: &Choice| {

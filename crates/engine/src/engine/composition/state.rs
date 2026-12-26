@@ -177,3 +177,8 @@ pub(in crate::engine) struct Replay {
 
 /// A shadow entry: the keycap and its arrival rank (see `Engine::shadow_key`).
 pub(in crate::engine) type Shadow = (char, u8);
+
+pub(in crate::engine) struct PredPreview {
+    pub(in crate::engine) sel: usize,
+    pub(in crate::engine) rerank: Option<crate::engine::RerankResult>,
+}

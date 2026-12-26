@@ -1,4 +1,3 @@
-use crate::tinylm::BATCH;
 #[cfg(test)]
 use crate::tinylm::inference::prefix::prefix_kv_counter;
 use crate::tinylm::load::TinyLm;
@@ -188,13 +187,13 @@ pub(in crate::tinylm) fn ensure_len(buf: &mut ScratchBuf, need: usize) -> &mut [
 }
 
 impl Scratch {
-    pub(in crate::tinylm) fn new(_n_layers: usize, d: usize, ctx: usize, v: usize) -> Self {
-        let max_rows = BATCH.checked_mul(ctx);
-        let max_score_rows = ctx.checked_sub(1).and_then(|c| BATCH.checked_mul(c));
-        let x_cap = max_rows.and_then(|r| r.checked_mul(d));
-        let rows_cap = max_score_rows.and_then(|r| r.checked_mul(d));
+    pub(in crate::tinylm) fn new(d: usize, ctx: usize, v: usize) -> Self {
+        // Reserve one sequence. Shared prefixes need fewer rows than a padded batch; grow for wider trees.
+        let score_rows = ctx.checked_sub(1);
+        let x_cap = ctx.checked_mul(d);
+        let rows_cap = score_rows.and_then(|r| r.checked_mul(d));
         let big_hidden_cap = x_cap.and_then(|rd| rd.checked_mul(12));
-        let big_logits_cap = max_score_rows.and_then(|r| r.checked_mul(v));
+        let big_logits_cap = score_rows.and_then(|r| r.checked_mul(v));
         let big_cap = big_hidden_cap.zip(big_logits_cap).map(|(a, b)| a.max(b));
         Self {
             x: ScratchBuf::with_capacity(x_cap),
@@ -372,9 +371,10 @@ pub(in crate::tinylm) struct WeightScratch {
 }
 
 impl WeightScratch {
-    pub(in crate::tinylm) fn new(d: usize) -> Self {
+    pub(in crate::tinylm) fn new(d: usize, onednn: bool) -> Self {
         let mat_elems = d.checked_mul(d).and_then(|dd| dd.checked_mul(4));
-        let tile_elems = Q8_TILE_ROWS.checked_mul(d).and_then(|x| x.checked_mul(4));
+        let extra = if onednn { 2 * crate::tinylm::compute::onednn::LINEAR_PAD } else { 0 };
+        let tile_elems = d.checked_mul(4).and_then(|n| n.checked_add(extra)).and_then(|n| n.checked_mul(Q8_TILE_ROWS));
         Self { q_buf: ScratchBufU8::with_capacity(mat_elems), f32_tile: ScratchBuf::with_exact_capacity(tile_elems) }
     }
 }
@@ -421,7 +421,7 @@ impl WeightScratchSlot {
     pub(in crate::tinylm) fn poison_for_test(&self) {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut g = self.cell.lock().unwrap();
-            *g = Some(WeightScratch::new(64));
+            *g = Some(WeightScratch::new(64, false));
             panic!("synthetic weight_scratch poison");
         }));
     }

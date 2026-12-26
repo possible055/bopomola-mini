@@ -1,5 +1,7 @@
 use super::fixtures::{Store, as_pairs, bits, random_file_as, random_file_dims, rnd, test_items};
-use crate::tinylm::compute::kernel::{Kernel, gemm, gemm_kernel, gemm_q8, restore_rows, selected_kernel, tanh_into};
+use crate::tinylm::compute::kernel::{
+    Kernel, gemm, gemm_kernel, gemm_q8, logit_norm, restore_rows, selected_kernel, tanh_into,
+};
 use crate::tinylm::weights::Weights;
 use crate::tinylm::{Backend, MAX_D, TinyLm};
 
@@ -208,6 +210,14 @@ fn a_short_b_is_refused() {
 
 #[test]
 #[should_panic(expected = "gemm: matrix lengths do not match")]
+fn an_unpadded_b_with_a_padded_stride_is_refused() {
+    use crate::tinylm::compute::kernel::check_gemm_strided;
+
+    check_gemm_strided(&[0.0; 6], 0, 3, &[0.0; 6], 4, 4, 0, 2, (2, 3, 2), false);
+}
+
+#[test]
+#[should_panic(expected = "gemm: matrix lengths do not match")]
 fn a_short_c_is_refused() {
     gemm(Backend::Plain, &[0.0; 6], &[0.0; 6], &mut [0.0; 3], (2, 3, 2), true);
 }
@@ -309,6 +319,20 @@ fn mode_a_synthetic_d768_q8_matches_dequant() {
     let want_plain = bits(&f.ll_many_with(Backend::Plain, &pairs).unwrap());
     let got_plain = bits(&q.ll_many_with(Backend::Plain, &pairs).unwrap());
     assert_eq!(got_plain, want_plain, "d=768 Plain Q8 vs Dequant mismatch");
+}
+
+#[test]
+fn rerank_logit_norm_matches_scalar_with_extreme_gaps_and_tails() {
+    let mut row: Vec<f32> = (0..10378).map(|i| -((i * 37 % 1000) as f32) / 64.0).collect();
+    row[..4].copy_from_slice(&[f32::NEG_INFINITY, -f32::MAX, -1000.0, -88.0]);
+    row[7] = 1.5;
+    row[10377] = 2.0;
+    for z in [&row[..7], &row[..8], &row[..10376], &row[..]] {
+        let (max, sum) = logit_norm(z, true);
+        let (expected_max, expected_sum) = logit_norm(z, false);
+        assert_eq!(max, expected_max);
+        assert!((sum - expected_sum).abs() < 1e-7, "log-sum mismatch at width {}", z.len());
+    }
 }
 
 #[test]

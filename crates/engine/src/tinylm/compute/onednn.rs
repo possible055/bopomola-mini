@@ -1,5 +1,38 @@
+use std::cell::Cell;
+use std::ops::Range;
+
+// Keep each successive weight row one cache line away from the same cache sets.
+pub(in crate::tinylm) const LINEAR_PAD: usize = 16;
+
+pub(in crate::tinylm) fn linear_stride(rows: usize, width: usize) -> usize {
+    if rows > 1 && width.is_multiple_of(256) { width + LINEAR_PAD } else { width }
+}
+
+pub(in crate::tinylm) struct Columns<'a> {
+    data: &'a Cell<[f32]>,
+    stride: usize,
+    cols: Range<usize>,
+}
+
+// SAFETY: Only split_at creates sibling views. Each owns a disjoint column range in every row;
+// sgemm_strided checks that range before any access. No mutable slice spans another worker's columns.
+unsafe impl Send for Columns<'_> {}
+
+impl<'a> Columns<'a> {
+    pub(in crate::tinylm) fn new(c: &'a mut [f32], stride: usize) -> Self {
+        Self { data: Cell::from_mut(c), stride, cols: 0..stride }
+    }
+
+    pub(in crate::tinylm) fn split_at(self, mid: usize) -> (Self, Self) {
+        let Self { data, stride, cols } = self;
+        assert!((cols.start..=cols.end).contains(&mid));
+        (Self { data, stride, cols: cols.start..mid }, Self { data, stride, cols: mid..cols.end })
+    }
+}
+
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod imp {
+    use super::Columns;
     use crate::tinylm::BackendFallback;
     use crate::tinylm::compute::kernel::check_gemm_strided;
     use core::ffi::{c_char, c_int};
@@ -103,27 +136,42 @@ mod imp {
             a_off: usize,
             a_stride: usize,
             b: &[f32],
-            c: &mut [f32],
+            ldb: usize,
+            c: &mut Columns<'_>,
             c_off: usize,
-            c_stride: usize,
             (m, k, n): (usize, usize, usize),
             trans_b: bool,
         ) {
-            check_gemm_strided(a, a_off, a_stride, b, c, c_off, c_stride, (m, k, n));
+            let c_stride = c.stride;
+            assert!(
+                c_off >= c.cols.start && c_off.checked_add(n).is_some_and(|end| end <= c.cols.end),
+                "onednn: output outside column range"
+            );
+            check_gemm_strided(
+                a,
+                a_off,
+                a_stride,
+                b,
+                ldb,
+                c.data.as_slice_of_cells().len(),
+                c_off,
+                c_stride,
+                (m, k, n),
+                trans_b,
+            );
             if m == 0 || n == 0 {
                 return;
             }
             if k == 0 {
                 if trans_b {
                     for i in 0..m {
-                        for cj in &mut c[i * c_stride + c_off..][..n] {
-                            *cj += 0.0;
+                        for cj in &c.data.as_slice_of_cells()[i * c_stride + c_off..][..n] {
+                            cj.set(cj.get() + 0.0);
                         }
                     }
                 }
                 return;
             }
-            let ldb = if trans_b { k } else { n };
             let m64 = i64::try_from(m).expect("onednn: m exceeds i64");
             let n64 = i64::try_from(n).expect("onednn: n exceeds i64");
             let k64 = i64::try_from(k).expect("onednn: k exceeds i64");
@@ -131,9 +179,8 @@ mod imp {
             let ldb64 = i64::try_from(ldb).expect("onednn: ldb exceeds i64");
             let ldc64 = i64::try_from(c_stride).expect("onednn: ldc exceeds i64");
             let transb = if trans_b { b'T' } else { b'N' } as c_char;
-            // SAFETY: `check_gemm_strided` verified that `a[i * a_stride + a_off .. + k]`,
-            // `b[..k * n]`, and `c[i * c_stride + c_off .. + n]` are in-bounds for all `0..m`,
-            // and `a`, `b` do not alias mutable `c`.
+            // SAFETY: The checked strides cover all rows of A, B (including padding) and C.
+            // The output range is exclusive to this view, and neither input aliases C.
             let status = unsafe {
                 (self.sgemm)(
                     b'N' as c_char,
@@ -147,7 +194,7 @@ mod imp {
                     b.as_ptr(),
                     ldb64,
                     1.0,
-                    c.as_mut_ptr().add(c_off),
+                    c.data.as_ptr().cast::<f32>().add(c_off),
                     ldc64,
                 )
             };
@@ -158,6 +205,7 @@ mod imp {
 
 #[cfg(not(all(windows, target_arch = "x86_64")))]
 mod imp {
+    use super::Columns;
     use crate::tinylm::BackendFallback;
     use std::path::Path;
 
@@ -175,9 +223,9 @@ mod imp {
             _a_off: usize,
             _a_stride: usize,
             _b: &[f32],
-            _c: &mut [f32],
+            _ldb: usize,
+            _c: &mut Columns<'_>,
             _c_off: usize,
-            _c_stride: usize,
             _dims: (usize, usize, usize),
             _trans_b: bool,
         ) {

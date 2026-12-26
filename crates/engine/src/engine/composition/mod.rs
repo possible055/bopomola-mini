@@ -6,5 +6,5 @@ mod view;
 mod window;
 
 pub(in crate::engine) use state::{
-    CapSnap, EN_WORD_KEY, EnWords, Fixed, LmState, MixedMark, PathWord, Pred, Replay, Shadow, UpRun,
+    CapSnap, EN_WORD_KEY, EnWords, Fixed, LmState, MixedMark, PathWord, Pred, PredPreview, Replay, Shadow, UpRun,
 };

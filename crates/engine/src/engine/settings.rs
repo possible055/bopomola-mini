@@ -245,6 +245,7 @@ impl Engine {
     /// Whether the prediction row is computed (default on, docs/spec/prediction.md §7). Off clears the row (an entered row is left);
     /// on recomputes it, so a row that fits docs/spec/prediction.md §1.2 shows at once. Returns the snapshot.
     pub fn set_prediction(&mut self, on: bool) -> Result<Output, EngineError> {
+        self.cancel_pred_preview()?;
         self.setting_changed();
         self.predict_on = on;
         if self.layout == Layout::Flypy {
@@ -346,7 +347,8 @@ impl Engine {
     /// Whether a non-advancing symbol opens a new unfinished unit (default off, docs/spec/prediction.md §6).
     /// Turning it off with two or more units drops them all (as Esc does); otherwise nothing changes. Returns the snapshot.
     pub fn set_abbreviation(&mut self, on: bool) -> Result<Output, EngineError> {
-        self.catch_up_pred(); // docs/spec/prediction.md §12.4: `abbr` is read by the row (`digits_active`, the cuts) and the row may stay; an owed row is computed first
+        self.cancel_pred_preview()?;
+        self.catch_up_pred();
         self.setting_changed();
         self.abbr = on;
         if !on {
@@ -365,7 +367,8 @@ impl Engine {
     /// docs/spec/prediction.md §3.3, §7). Recomputes the prediction row when the composition is non-empty and prediction is
     /// on; otherwise only remembers `on`. Returns the snapshot.
     pub fn set_candidate_length_cap(&mut self, on: bool) -> Result<Output, EngineError> {
-        self.catch_up_pred(); // docs/spec/prediction.md §12.4: `cand_len_cap` is read by the row and the row may stay; an owed row is computed first
+        self.cancel_pred_preview()?;
+        self.catch_up_pred();
         self.setting_changed();
         self.cand_len_cap = on;
         if self.layout == Layout::Flypy {
@@ -391,7 +394,8 @@ impl Engine {
     /// abbreviation composer off (`shadow_on`). Off clears the shadow and
     /// keeps an open English run as a token. Returns the snapshot.
     pub fn set_english(&mut self, on: bool) -> Result<Output, EngineError> {
-        self.catch_up_pred(); // docs/spec/prediction.md §12.4: `english` is read by the row (`digits_active`, so `digit_pred_v`) and the row may stay; an owed row is computed first
+        self.cancel_pred_preview()?;
+        self.catch_up_pred();
         self.english = on;
         self.setting_changed();
         if self.layout == Layout::Flypy {
@@ -613,8 +617,7 @@ impl Engine {
         self.handled()
     }
 
-    /// docs/spec/keys-and-composition.md §9.3: the ASCII state of the shell's per-app Shift toggle. `on` ends what the composition has open, in
-    /// order: the window or the row (closed, nothing chosen), the digit run (flushed as `set_english(false)` does), the unfinished
+    /// Switching to ASCII accepts an active preview, closes a passive row or window, flushes digits and handles the unfinished
     /// syllable (with English mixing on its shadow keys open the English run, as Shift+letter does; with it off the syllable is dropped,
     /// as Esc drops it). Without a syllable the run opens with the first
     /// character. `off` ends an open run as a token (no space) and the usual rules return. An empty composition only records the
@@ -623,6 +626,13 @@ impl Engine {
         self.setting_changed();
         if self.ascii == on {
             return self.handled();
+        }
+        if on && self.ascii_on() && self.pred_preview.is_some() {
+            self.cap_snapshot();
+            let commit = self.accept_pred_preview()?;
+            self.cap_freeze()?;
+            self.ascii = true;
+            return Ok(self.view(true, commit));
         }
         self.ascii = on;
         if self.layout == Layout::Flypy {
@@ -678,9 +688,7 @@ impl Engine {
                 }
             }
         }
-        let mut o = self.view(true, String::new());
-        o.commit = commit;
-        Ok(o)
+        Ok(self.view(true, commit))
     }
 
     /// Test hook (docs/spec/prediction.md §3.5): false leaves the English completions out of the row of an open run; the mixed words stay.

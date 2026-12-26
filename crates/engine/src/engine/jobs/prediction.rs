@@ -3,10 +3,9 @@ use super::pred_job::{
     assemble_row, order_pred_by_model,
 };
 use super::rerank::next_generation;
-use crate::engine::composition::{EN_WORD_KEY, EnWords, Fixed, MixedMark, Pred};
+use crate::engine::composition::{EN_WORD_KEY, EnWords, Fixed, MixedMark, Pred, PredPreview};
 use crate::engine::{
-    ABBR_MAX_UNITS, ENGLISH_RECORD_MAX, Engine, EngineError, Layout, MAX_SYLLABLES, MS_MAX_SYLLABLES, Output,
-    PREDICT_BACK, PREDICT_MAX, PREDICT_SCAN,
+    ABBR_MAX_UNITS, ENGLISH_RECORD_MAX, Engine, EngineError, Layout, Output, PREDICT_BACK, PREDICT_MAX, PREDICT_SCAN,
 };
 use crate::learn::{EN_PREFIX, Level, NEWWORD, context_key, is_han, record_key};
 use crate::lm::history;
@@ -25,11 +24,28 @@ impl Engine {
     /// Private helper exclusively for `plan_pred` so recomputing/catching-up a chain row preserves `self.pred_chain`.
     pub(in crate::engine) fn clear_pred_keep_chain(&mut self) {
         self.pred.clear();
-        self.pred_sel = None;
+        self.pred_preview = None;
         self.pred_owed = false;
         self.pred_job = None;
         self.pred_gen = next_generation();
         self.pred_live.store(self.pred_gen, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(in crate::engine) fn enter_pred_preview(&mut self, sel: usize) -> Result<Output, EngineError> {
+        self.pred_preview = Some(PredPreview { sel, rerank: None });
+        self.handled()
+    }
+
+    pub(in crate::engine) fn cancel_pred_preview(&mut self) -> Result<(), EngineError> {
+        if let Some(result) = self.pred_preview.take().and_then(|p| p.rerank) {
+            self.apply_rerank(result)?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::engine) fn accept_pred_preview(&mut self) -> Result<String, EngineError> {
+        let Some(preview) = &self.pred_preview else { return Ok(String::new()) };
+        Ok(self.choose_pred(preview.sel, false)?.commit)
     }
 
     /// docs/spec/macos-shell.md §8.6.4: the output value of a prediction row, 2 when the setting is vertical and
@@ -40,7 +56,8 @@ impl Engine {
 
     /// The row as output fields (candidates, selected, total); `columns` and `first` stay 0.
     pub(in crate::engine) fn pred_view(&self) -> (Vec<String>, Option<usize>, u32) {
-        (self.pred.iter().map(|p| p.word.clone()).collect(), self.pred_sel, self.pred.len() as u32)
+        let selected = self.pred_preview.as_ref().map(|preview| preview.sel);
+        (self.pred.iter().map(|p| p.word.clone()).collect(), selected, self.pred.len() as u32)
     }
 
     /// The best entry of every word the table names, built once per (lexicon, model); `None` without a table or a model.
@@ -587,13 +604,14 @@ impl Engine {
 
     /// docs/spec/prediction.md §3.4: replace `syls[start..cursor]` by the item's reading, fix the word over it, move the cursor behind
     /// it. With learning on `pre` is `Some("")` (docs/spec/learning.md §4.3): taught at commit like a re-pick, with nothing displaced.
-    pub(in crate::engine) fn choose_pred(&mut self, i: usize) -> Result<Output, EngineError> {
+    pub(in crate::engine) fn choose_pred(&mut self, i: usize, chain: bool) -> Result<Output, EngineError> {
+        self.pred_preview = None;
         let p = self.pred.swap_remove(i);
-        self.apply_pred(p, true)
+        self.apply_pred(p, chain)
     }
 
     /// `choose_pred` for an item already taken out of the row (or out of a window that carried the row, docs/spec/prediction.md §5).
-    /// `chain` is `true` only for direct prediction-row picks (`choose_pred`), never for picks from inside the candidate window (`choose`).
+    /// Only explicit row picks start a chain. Typing through a preview and window picks do not.
     pub(in crate::engine) fn apply_pred(&mut self, mut p: Pred, chain: bool) -> Result<Output, EngineError> {
         if self.layout == Layout::Flypy {
             return self.flypy_apply_pred(p);
@@ -645,14 +663,7 @@ impl Engine {
         self.fixed.sort_by_key(|f| f.start);
         self.cursor = start + m;
         self.refresh()?;
-        let commit = if self.key_scheme == 1 {
-            if self.syls.len() > MS_MAX_SYLLABLES { self.commit_leading()? } else { String::new() }
-        } else if self.syls.len() >= MAX_SYLLABLES {
-            let commit = self.take_commit();
-            return Ok(self.view(true, commit));
-        } else {
-            String::new()
-        };
+        let commit = self.flush_cap()?;
         if chain
             && matches!(self.layout, Layout::Standard | Layout::Eten)
             && !self.syls.is_empty()

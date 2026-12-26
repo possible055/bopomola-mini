@@ -1,7 +1,7 @@
 use super::punctuation::PunctPopup;
 use crate::engine::composition::{Fixed, MixedMark, Pred};
 use crate::engine::english::truncate_previous_ascii_word;
-use crate::engine::{ENGLISH_SHORT, Engine, EngineError, Layout, MAX_SYLLABLES, MS_MAX_SYLLABLES, Output};
+use crate::engine::{ENGLISH_SHORT, Engine, EngineError, Layout, Output};
 use crate::fuzzy::{FUZZY_ADJACENT, FUZZY_ONE_SYM};
 use crate::language::layout::{TONE_KEYS_STANDARD, TONE_MARKS};
 use crate::learn::{PUNCT_PREFIX, digit_of, english_or_space, is_space_unit};
@@ -41,7 +41,7 @@ impl Engine {
             self.last_auto = None;
             self.last_punct_undo = None;
             self.pred_dirty = false;
-            let mut r = self.choose_pred(index).and_then(|mut o| self.cap_after(&mut o).map(|()| o));
+            let mut r = self.choose_pred(index, true).and_then(|mut o| self.cap_after(&mut o).map(|()| o));
             self.mixed_sweep();
             if r.is_err() {
                 self.clear_all();
@@ -250,16 +250,8 @@ impl Engine {
         }
         self.cursor += 1;
         self.release_frozen(c, &excluded)?;
-        if self.key_scheme == 1 {
-            if self.syls.len() > MS_MAX_SYLLABLES {
-                let commit = self.commit_leading()?;
-                return Ok(self.view(true, commit));
-            }
-        } else if self.syls.len() >= MAX_SYLLABLES {
-            let commit = self.take_commit();
-            return Ok(self.view(true, commit));
-        }
-        self.handled()
+        let commit = self.flush_cap()?;
+        Ok(self.view(true, commit))
     }
 
     /// docs/spec/keys-and-composition.md §6.4: after a syllable was inserted at `c`, decode (and set `display`/`path`). A

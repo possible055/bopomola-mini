@@ -10,6 +10,7 @@ const K: usize = 128;
 const RERANK_GROUPS: usize = K / 32;
 const N: usize = 16;
 const M: usize = 4;
+const TILES_PER_BATCH: usize = 8;
 type Pair = [__m256i; 2];
 type Digits = [[i32; K / 4]; M];
 
@@ -119,7 +120,7 @@ impl Packed {
         }
     }
 
-    pub(in crate::tinylm) fn logits<const AVX2_PASSES: usize>(
+    pub(in crate::tinylm) fn logits<const RERANK: bool>(
         &self,
         a: &[f32],
         scales: &[f32],
@@ -129,23 +130,23 @@ impl Packed {
         // SAFETY: a Packed instance is constructed only after Isa::detect.
         unsafe {
             match self.isa {
-                Isa::Avx2 if AVX2_PASSES == 1 => {
-                    fused_head::<1, RERANK_GROUPS>(Isa::Avx2, a, scales, c, m, self.cache.head())
+                Isa::Avx2 if RERANK => {
+                    fused_head::<1, RERANK_GROUPS, true>(Isa::Avx2, a, scales, c, m, self.cache.head())
                 }
-                _ => fused_head::<2, 1>(self.isa, a, scales, c, m, self.cache.head()),
+                _ => fused_head::<2, 1, RERANK>(self.isa, a, scales, c, m, self.cache.head()),
             }
         }
     }
 }
 
 #[target_feature(enable = "avx2")]
-fn avx2_dot(x: &Digits, weights: &[Pair], start: usize) -> [Pair; M] {
+fn avx2_dot<const ROWS: usize>(x: &Digits, weights: &[Pair], start: usize) -> [Pair; M] {
     let mut acc = [[_mm256_setzero_si256(); 2]; M];
     let ones = _mm256_set1_epi16(1);
     for (p, weights) in weights.iter().enumerate() {
         // Unsigned |w| includes 128. Signed activations never reach -128, so each pair fits i16 (2 * 128 * 127).
         let magnitudes = [_mm256_abs_epi8(weights[0]), _mm256_abs_epi8(weights[1])];
-        for (row, digits) in acc.iter_mut().zip(x) {
+        for (row, digits) in acc.iter_mut().zip(x).take(ROWS) {
             let a = _mm256_set1_epi32(digits[start + p]);
             for h in 0..2 {
                 let signed = _mm256_sign_epi8(a, weights[h]);
@@ -178,7 +179,30 @@ dot!(avx_dot, "avx2,avxvnni", _mm256_dpbusd_avx_epi32);
 dot!(avx512_dot, "avx2,avx512vnni,avx512vl", _mm256_dpbusd_epi32);
 
 #[target_feature(enable = "avx2")]
-unsafe fn product<const GROUPS: usize>(isa: Isa, blocks: &[Block<GROUPS>], packet: &Packet) -> [[__m256; 2]; M] {
+unsafe fn product<const GROUPS: usize>(
+    isa: Isa,
+    blocks: &[Block<GROUPS>],
+    packet: &Packet,
+    rows: usize,
+) -> [[__m256; 2]; M] {
+    // SAFETY: the caller selected the ISA; only single-pass AVX2 uses 32-wide groups.
+    unsafe {
+        match (GROUPS, rows) {
+            (RERANK_GROUPS, 1) => product_rows::<1, GROUPS>(isa, blocks, packet),
+            (RERANK_GROUPS, 2) => product_rows::<2, GROUPS>(isa, blocks, packet),
+            (RERANK_GROUPS, 3) => product_rows::<3, GROUPS>(isa, blocks, packet),
+            _ => product_rows::<M, GROUPS>(isa, blocks, packet),
+        }
+    }
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn product_rows<const ROWS: usize, const GROUPS: usize>(
+    isa: Isa,
+    blocks: &[Block<GROUPS>],
+    packet: &Packet,
+) -> [[__m256; 2]; M] {
     let mut sums = [[_mm256_setzero_ps(); 2]; M];
     let words_per_group = K / 4 / GROUPS;
     for block in blocks {
@@ -187,12 +211,12 @@ unsafe fn product<const GROUPS: usize>(isa: Isa, blocks: &[Block<GROUPS>], packe
             // SAFETY: the caller passes the ISA selected for this model by Isa::detect.
             let acc = unsafe {
                 match isa {
-                    Isa::Avx2 => avx2_dot(&block.digits, &packet.w[start..start + words_per_group], start),
+                    Isa::Avx2 => avx2_dot::<ROWS>(&block.digits, &packet.w[start..start + words_per_group], start),
                     Isa::AvxVnni => avx_dot(&block.digits, packet),
                     Isa::Avx512 => avx512_dot(&block.digits, packet),
                 }
             };
-            for ((row, values), &factor) in sums.iter_mut().zip(acc).zip(scales) {
+            for ((row, values), &factor) in sums.iter_mut().zip(acc).zip(scales).take(ROWS) {
                 let s = _mm256_set1_ps(factor);
                 for (out, v) in row.iter_mut().zip(values) {
                     *out = _mm256_add_ps(*out, _mm256_mul_ps(s, _mm256_cvtepi32_ps(v)));
@@ -203,7 +227,6 @@ unsafe fn product<const GROUPS: usize>(isa: Isa, blocks: &[Block<GROUPS>], packe
     sums
 }
 
-#[derive(Clone)]
 struct Block<const GROUPS: usize> {
     digits: Digits,
     scale: [[f32; M]; GROUPS],
@@ -282,25 +305,33 @@ unsafe fn linear<const PASSES: usize, const GROUPS: usize>(
     panels: &[Packet],
 ) -> Result<(), TinyLmError> {
     assert_eq!((a.len(), scales.len(), c.len(), panels.len()), (m * k, k, m * n, k / K * (n / N)));
-    let mut blocks = vec![Block::<GROUPS>::ZERO; m.div_ceil(M) * PASSES];
-    for p in (0..k).step_by(K) {
-        cancel::check()?;
-        for i in 0..m {
-            let start = i / M * PASSES;
-            encode(isa, &a[i * k + p..][..K], &scales[p..][..K], &mut blocks[start..start + PASSES], i % M)?;
-        }
-        for j in (0..n).step_by(N) {
-            let panel = &panels[p / K * (n / N) + j / N];
-            for (tile, group) in blocks.chunks_exact(PASSES).enumerate() {
-                // SAFETY: the caller checked the selected ISA.
-                let sums = unsafe { product(isa, group, panel) };
-                for (r, pair) in sums.iter().enumerate().take((m - tile * M).min(M)) {
-                    let start = (tile * M + r) * n + j;
-                    for (dst, &sum) in c[start..start + N].chunks_exact_mut(8).zip(pair) {
-                        // SAFETY: each chunk holds exactly eight writable f32 values.
-                        unsafe {
-                            _mm256_storeu_ps(dst.as_mut_ptr(), _mm256_add_ps(_mm256_loadu_ps(dst.as_ptr()), sum))
-                        };
+    let mut storage = [const { Block::<GROUPS>::ZERO }; TILES_PER_BATCH];
+    let batch = storage.len() / PASSES * M;
+    for row in (0..m).step_by(batch) {
+        let m = (m - row).min(batch);
+        let a = &a[row * k..];
+        let c = &mut c[row * n..];
+        let blocks = &mut storage[..m.div_ceil(M) * PASSES];
+        for p in (0..k).step_by(K) {
+            cancel::check()?;
+            for i in 0..m {
+                let start = i / M * PASSES;
+                encode(isa, &a[i * k + p..][..K], &scales[p..][..K], &mut blocks[start..start + PASSES], i % M)?;
+            }
+            for j in (0..n).step_by(N) {
+                let panel = &panels[p / K * (n / N) + j / N];
+                for (tile, group) in blocks.chunks_exact(PASSES).enumerate() {
+                    let rows = (m - tile * M).min(M);
+                    // SAFETY: the caller checked the selected ISA.
+                    let sums = unsafe { product(isa, group, panel, rows) };
+                    for (r, pair) in sums.iter().enumerate().take(rows) {
+                        let start = (tile * M + r) * n + j;
+                        for (dst, &sum) in c[start..start + N].chunks_exact_mut(8).zip(pair) {
+                            // SAFETY: each chunk holds exactly eight writable f32 values.
+                            unsafe {
+                                _mm256_storeu_ps(dst.as_mut_ptr(), _mm256_add_ps(_mm256_loadu_ps(dst.as_ptr()), sum))
+                            };
+                        }
                     }
                 }
             }
@@ -310,7 +341,7 @@ unsafe fn linear<const PASSES: usize, const GROUPS: usize>(
 }
 
 #[target_feature(enable = "avx2")]
-unsafe fn fused_head<const PASSES: usize, const GROUPS: usize>(
+unsafe fn fused_head<const PASSES: usize, const GROUPS: usize, const OVERWRITE: bool>(
     isa: Isa,
     a: &[f32],
     scales: &[f32],
@@ -321,38 +352,61 @@ unsafe fn fused_head<const PASSES: usize, const GROUPS: usize>(
     let n = scales.len();
     let cols = n.div_ceil(N);
     assert_eq!(packed.len(), 4 * cols);
-    let mut blocks = vec![Block::<GROUPS>::ZERO; 4 * m.div_ceil(M) * PASSES];
-    for (tile, items) in blocks.chunks_exact_mut(4 * PASSES).enumerate() {
-        for (p, group) in items.chunks_exact_mut(PASSES).enumerate() {
-            for r in 0..(m - tile * M).min(M) {
-                let start = (tile * M + r) * 512 + p * K;
-                encode(isa, &a[start..start + K], &[1.0; K], group, r)?;
-            }
-        }
-    }
-    for j in (0..n).step_by(N) {
-        if j % 128 == 0 {
-            cancel::check()?;
-        }
-        for (tile, items) in blocks.chunks_exact(4 * PASSES).enumerate() {
-            let mut totals = [[_mm256_setzero_ps(); 2]; M];
-            for (p, group) in items.chunks_exact(PASSES).enumerate() {
-                let w = &packed[p * cols + j / N];
-                // SAFETY: the caller checked the selected ISA.
-                let sums = unsafe { product(isa, group, w) };
-                for r in 0..M {
-                    for h in 0..2 {
-                        totals[r][h] = _mm256_add_ps(totals[r][h], sums[r][h]);
-                    }
+    let mut storage = [const { Block::<GROUPS>::ZERO }; 4 * TILES_PER_BATCH];
+    let batch = storage.len() / (4 * PASSES) * M;
+    for row in (0..m).step_by(batch) {
+        let m = (m - row).min(batch);
+        let a = &a[row * 512..];
+        let c = &mut c[row * n..];
+        let blocks = &mut storage[..4 * m.div_ceil(M) * PASSES];
+        for (tile, items) in blocks.chunks_exact_mut(4 * PASSES).enumerate() {
+            for (p, group) in items.chunks_exact_mut(PASSES).enumerate() {
+                for r in 0..(m - tile * M).min(M) {
+                    let start = (tile * M + r) * 512 + p * K;
+                    encode(isa, &a[start..start + K], &[1.0; K], group, r)?;
                 }
             }
-            for (r, pair) in totals.iter().enumerate().take((m - tile * M).min(M)) {
-                let offset = (tile * M + r) * n + j;
-                let width = (n - j).min(N);
-                // SAFETY: two consecutive f32 vectors have 16 initialized lanes.
-                let row: [f32; N] = unsafe { std::mem::transmute(*pair) };
-                for h in 0..width {
-                    c[offset + h] += row[h] * scales[j + h];
+        }
+        for j in (0..n).step_by(N) {
+            if j % 128 == 0 {
+                cancel::check()?;
+            }
+            for (tile, items) in blocks.chunks_exact(4 * PASSES).enumerate() {
+                let rows = (m - tile * M).min(M);
+                let mut totals = [[_mm256_setzero_ps(); 2]; M];
+                for (p, group) in items.chunks_exact(PASSES).enumerate() {
+                    let w = &packed[p * cols + j / N];
+                    // SAFETY: the caller checked the selected ISA.
+                    let sums = unsafe { product(isa, group, w, rows) };
+                    for r in 0..M {
+                        for h in 0..2 {
+                            totals[r][h] = _mm256_add_ps(totals[r][h], sums[r][h]);
+                        }
+                    }
+                }
+                for (r, pair) in totals.iter().enumerate().take(rows) {
+                    let offset = (tile * M + r) * n + j;
+                    let width = (n - j).min(N);
+                    let dst = &mut c[offset..offset + width];
+                    let scale = &scales[j..j + width];
+                    if width == N {
+                        for ((out, s), &v) in dst.chunks_exact_mut(8).zip(scale.chunks_exact(8)).zip(pair) {
+                            // SAFETY: both chunks contain eight floats, and out is exclusively borrowed.
+                            unsafe {
+                                let value = _mm256_mul_ps(v, _mm256_loadu_ps(s.as_ptr()));
+                                let value =
+                                    if OVERWRITE { value } else { _mm256_add_ps(_mm256_loadu_ps(out.as_ptr()), value) };
+                                _mm256_storeu_ps(out.as_mut_ptr(), value);
+                            }
+                        }
+                    } else {
+                        // SAFETY: two consecutive f32 vectors have 16 initialized lanes.
+                        let row: [f32; N] = unsafe { std::mem::transmute(*pair) };
+                        for ((out, &s), v) in dst.iter_mut().zip(scale).zip(row) {
+                            let value = v * s;
+                            *out = if OVERWRITE { value } else { *out + value };
+                        }
+                    }
                 }
             }
         }
@@ -425,8 +479,42 @@ fn avx2_matches_signed_scalar_at_pair_limits() {
     // SAFETY: AVX2 was checked above.
     unsafe {
         linear::<1, RERANK_GROUPS>(Isa::Avx2, &row, &[1.0; K], &mut scores, (1, K, N), &packets[..1]).unwrap();
-        fused_head::<1, RERANK_GROUPS>(Isa::Avx2, &row.repeat(4), &[0.25; N - 1], &mut logits, 1, &packets).unwrap();
+        fused_head::<1, RERANK_GROUPS, false>(Isa::Avx2, &row.repeat(4), &[0.25; N - 1], &mut logits, 1, &packets)
+            .unwrap();
     }
     assert_eq!(scores, expected.map(|x| x + 0.5));
     assert_eq!(logits, scores[..N - 1]);
+
+    let wide: [Packet; 8] = std::array::from_fn(|_| Packet { w: packet.w, corr: packet.corr });
+    for rows in [33, 34, 35] {
+        let mut input = vec![0.0; rows * 4 * K];
+        for (r, row) in input.chunks_exact_mut(4 * K).enumerate() {
+            let base = r % 4 * K;
+            row[base] = 127.0;
+            row[base + 3] = (r + 1) as f32;
+        }
+        let mut scores = vec![0.5; rows * N];
+        let mut logits = vec![0.5; rows * (N - 1)];
+        let mut fresh = vec![f32::NAN; rows * (2 * N - 1)];
+        // SAFETY: AVX2 was checked above.
+        unsafe {
+            linear::<1, RERANK_GROUPS>(Isa::Avx2, &input, &[1.0; 4 * K], &mut scores, (rows, 4 * K, N), &packets)
+                .unwrap();
+            fused_head::<1, RERANK_GROUPS, false>(Isa::Avx2, &input, &[1.0; N - 1], &mut logits, rows, &packets)
+                .unwrap();
+            fused_head::<1, RERANK_GROUPS, true>(Isa::Avx2, &input, &[0.25; 2 * N - 1], &mut fresh, rows, &wide)
+                .unwrap();
+        }
+        for (r, row) in scores.chunks_exact(N).enumerate() {
+            for (j, &score) in row.iter().enumerate() {
+                let w = weights[0][j];
+                let dot = 127.0 * f32::from(w[0]) + (r + 1) as f32 * f32::from(w[3]);
+                assert_eq!(score, 0.5 + dot);
+            }
+            assert_eq!(&logits[r * (N - 1)..][..N - 1], &row[..N - 1]);
+            for (j, &value) in fresh[r * (2 * N - 1)..][..2 * N - 1].iter().enumerate() {
+                assert_eq!(value, (row[j % N] - 0.5) * 0.25);
+            }
+        }
+    }
 }

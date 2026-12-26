@@ -254,7 +254,8 @@ impl Engine {
         }
 
         // Cmd+Backspace forgets highlighted prediction-row item while entered (before rule 1).
-        if let (KeyKind::Backspace, true, Some(sel)) = (k.kind, m & MOD_COMMAND != 0, self.pred_sel) {
+        if let (KeyKind::Backspace, true, Some(preview)) = (k.kind, m & MOD_COMMAND != 0, &self.pred_preview) {
+            let sel = preview.sel;
             if self.pred[sel].key == EN_WORD_KEY {
                 return self.handled();
             }
@@ -268,7 +269,8 @@ impl Engine {
             self.forget_entry(&reading, &word);
             self.recompute_pred();
             if !self.pred.is_empty() {
-                self.pred_sel = Some(self.pred.iter().position(|p| p.word == word).unwrap_or(0));
+                let sel = self.pred.iter().position(|p| p.word == word).unwrap_or(0);
+                return self.enter_pred_preview(sel);
             }
             return self.handled();
         }
@@ -283,10 +285,11 @@ impl Engine {
         // Not in the ASCII state or with an open English run, as in `dispatch_key` and pinyin mode: the keys pass on.
         if (ms || self.ctrl_punct)
             && is_char
-            && self.flypy.en_run.is_empty()
+            && (self.flypy.en_run.is_empty() || self.pred_preview.is_some())
             && !self.ascii
             && let Some(p) = ms_ctrl_punct_of(k.ch, m)
         {
+            self.accept_pred_preview()?;
             if self.flypy.is_empty() {
                 self.clear_left();
                 return Ok(self.view(true, p.to_string()));
@@ -313,6 +316,7 @@ impl Engine {
         }
 
         if self.key_scheme == 0 && !ms && k.kind == KeyKind::Backspace && m == MOD_OPTION && !self.flypy.is_empty() {
+            self.accept_pred_preview()?;
             return self.flypy_delete_previous_word();
         }
         let ctrl_bs = !ms && is_char && k.ch == '\\' && m == MOD_CONTROL;
@@ -326,7 +330,7 @@ impl Engine {
             if k.kind == KeyKind::Space
                 && m == 0
                 && self.cands.is_none()
-                && self.pred_sel.is_none()
+                && self.pred_preview.is_none()
                 && self.flypy.raw_buf.is_empty()
                 && (!self.flypy.en_run.is_empty()
                     || self.flypy.confirmed.last().is_some_and(FlypyConfirmed::is_ascii_token))
@@ -390,46 +394,13 @@ impl Engine {
             }
         }
 
-        // Entered prediction row on an open Shift English run.
-        let was_pred_entered = self.pred_sel.is_some();
-        if let Some(sel) = self.pred_sel {
-            let len = self.pred.len();
-            let digit =
-                ((is_char || is_keypad) && m == 0 && ('1'..='9').contains(&k.ch)).then(|| k.ch as usize - '1' as usize);
-            match (k.kind, digit) {
-                (KeyKind::Char | KeyKind::Keypad, Some(d)) => {
-                    if d < len {
-                        return self.choose_pred(d);
-                    }
-                    return self.handled();
-                }
-                (KeyKind::Left, _) => self.pred_sel = Some(sel.saturating_sub(1)),
-                (KeyKind::Right, _) => self.pred_sel = Some((sel + 1).min(len - 1)),
-                (KeyKind::Up, _) if self.cand_vertical => self.pred_sel = Some(sel.saturating_sub(1)),
-                (KeyKind::Down, _) if self.cand_vertical => self.pred_sel = Some((sel + 1).min(len - 1)),
-                (KeyKind::Tab, _) if m & MOD_SHIFT == 0 => self.pred_sel = Some((sel + 1).min(len - 1)),
-                (KeyKind::Tab, _) | (KeyKind::Esc, _) => self.pred_sel = None,
-                (KeyKind::Enter, _) => return self.choose_pred(sel),
-                (KeyKind::Space, _) if m == 0 => return self.choose_pred(sel),
-                _ => self.pred_sel = None,
-            }
-            if matches!(k.kind, KeyKind::Left | KeyKind::Right | KeyKind::Tab | KeyKind::Esc)
-                || (self.cand_vertical && matches!(k.kind, KeyKind::Up | KeyKind::Down))
-            {
-                return self.handled();
-            }
+        if self.pred_preview.is_some() {
+            return self.dispatch_pred_preview(k);
         }
-
+        if matches!(k.kind, KeyKind::Tab | KeyKind::Down) && m == 0 && !self.pred.is_empty() && self.cands.is_none() {
+            return self.enter_pred_preview(0);
+        }
         let old_pred = std::mem::take(&mut self.pred);
-        if !was_pred_entered
-            && ((k.kind == KeyKind::Tab && (m == 0 || m == MOD_SHIFT)) || (k.kind == KeyKind::Down && m == 0))
-            && !old_pred.is_empty()
-            && self.cands.is_none()
-        {
-            self.pred = old_pred;
-            self.pred_sel = Some(0);
-            return self.handled();
-        }
 
         if !self.flypy.en_run.is_empty() {
             return self.dispatch_flypy_run(k, ms, ctrl_bs, old_pred);

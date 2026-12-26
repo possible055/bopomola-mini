@@ -26,7 +26,8 @@ impl Engine {
             return self.passthrough(String::new());
         }
         // docs/spec/prediction.md §4.4: ⌘⌫ while the prediction row is entered forgets the selected item (before rule 1).
-        if let (KeyKind::Backspace, true, Some(sel)) = (k.kind, m & MOD_COMMAND != 0, self.pred_sel) {
+        if let (KeyKind::Backspace, true, Some(preview)) = (k.kind, m & MOD_COMMAND != 0, &self.pred_preview) {
+            let sel = preview.sel;
             if self.pred[sel].key == EN_WORD_KEY {
                 return self.handled(); // an English completion is no record: nothing to forget
             }
@@ -40,7 +41,8 @@ impl Engine {
             self.cap_freeze()?; // before the row is built from the decode
             self.recompute_pred();
             if !self.pred.is_empty() {
-                self.pred_sel = Some(self.pred.iter().position(|p| p.word == word).unwrap_or(0));
+                let sel = self.pred.iter().position(|p| p.word == word).unwrap_or(0);
+                return self.enter_pred_preview(sel);
             }
             return self.handled();
         }
@@ -53,15 +55,14 @@ impl Engine {
         // Ctrl shortcuts pass through when a run shows digits rather than just unfinished Zhuyin.
         if (ms || self.ctrl_punct)
             && is_char
-            && self.run.is_empty()
-            && (self.drun.is_none() || self.drun_is_s1())
+            && (self.pred_preview.is_some() || (self.run.is_empty() && (self.drun.is_none() || self.drun_is_s1())))
             && !self.ascii
             && let Some(p) = ms_ctrl_punct_of(k.ch, m)
         {
-            let mut sent = String::new();
+            let mut sent = self.accept_pred_preview()?;
             if self.drun.is_some() {
                 self.begin_punct_undo();
-                sent = self.digit_end(false)?.0;
+                sent.push_str(&self.digit_end(false)?.0);
             }
             self.clear_pred();
             let mut o = self.insert_punct(p)?;
@@ -81,7 +82,7 @@ impl Engine {
                 || !self.pend_prev.is_empty()
                 || self.backtick_leader
                 || self.cands.is_some()
-                || self.pred_sel.is_some()
+                || self.pred_preview.is_some()
                 || !self.run.is_empty()
                 || self.drun.is_some()
             {
@@ -95,7 +96,10 @@ impl Engine {
         }
         // Rule 1w: keep the App from independently deleting the marked text while the engine still owns it.
         if self.key_scheme == 0 && !ms && k.kind == KeyKind::Backspace && m == MOD_OPTION && !self.composition_empty() {
-            return self.delete_previous_word();
+            let sent = self.accept_pred_preview()?;
+            let mut o = self.delete_previous_word()?;
+            o.commit.insert_str(0, &sent);
+            return Ok(o);
         }
         // 1: pass through, no state change.
         if m & (MOD_OPTION | MOD_COMMAND | MOD_CAPSLOCK) != 0 || (m & MOD_CONTROL != 0 && !ctrl_bs) {
@@ -118,7 +122,7 @@ impl Engine {
             && m == 0
             && self.ascii_on()
             && self.cands.is_none()
-            && self.pred_sel.is_none()
+            && self.pred_preview.is_none()
             && self.drun.is_none()
             && (!self.run.is_empty() || (self.cursor > 0 && self.is_ascii_token(self.cursor - 1)))
         {
@@ -190,54 +194,17 @@ impl Engine {
                 return self.passthrough(String::new());
             }
         }
-        // docs/spec/keys-and-composition.md §4.1.4: a Space that leaves the entered row goes on under the original rules.
-        let row_space = self.pred_sel.is_some() && k.kind == KeyKind::Space;
-        // docs/spec/prediction.md §4.2: the entered prediction row, between rules 1 and 2. Any other key leaves it and goes on.
-        if let Some(sel) = self.pred_sel {
-            let len = self.pred.len();
-            let digit =
-                ((is_char || is_keypad) && m == 0 && ('1'..='9').contains(&k.ch)).then(|| k.ch as usize - '1' as usize);
-            match (k.kind, digit) {
-                (KeyKind::Char | KeyKind::Keypad, Some(d)) => {
-                    if d < len {
-                        return self.choose_pred(d);
-                    }
-                    return self.handled();
-                }
-                (KeyKind::Left, _) => self.pred_sel = Some(sel.saturating_sub(1)),
-                (KeyKind::Right, _) => self.pred_sel = Some((sel + 1).min(len - 1)),
-                // docs/spec/macos-shell.md §8.6.4: in the vertical row Up / Down move like Left / Right, stopping at both ends.
-                (KeyKind::Up, _) if self.cand_vertical => self.pred_sel = Some(sel.saturating_sub(1)),
-                (KeyKind::Down, _) if self.cand_vertical => self.pred_sel = Some((sel + 1).min(len - 1)),
-                (KeyKind::Tab, _) if m & MOD_SHIFT == 0 => self.pred_sel = Some((sel + 1).min(len - 1)),
-                (KeyKind::Tab, _) | (KeyKind::Esc, _) => self.pred_sel = None,
-                (KeyKind::Enter, _) => return self.choose_pred(sel),
-                _ => self.pred_sel = None,
-            }
-            if matches!(k.kind, KeyKind::Left | KeyKind::Right | KeyKind::Tab | KeyKind::Esc)
-                || (self.cand_vertical && matches!(k.kind, KeyKind::Up | KeyKind::Down))
-            {
-                return self.handled();
-            }
-            // NUMPAD-1: non-digit keypad key exiting a post-commit (empty composition) entered prediction row must
-            // return `handled = true` and clear the stale row so Windows IMM32 never drops a claimed key.
-            if is_keypad && self.composition_empty() {
-                self.clear_pred();
-                return self.handled();
-            }
+        if self.pred_preview.is_some() {
+            return self.dispatch_pred_preview(k);
         }
         // docs/spec/prediction.md §12.4 (catch-up point 1): every path from here on reads the row (`old`) or gives it back, so an owed row is computed first,
         // with the state the previous key left. The paths above return before this line and leave the owed row as it is (docs/spec/prediction.md §12.3).
         self.catch_up_pred();
-        // Every other change clears the row; the rules below that recompute or keep it say so.
+        if k.kind == KeyKind::Tab && m == 0 && !self.pred.is_empty() && self.cands.is_none() {
+            return self.enter_pred_preview(0);
+        }
         let old = std::mem::take(&mut self.pred);
         let was_chain = std::mem::take(&mut self.pred_chain);
-        if k.kind == KeyKind::Tab && m == 0 && !old.is_empty() && self.cands.is_none() {
-            self.pred = old;
-            self.pred_sel = Some(0);
-            self.pred_chain = was_chain;
-            return self.handled();
-        }
         // NUMPAD-1: Shift+Keypad preserves passive prediction row and open runs while composing, and passes through when empty.
         if is_keypad && m != 0 {
             if self.cands.is_some() || !self.composition_empty() {
@@ -282,11 +249,7 @@ impl Engine {
         }
         // docs/spec/english-mixed.md §4.1: an open English run sees the key before anything else.
         if !self.run.is_empty() {
-            // docs/spec/keys-and-composition.md §4.1.4: the Space that left the entered row ends the run under the original rules too.
-            self.space_hold = row_space;
-            let r = self.run_key(k, old);
-            self.space_hold = false;
-            return r;
+            return self.run_key(k, old);
         }
         if self.backtick_leader {
             debug_assert!(self.key_scheme == 1 && self.cands.is_none() && !self.ascii);
@@ -454,7 +417,7 @@ impl Engine {
                 self.pred_dirty = true;
             } else if let Some(t) = tone {
                 if self.pend_prev.is_empty() {
-                    if t == 0 && plain && self.space_behavior != 0 && !row_space && !self.space_hold {
+                    if t == 0 && plain && self.space_behavior != 0 && !self.space_hold {
                         return self.finish_syllable_then_pref_space(old); // docs/spec/keys-and-composition.md §4.1.4
                     }
                     return self.finish_syllable(t, old, true);
@@ -531,10 +494,7 @@ impl Engine {
             // docs/spec/keys-and-composition.md §4.1.4: the Space preference comes before rules 15 and 16a, and its commit at the end before rule 15m
             // (a space unit under key scheme 1 is rule 15m's own; a modified Space keeps the rules).
             KeyKind::Space
-                if m == 0
-                    && !row_space
-                    && !self.space_hold
-                    && (self.space_commits() || (self.space_behavior != 0 && !ms)) =>
+                if m == 0 && !self.space_hold && (self.space_commits() || (self.space_behavior != 0 && !ms)) =>
             {
                 return self.pref_space_key().unwrap_or_else(|| self.handled());
             }

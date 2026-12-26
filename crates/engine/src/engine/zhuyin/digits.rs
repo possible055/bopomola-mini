@@ -1,7 +1,7 @@
 use crate::digits::{
     Decision, DigitSums, DigitTable, DigitWords, Legal, MAX_BUF, MAX_COMP_PREFIX_CHARS, PlainReuse, Scorer,
 };
-use crate::engine::composition::{LmState, Pred};
+use crate::engine::composition::{EN_WORD_KEY, LmState, Pred};
 use crate::engine::{Engine, EngineError, Layout, Output};
 use crate::learn::{PUNCT_PREFIX, context_key, digit_of, is_han};
 use crate::lm::{Profile, history};
@@ -390,6 +390,8 @@ impl Engine {
     pub(in crate::engine) fn settle_with(&mut self, (commit, had_run): (String, bool)) -> Result<Output, EngineError> {
         if had_run {
             self.recompute_pred();
+        } else if self.layout == Layout::Standard {
+            self.pred.retain(|p| p.key != EN_WORD_KEY);
         }
         let mut o = self.settle_run()?;
         o.commit.insert_str(0, &commit);

@@ -51,18 +51,22 @@ pub(in crate::tinylm) fn check_gemm_strided(
     a_off: usize,
     a_stride: usize,
     b: &[f32],
-    c: &[f32],
+    b_stride: usize,
+    c_len: usize,
     c_off: usize,
     c_stride: usize,
     (m, k, n): (usize, usize, usize),
+    trans_b: bool,
 ) {
+    let (rows, cols) = if trans_b { (n, k) } else { (k, n) };
     assert!(
-        k.checked_mul(n) == Some(b.len())
+        b_stride >= cols
+            && rows.checked_mul(b_stride) == Some(b.len())
             && (m == 0
                 || (a_off.checked_add(k).is_some_and(|end| end <= a_stride)
                     && m.checked_mul(a_stride).is_some_and(|tot| tot <= a.len())
                     && c_off.checked_add(n).is_some_and(|end| end <= c_stride)
-                    && m.checked_mul(c_stride).is_some_and(|tot| tot <= c.len()))),
+                    && m.checked_mul(c_stride).is_some_and(|tot| tot <= c_len))),
         "gemm: matrix lengths do not match"
     );
 }
@@ -239,7 +243,8 @@ pub(in crate::tinylm) fn gemm_strided_kernel(
     dims: (usize, usize, usize),
     trans_b: bool,
 ) -> bool {
-    check_gemm_strided(a, a_off, a_stride, b, c, c_off, c_stride, dims);
+    let b_stride = if trans_b { dims.1 } else { dims.2 };
+    check_gemm_strided(a, a_off, a_stride, b, b_stride, c.len(), c_off, c_stride, dims, trans_b);
     match kernel {
         Kernel::Scalar => tiled::gemm_strided(a, a_off, a_stride, b, c, c_off, c_stride, dims, trans_b),
         #[cfg(target_arch = "x86_64")]
@@ -548,14 +553,11 @@ mod tiled {
 }
 
 #[cfg(target_arch = "x86_64")]
+#[inline]
 #[target_feature(enable = "avx2,fma")]
-fn tanh_avx2_fma(x: &[f32], y: &mut [f32]) {
+fn exp_reduced(z: std::arch::x86_64::__m256) -> std::arch::x86_64::__m256 {
     use std::arch::x86_64::*;
 
-    let sign_mask = _mm256_set1_ps(-0.0f32);
-    let split = _mm256_set1_ps(0.45f32);
-    let clamp = _mm256_set1_ps(9.011f32);
-    let neg_two = _mm256_set1_ps(-2.0f32);
     let one = _mm256_set1_ps(1.0f32);
     let half = _mm256_set1_ps(0.5f32);
     let inv_ln2 = _mm256_set1_ps(std::f32::consts::LOG2_E);
@@ -566,13 +568,83 @@ fn tanh_avx2_fma(x: &[f32], y: &mut [f32]) {
     let c5 = _mm256_set1_ps(1.0f32 / 120.0f32);
     let c4 = _mm256_set1_ps(1.0f32 / 24.0f32);
     let c3 = _mm256_set1_ps(1.0f32 / 6.0f32);
+    let bias = _mm256_set1_epi32(127);
+    let n = _mm256_round_ps(_mm256_mul_ps(z, inv_ln2), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+    let r = _mm256_fmadd_ps(n, neg_ln2_hi, z);
+    let r = _mm256_fmadd_ps(n, neg_ln2_lo, r);
+    let pe = _mm256_fmadd_ps(c7, r, c6);
+    let pe = _mm256_fmadd_ps(pe, r, c5);
+    let pe = _mm256_fmadd_ps(pe, r, c4);
+    let pe = _mm256_fmadd_ps(pe, r, c3);
+    let pe = _mm256_fmadd_ps(pe, r, half);
+    let pe = _mm256_fmadd_ps(pe, r, one);
+    let pe = _mm256_fmadd_ps(pe, r, one);
+    let ni = _mm256_cvtps_epi32(n);
+    let scale = _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_add_epi32(ni, bias), 23));
+    _mm256_mul_ps(pe, scale)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+fn logit_norm_avx2(z: &[f32]) -> (f32, f64) {
+    use std::arch::x86_64::*;
+
+    let mut maxima = _mm256_set1_ps(f32::NEG_INFINITY);
+    let (chunks, tail) = z.as_chunks::<8>();
+    for chunk in chunks {
+        // SAFETY: each chunk holds exactly eight floats.
+        maxima = _mm256_max_ps(maxima, unsafe { _mm256_loadu_ps(chunk.as_ptr()) });
+    }
+    // SAFETY: all eight lanes are initialized floats.
+    let lanes: [f32; 8] = unsafe { std::mem::transmute(maxima) };
+    let max = lanes.into_iter().chain(tail.iter().copied()).fold(f32::NEG_INFINITY, f32::max);
+    let shift = _mm256_set1_ps(max);
+    let mut lo = _mm256_setzero_pd();
+    let mut hi = _mm256_setzero_pd();
+    for chunk in chunks {
+        // SAFETY: each chunk holds exactly eight floats.
+        let x = unsafe { _mm256_loadu_ps(chunk.as_ptr()) };
+        // At -88 the reduced exponent is -127, giving zero without wrapping the exponent bits.
+        let delta = _mm256_max_ps(_mm256_set1_ps(-88.0), _mm256_sub_ps(x, shift));
+        let e = exp_reduced(delta);
+        lo = _mm256_add_pd(lo, _mm256_cvtps_pd(_mm256_castps256_ps128(e)));
+        hi = _mm256_add_pd(hi, _mm256_cvtps_pd(_mm256_extractf128_ps::<1>(e)));
+    }
+    // SAFETY: all four lanes are initialized doubles.
+    let sums: [f64; 4] = unsafe { std::mem::transmute(_mm256_add_pd(lo, hi)) };
+    let sum = sums.into_iter().sum::<f64>() + tail.iter().map(|&x| f64::from((x - max).exp())).sum::<f64>();
+    (max, sum.ln())
+}
+
+pub(in crate::tinylm) fn logit_norm(z: &[f32], fast: bool) -> (f32, f64) {
+    #[cfg(target_arch = "x86_64")]
+    if fast && std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+        // SAFETY: both features required by logit_norm_avx2 were checked above.
+        return unsafe { logit_norm_avx2(z) };
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = fast;
+    let max = z.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let sum: f64 = z.iter().map(|&x| f64::from((x - max).exp())).sum();
+    (max, sum.ln())
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+fn tanh_avx2_fma(x: &[f32], y: &mut [f32]) {
+    use std::arch::x86_64::*;
+
+    let sign_mask = _mm256_set1_ps(-0.0f32);
+    let split = _mm256_set1_ps(0.45f32);
+    let clamp = _mm256_set1_ps(9.011f32);
+    let neg_two = _mm256_set1_ps(-2.0f32);
+    let one = _mm256_set1_ps(1.0f32);
     let s6 = _mm256_set1_ps(21_844.0f32 / 6_081_075.0f32);
     let s5 = _mm256_set1_ps(-1382.0f32 / 155_925.0f32);
     let s4 = _mm256_set1_ps(62.0f32 / 2835.0f32);
     let s3 = _mm256_set1_ps(-17.0f32 / 315.0f32);
     let s2 = _mm256_set1_ps(2.0f32 / 15.0f32);
     let s1 = _mm256_set1_ps(-1.0f32 / 3.0f32);
-    let bias = _mm256_set1_epi32(127);
 
     let mut xc = x.chunks_exact(8);
     let mut yc = y.chunks_exact_mut(8);
@@ -596,19 +668,7 @@ fn tanh_avx2_fma(x: &[f32], y: &mut [f32]) {
         // Keeping `ax` as the second operand of `vminps` preserves NaN while clamping +Inf to 9.011.
         let t = _mm256_min_ps(clamp, ax);
         let z = _mm256_mul_ps(neg_two, t);
-        let n = _mm256_round_ps(_mm256_mul_ps(z, inv_ln2), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
-        let r = _mm256_fmadd_ps(n, neg_ln2_hi, z);
-        let r = _mm256_fmadd_ps(n, neg_ln2_lo, r);
-        let pe = _mm256_fmadd_ps(c7, r, c6);
-        let pe = _mm256_fmadd_ps(pe, r, c5);
-        let pe = _mm256_fmadd_ps(pe, r, c4);
-        let pe = _mm256_fmadd_ps(pe, r, c3);
-        let pe = _mm256_fmadd_ps(pe, r, half);
-        let pe = _mm256_fmadd_ps(pe, r, one);
-        let pe = _mm256_fmadd_ps(pe, r, one);
-        let ni = _mm256_cvtps_epi32(n);
-        let scale = _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_add_epi32(ni, bias), 23));
-        let e = _mm256_mul_ps(pe, scale);
+        let e = exp_reduced(z);
         let large = _mm256_div_ps(_mm256_sub_ps(one, e), _mm256_add_ps(one, e));
 
         let is_small = _mm256_cmp_ps::<_CMP_LE_OQ>(ax, split);

@@ -1,6 +1,8 @@
 use crate::engine::composition::Pred;
 use crate::engine::english::english_writing;
-use crate::engine::{Engine, EngineError, Key, Layout, MAX_SYLLABLES, MS_MAX_SYLLABLES, Output, ResetMode};
+use crate::engine::{
+    Engine, EngineError, Key, KeyKind, Layout, MAX_SYLLABLES, MOD_SHIFT, MS_MAX_SYLLABLES, Output, ResetMode,
+};
 
 impl Engine {
     /// The output of a key or pick that chose a candidate: the commit of the unit that reaches `MAX_SYLLABLES` (a digit alternative, a row item, a short word), or the
@@ -42,6 +44,11 @@ impl Engine {
     /// docs/spec/c-abi.md §1, reset: Commit returns the composition as shown, unfinished symbols included, like Enter (
     /// docs/spec/keys-and-composition.md §7.1; no learning here); CommitFinished drops the unfinished syllable first; all clear everything.
     pub fn reset(&mut self, mode: ResetMode) -> Output {
+        if mode != ResetMode::Discard && self.pred_preview.is_some() {
+            let commit = self.shown().0;
+            self.clear_all();
+            return self.view(true, commit);
+        }
         if self.layout == Layout::Flypy {
             return self.reset_flypy(mode);
         }
@@ -169,6 +176,46 @@ impl Engine {
         if self.depth == 1 {
             self.noop = true;
         }
+    }
+
+    pub(in crate::engine) fn dispatch_pred_preview(&mut self, k: Key) -> Result<Output, EngineError> {
+        let preview = self.pred_preview.as_mut().expect("entered prediction row");
+        let sel = preview.sel;
+        let len = self.pred.len();
+        match k.kind {
+            KeyKind::Keypad if k.modifiers != 0 => self.mark_noop(),
+            KeyKind::Char | KeyKind::Keypad if k.modifiers == 0 && ('1'..='9').contains(&k.ch) => {
+                let index = k.ch as usize - '1' as usize;
+                if index < len {
+                    return self.choose_pred(index, true);
+                }
+            }
+            KeyKind::Up | KeyKind::Down if !self.cand_vertical => {}
+            KeyKind::Left | KeyKind::Up => preview.sel = sel.saturating_sub(1),
+            KeyKind::Tab if k.modifiers & MOD_SHIFT != 0 => {
+                if sel == 0 {
+                    self.cancel_pred_preview()?;
+                } else {
+                    preview.sel -= 1;
+                }
+            }
+            KeyKind::Right | KeyKind::Down | KeyKind::Tab => preview.sel = (sel + 1).min(len - 1),
+            KeyKind::Esc | KeyKind::Backspace => self.cancel_pred_preview()?,
+            KeyKind::Enter => return self.choose_pred(sel, true),
+            KeyKind::Space if k.modifiers == 0 => return self.choose_pred(sel, true),
+            _ => {
+                let mut commit = self.accept_pred_preview()?;
+                if k.kind == KeyKind::Keypad && self.composition_empty() {
+                    commit.push(k.ch);
+                    self.clear_left();
+                    return Ok(self.view(true, commit));
+                }
+                let mut o = self.dispatch(k)?;
+                o.commit.insert_str(0, &commit);
+                return Ok(o);
+            }
+        }
+        self.handled()
     }
 
     pub(in crate::engine) fn dispatch(&mut self, k: Key) -> Result<Output, EngineError> {

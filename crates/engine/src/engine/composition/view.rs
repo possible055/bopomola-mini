@@ -73,7 +73,7 @@ impl Engine {
     /// The unfinished Zhuyin syllable(s), as displayed, in UTF-16 units. An English run is not a syllable, even when `pend` mirrors its suffix.
     /// Read-only; `(0, 0)` without unfinished Zhuyin. The browser's first-syllable rule uses this instead of guessing from raw letters.
     pub fn unfinished_span(&self) -> (u32, u32) {
-        if !self.run.is_empty() || self.pending().is_empty() {
+        if self.pred_preview.is_some() || !self.run.is_empty() || self.pending().is_empty() {
             return (0, 0);
         }
         let len = self.unfinished().encode_utf16().count() as u32;
@@ -84,6 +84,22 @@ impl Engine {
     /// The composition as shown: the display text with the unfinished symbols at the cursor, the cursor after
     /// them in UTF-16 code units, and the open English run's (start, length) in UTF-16 code units (0, 0 without a run).
     pub(in crate::engine) fn shown(&self) -> (String, u32, (u32, u32)) {
+        if let Some(preview) = &self.pred_preview {
+            let p = &self.pred[preview.sel];
+            let mut text = if self.layout == Layout::Flypy {
+                self.flypy.confirmed_text()
+            } else {
+                let start = (0..p.start).map(|i| self.token_width(i)).sum();
+                let mut prefix: String = self.display.chars().take(start).collect();
+                if let Some(r) = &self.drun {
+                    prefix.extend(&r.buf[..r.m]);
+                }
+                prefix
+            };
+            text.push_str(&p.word);
+            let cursor = text.encode_utf16().count() as u32;
+            return (text, cursor, (0, 0));
+        }
         if self.layout == Layout::Flypy {
             let mut text = self.flypy.confirmed_text();
             let run_start = text.encode_utf16().count() as u32;
@@ -129,6 +145,10 @@ impl Engine {
     ) -> (u32, u32) {
         if preedit.is_empty() {
             return (0, 0);
+        }
+        if let Some(preview) = &self.pred_preview {
+            let len = self.pred[preview.sel].word.encode_utf16().count() as u32;
+            return (cursor_utf16 - len, len);
         }
         if self.layout == Layout::Flypy {
             if let Some(p) = &self.punct_popup {

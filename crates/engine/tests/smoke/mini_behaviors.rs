@@ -1,4 +1,4 @@
-use bopomola_engine::engine::{Engine, Key, KeyKind, Layout, MOD_SHIFT, ResetMode};
+use bopomola_engine::engine::{Engine, Key, KeyKind, Layout, MAX_SYLLABLES, MOD_SHIFT, ResetMode};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
@@ -86,7 +86,29 @@ fn pending_exact_lowercase_english_at_top_tab_then_enter_fixes_token() {
 
             let out_tab = e.key(Key::new(KeyKind::Tab)).expect("Tab");
             assert_eq!(out_tab.selected, Some(0), "Tab should select first candidate");
-            assert_eq!(out_tab.candidates.first().map(String::as_str), Some("ai"));
+            assert_eq!(out_tab.preedit, "ai", "Tab should immediately preview first candidate in preedit");
+            assert_eq!(out_tab.candidates, out_ai.candidates, "Tab should keep prediction menu open");
+
+            let changed = e.set_candidate_length_cap(true).unwrap();
+            assert!(changed == out_ai, "a setting change should leave only the passive row");
+            e.set_candidate_length_cap(false).unwrap();
+            assert!(e.key(Key::new(KeyKind::Tab)).unwrap() == out_tab);
+
+            for cancel in [
+                vec![Key::new(KeyKind::Backspace)],
+                vec![Key::new(KeyKind::Esc)],
+                vec![Key { kind: KeyKind::Tab, ch: '\0', modifiers: MOD_SHIFT }],
+            ] {
+                let mut reverted = out_tab.clone();
+                for k in cancel {
+                    reverted = e.key(k).expect("cancel preview");
+                }
+                assert_eq!(reverted.selected, None, "cancel should exit active prediction selection");
+                assert_eq!(reverted.preedit, out_ai.preedit, "cancel should restore pre-Tab preedit");
+                assert_eq!(reverted.candidates, out_ai.candidates, "cancel should keep passive row");
+                let again = e.key(Key::new(KeyKind::Tab)).expect("re-enter Tab");
+                assert_eq!((again.preedit.as_str(), again.selected), ("ai", Some(0)));
+            }
 
             let out_enter = e.key(Key::new(KeyKind::Enter)).expect("Enter");
             assert!(out_enter.handled);
@@ -95,8 +117,92 @@ fn pending_exact_lowercase_english_at_top_tab_then_enter_fixes_token() {
             assert!(out_enter.candidates.is_empty());
 
             e.reset(ResetMode::Discard);
+
+            let _ = e.key(Key::ch('a', 0)).expect("type a");
+            let _ = e.key(Key::ch('i', 0)).expect("type i");
+            let _ = e.key(Key::new(KeyKind::Tab)).expect("Tab preview ai");
+            let out_cont = e.key(Key::ch('s', 0)).expect("direct follow-up Zhuyin key");
+            assert_eq!(out_cont.selected, None, "follow-up key should accept preview and close menu");
+            assert_eq!(out_cont.preedit, "ais", "follow-up key should continue after previewed token");
+
+            e.reset(ResetMode::Discard);
         }
+
+        super::type_str(e, "ai");
+        e.key(Key::new(KeyKind::Tab)).unwrap();
+        let disabled = e.set_english(false).unwrap();
+        assert!(disabled.selected.is_none() && disabled.candidates.is_empty());
+        e.set_english(true).unwrap();
+
+        let lex_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/lexicon");
+        let mut fly = Engine::new(&lex_dir, Layout::Flypy).expect("load flypy engine");
+        fly.set_english(true).expect("flypy english on");
+        fly.set_prediction(true).expect("flypy prediction on");
+        type_mixed_case(&mut fly, "Goo");
+        let passive = fly.key(Key::ch('d', 0)).expect("type d");
+        assert!(passive.candidates.len() >= 2, "expected >=2 English completions for Good...");
+        assert_eq!(passive.selected, None);
+        let c0 = passive.candidates[0].clone();
+        let c1 = passive.candidates[1].clone();
+
+        let t0 = fly.key(Key::new(KeyKind::Tab)).expect("Flypy Tab 0");
+        assert_eq!((t0.preedit.as_str(), t0.selected), (c0.as_str(), Some(0)));
+        assert_eq!(t0.candidates, passive.candidates);
+
+        let t1 = fly.key(Key::new(KeyKind::Tab)).expect("Flypy Tab 1");
+        assert_eq!((t1.preedit.as_str(), t1.selected), (c1.as_str(), Some(1)));
+        assert!(fly.key(Key::keypad('+', MOD_SHIFT)).unwrap() == t1, "Shift+Keypad must preserve the preview");
+
+        let back0 = fly.key(Key { kind: KeyKind::Tab, ch: '\0', modifiers: MOD_SHIFT }).expect("Flypy Shift+Tab to 0");
+        assert_eq!((back0.preedit.as_str(), back0.selected), (c0.as_str(), Some(0)));
+
+        let bs = fly.key(Key::new(KeyKind::Backspace)).expect("Flypy Backspace cancels preview");
+        assert_eq!((bs.preedit.as_str(), bs.selected), ("Good", None));
+        assert_eq!(bs.candidates, passive.candidates);
+
+        let _ = fly.key(Key::new(KeyKind::Tab)).expect("Flypy Tab again");
+        let w = fly.key(Key::ch('w', 0)).expect("Flypy direct follow-up Shuangpin w");
+        let wo = fly.key(Key::ch('o', 0)).expect("Flypy direct follow-up Shuangpin o");
+        assert_eq!(w.preedit, format!("{c0}w"));
+        assert_ne!(w.candidates, passive.candidates);
+        assert!(wo.preedit.starts_with(&c0) && wo.preedit.chars().count() > c0.chars().count());
+
+        fly.reset(ResetMode::Discard);
+        let prefix = super::type_str(&mut fly, "ni").preedit;
+        type_mixed_case(&mut fly, "Good");
+        let preview = fly.key(Key::new(KeyKind::Down)).unwrap();
+        assert_eq!(preview.preedit, format!("{prefix}{c0}"));
+        assert_eq!(preview.active_span_utf16_start, prefix.encode_utf16().count() as u32);
+        assert_eq!(preview.active_span_utf16_len, c0.encode_utf16().count() as u32);
+        assert!(fly.key(Key::new(KeyKind::Down)).unwrap() == preview);
+        assert_eq!(fly.reset(ResetMode::Commit).commit, preview.preedit);
     });
+}
+
+#[test]
+fn mixed_prediction_splits_at_the_same_limit_when_typing_through_preview() {
+    let mut e = Engine::with_lexicon(super::tiny_lex(), Layout::Standard);
+    e.set_english(true).unwrap();
+    e.set_english_complete(false);
+    assert!(e.set_mixed_words("k\tㄋㄧˇ\tK你\t1"));
+    let prefix = "，".repeat(MAX_SYLLABLES - 1);
+    for explicit in [true, false] {
+        for _ in 1..MAX_SYLLABLES {
+            e.key(Key::ch(',', MOD_SHIFT)).unwrap();
+        }
+        e.key(Key::ch('k', MOD_SHIFT)).unwrap();
+        let tab = e.key(Key::new(KeyKind::Tab)).unwrap();
+        assert!(tab.commit.is_empty() && tab.preedit == format!("{prefix}K你"));
+        let mut commit = String::new();
+        if explicit {
+            commit = e.key(Key::new(KeyKind::Enter)).unwrap().commit;
+        }
+        let next = e.key(Key::ch('s', 0)).unwrap();
+        commit.push_str(&next.commit);
+        assert_eq!(commit, format!("{prefix}K"));
+        assert_eq!(next.preedit, "你ㄋ");
+        e.reset(ResetMode::Discard);
+    }
 }
 
 #[test]

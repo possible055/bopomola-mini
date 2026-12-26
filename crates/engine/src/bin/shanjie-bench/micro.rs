@@ -229,7 +229,6 @@ pub(crate) fn run_micro(args: &[String]) -> Result<(), String> {
                 warmup,
                 runs,
                 || {
-                    c_slice.fill(0.0);
                     model.bench_logits(m, a_slice, c_slice, &mut bench_scratch).map_err(|e| e.to_string())?;
                     black_box(c_slice.first().copied());
                     Ok(())

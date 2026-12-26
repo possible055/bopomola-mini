@@ -140,7 +140,7 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
 
     let (def_warmup, def_runs, def_modes, def_m_list) = match suite.as_str() {
         "quick" => (1usize, 2usize, "speed", "1,8,32"),
-        "full" => (1usize, 3usize, "speed,memory", "1,4,8,16,32,64"),
+        "full" => (1usize, 3usize, "speed,memory", "1,4,7,8,9,10,11,16,32,33,64,65"),
         other => return Err(format!("invalid --suite {other:?} (expected quick|full)")),
     };
     let warmup = warmup_opt.unwrap_or(def_warmup);

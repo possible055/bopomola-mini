@@ -1,6 +1,6 @@
 use super::state::Fixed;
 use crate::engine::english::english_tail;
-use crate::engine::{Engine, EngineError, MOD_SHIFT, MS_MAX_SYLLABLES, Output};
+use crate::engine::{Engine, EngineError, MAX_SYLLABLES, MOD_SHIFT, MS_MAX_SYLLABLES, Output};
 use crate::learn::{SENTINEL, context_key, last_chars};
 
 impl Engine {
@@ -132,6 +132,16 @@ impl Engine {
             self.refresh()?;
         }
         Ok(committed)
+    }
+
+    pub(in crate::engine) fn flush_cap(&mut self) -> Result<String, EngineError> {
+        if self.key_scheme == 1 {
+            if self.syls.len() > MS_MAX_SYLLABLES { self.commit_leading() } else { Ok(String::new()) }
+        } else if self.syls.len() >= MAX_SYLLABLES {
+            Ok(self.take_commit())
+        } else {
+            Ok(String::new())
+        }
     }
 
     /// Rules 12a, 12b, 19, 19a: Enter commits what is shown; Shift+Enter then passes the key on (Apple Zhuyin, measured 2026-10-09:

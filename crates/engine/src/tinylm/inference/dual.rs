@@ -1,7 +1,7 @@
 use super::scratch::{Q8_TILE_ROWS, ScratchBuf, mul_checked};
 use crate::tinylm::cancel;
 use crate::tinylm::compute::kernel::{Kernel, gemm_strided_kernel, restore_rows_with, selected_kernel};
-use crate::tinylm::compute::onednn::OneDnn;
+use crate::tinylm::compute::onednn::{Columns, OneDnn, linear_stride};
 use crate::tinylm::{RerankThreads, TinyLm, TinyLmError};
 use std::any::Any;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
@@ -163,20 +163,23 @@ pub(in crate::tinylm) struct Dual<'a> {
     right: &'a mut ScratchBuf,
 }
 
+enum Output<'a> {
+    OneDnn(&'a OneDnn, Columns<'a>),
+    Plain(&'a mut [f32], usize),
+}
+
 struct Panel<'a> {
     start: usize,
     width: usize,
     tile: &'a mut [f32],
-    out: &'a mut [f32],
+    out: Output<'a>,
     offset: usize,
-    stride: usize,
 }
 
 impl Panel<'_> {
     #[allow(clippy::too_many_arguments)]
     fn multiply(
         &mut self,
-        od: Option<&OneDnn>,
         kernel: Kernel,
         a: &[f32],
         a_off: usize,
@@ -184,14 +187,17 @@ impl Panel<'_> {
         col: usize,
         dims: (usize, usize, usize),
         transpose: bool,
+        ldb: usize,
     ) {
-        let tile = &self.tile[..dims.1 * dims.2];
+        let rows = if transpose { dims.2 } else { dims.1 };
+        let tile = &self.tile[..rows * ldb];
         let off = self.offset + col;
-        if let Some(od) = od {
-            od.sgemm_strided(a, a_off, k, tile, self.out, off, self.stride, dims, transpose);
-        } else {
-            let ran = gemm_strided_kernel(kernel, a, a_off, k, tile, self.out, off, self.stride, dims, transpose);
-            assert!(ran, "the selected kernel is one this CPU has");
+        match &mut self.out {
+            Output::OneDnn(od, c) => od.sgemm_strided(a, a_off, k, tile, ldb, c, off, dims, transpose),
+            Output::Plain(c, stride) => {
+                let ran = gemm_strided_kernel(kernel, a, a_off, k, tile, c, off, *stride, dims, transpose);
+                assert!(ran, "the selected kernel is one this CPU has");
+            }
         }
     }
 }
@@ -213,6 +219,19 @@ impl<'a> Dual<'a> {
         Some(Self { helper, right })
     }
 
+    pub(super) fn map_rows<T: Send>(
+        worker: Option<&Self>,
+        out: &mut [T],
+        width: usize,
+        compute: impl Fn(usize, &mut [T]) -> Result<(), TinyLmError> + Sync,
+    ) -> Result<(), TinyLmError> {
+        let rows = out.len().div_ceil(width);
+        let Some(worker) = worker.filter(|_| rows >= MIN_ROWS) else { return compute(0, out) };
+        let mid = rows.div_ceil(2);
+        let (left, right) = out.split_at_mut(mid * width);
+        worker.helper.join(|| compute(0, left), || compute(mid, right))
+    }
+
     pub(super) fn rows(
         &self,
         a: &[f32],
@@ -220,8 +239,9 @@ impl<'a> Dual<'a> {
         (m, k, n): (usize, usize, usize),
         compute: impl Fn(&[f32], &mut [f32], usize) -> Result<(), TinyLmError> + Sync,
     ) -> Result<(), TinyLmError> {
-        // Keep complete four-row activation groups together in the packed INT8 kernels.
-        let mid = (m / 4).div_ceil(2) * 4;
+        // Give the caller the larger tile count without splitting a partial tile across threads.
+        let aligned = (m / 4).div_ceil(2) * 4;
+        let mid = aligned.max(m - aligned);
         let (al, ar) = a.split_at(mid * k);
         let (cl, cr) = c.split_at_mut(mid * n);
         self.helper.join(|| compute(al, cl, mid), || compute(ar, cr, m - mid))
@@ -229,24 +249,30 @@ impl<'a> Dual<'a> {
 
     fn split(
         &mut self,
+        od: Option<&OneDnn>,
         c: &mut [f32],
         stride: usize,
-        offset: usize,
-        widths: (usize, usize),
+        (offset, left, right): (usize, usize, usize),
         tile: &mut [f32],
         compute: impl Fn(Panel<'_>) -> Result<(), TinyLmError> + Sync,
     ) -> Result<(), TinyLmError> {
-        let (left, right) = widths;
         let begin = offset + left;
+        let (lt, rt) = tile.split_at_mut(tile.len() / 2);
+        if let Some(od) = od {
+            let (lo, hi) = Columns::new(c, stride).split_at(begin);
+            return self.helper.join(
+                || compute(Panel { start: 0, width: left, tile: lt, out: Output::OneDnn(od, lo), offset }),
+                || compute(Panel { start: left, width: right, tile: rt, out: Output::OneDnn(od, hi), offset: begin }),
+            );
+        }
         let temp = self.right.ensure_len(mul_checked(c.len() / stride, right));
         // Products accumulate into the existing bias. Keep the two mutable outputs disjoint.
         for (row, dst) in c.chunks_exact(stride).zip(temp.chunks_exact_mut(right)) {
             dst.copy_from_slice(&row[begin..begin + right]);
         }
-        let (lt, rt) = tile.split_at_mut(tile.len() / 2);
         self.helper.join(
-            || compute(Panel { start: 0, width: left, tile: lt, out: c, offset, stride }),
-            || compute(Panel { start: left, width: right, tile: rt, out: temp, offset: 0, stride: right }),
+            || compute(Panel { start: 0, width: left, tile: lt, out: Output::Plain(c, stride), offset }),
+            || compute(Panel { start: left, width: right, tile: rt, out: Output::Plain(temp, right), offset: 0 }),
         )?;
         for (row, src) in c.chunks_exact_mut(stride).zip(temp.chunks_exact(right)) {
             row[begin..begin + right].copy_from_slice(src);
@@ -268,22 +294,23 @@ impl<'a> Dual<'a> {
     ) -> Result<(), TinyLmError> {
         let half = n / 2;
         let restore_kernel = if od.is_some() { selected_kernel() } else { kernel };
-        let tile = tile.ensure_len(mul_checked(Q8_TILE_ROWS.min(k), n));
-        self.split(c, n, 0, (half, half), tile, |mut p| {
+        let stride = if od.is_some() { linear_stride(m, half) } else { half };
+        let tile = tile.ensure_len(mul_checked(Q8_TILE_ROWS.min(k), 2 * stride));
+        self.split(od, c, n, (0, half, half), tile, |mut p| {
             for off in (0..k).step_by(Q8_TILE_ROWS) {
                 cancel::check()?;
                 let rows = (k - off).min(Q8_TILE_ROWS);
-                for (i, row) in p.tile[..rows * half].chunks_exact_mut(half).enumerate() {
+                for (i, row) in p.tile[..rows * stride].chunks_exact_mut(stride).enumerate() {
                     let start = (off + i) * n + p.start;
                     restore_rows_with(
                         restore_kernel,
                         &q[start..start + half],
                         &scales[off + i..off + i + 1],
                         half,
-                        row,
+                        &mut row[..half],
                     );
                 }
-                p.multiply(od, kernel, a, off, k, 0, (m, rows, half), false);
+                p.multiply(kernel, a, off, k, 0, (m, rows, half), false, stride);
             }
             Ok(())
         })
@@ -306,7 +333,7 @@ impl<'a> Dual<'a> {
         let restore_kernel = if od.is_some() { selected_kernel() } else { kernel };
         let left = len / (2 * Q8_TILE_ROWS) * Q8_TILE_ROWS;
         let tile = tile.ensure_len(mul_checked(2 * Q8_TILE_ROWS, k));
-        self.split(c, n, chunk, (left, len - left), tile, |mut p| {
+        self.split(od, c, n, (chunk, left, len - left), tile, |mut p| {
             for off in (0..p.width).step_by(Q8_TILE_ROWS) {
                 cancel::check()?;
                 let rows = (p.width - off).min(Q8_TILE_ROWS);
@@ -319,7 +346,7 @@ impl<'a> Dual<'a> {
                     k,
                     &mut p.tile[..rows * k],
                 );
-                p.multiply(od, kernel, a, 0, k, off, (m, k, rows), true);
+                p.multiply(kernel, a, 0, k, off, (m, k, rows), true, k);
             }
             Ok(())
         })

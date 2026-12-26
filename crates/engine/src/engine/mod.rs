@@ -37,7 +37,7 @@ use crate::lm::{Lm, Profile, RecurGrams, TonelessDecodeCache, WordBoost, ZhuyinD
 use crate::mixed::MixedTable;
 use crate::tinylm::{RerankLevel, TinyLm};
 use candidates::Cands;
-use composition::{CapSnap, EnWords, Fixed, LmState, PathWord, Pred, Shadow, UpRun};
+use composition::{CapSnap, EnWords, Fixed, LmState, PathWord, Pred, PredPreview, Shadow, UpRun};
 use flypy::FlypyState;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -299,7 +299,7 @@ pub struct Engine {
     pub(in crate::engine) cands: Option<Cands>,
     /// V3: the passive prediction row (empty = none) and, once Tab entered it, the selected item.
     pub(in crate::engine) pred: Vec<Pred>,
-    pub(in crate::engine) pred_sel: Option<usize>,
+    pub(in crate::engine) pred_preview: Option<PredPreview>,
     /// Whether the row is computed at all (default on; `set_prediction`).
     pub(in crate::engine) predict_on: bool,
     /// Orientation the next candidate window opens with (default horizontal; `set_candidate_vertical`).
@@ -347,7 +347,7 @@ pub struct Engine {
     pub(in crate::engine) pred_gen: u64,
     /// `pred_gen` shared with the jobs in flight, so a stale job skips the small model (`PredJob::score_hits`).
     pub(in crate::engine) pred_live: Arc<std::sync::atomic::AtomicU64>,
-    /// docs/spec/prediction.md §12.3: a job was planned for the current `pred_gen` and the row has not been applied, caught up or cleared since. While set, `pred` is empty and `pred_sel` is `None`.
+    /// A job is owed for this generation. An exact English match may already be visible.
     pub(in crate::engine) pred_owed: bool,
     /// The job of the last plan, until `take_pred_job` or the next change.
     pub(in crate::engine) pred_job: Option<PredJob>,
