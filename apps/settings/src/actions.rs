@@ -34,9 +34,9 @@ fn backend_status_text(status: Option<pipe::BackendStatus>) -> String {
     let name = match active {
         ActiveBackend::Rust => "原生（Rust）",
         ActiveBackend::OneDnn => "標準（oneDNN）",
-        ActiveBackend::Avx2 => "量化加速（AVX2）",
-        ActiveBackend::AvxVnni => "量化加速（AVX-VNNI）",
-        ActiveBackend::Avx512Vnni => "量化加速（AVX-512 VNNI）",
+        ActiveBackend::Avx2 => "量化（AVX2）",
+        ActiveBackend::AvxVnni => "量化（AVX-VNNI）",
+        ActiveBackend::Avx512Vnni => "量化（AVX-512 VNNI）",
     };
     let reason = match issue {
         BackendIssue::None => "",

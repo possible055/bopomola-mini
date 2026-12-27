@@ -392,7 +392,7 @@ export component GeneralPage inherits PageScroll {
 
             ComboBox {
                 width: Theme.combo-width;
-                model: ["標準（oneDNN）", "原生（Rust）", "量化加速（INT8）"];
+                model: ["標準（oneDNN）", "原生（Rust）", "量化（INT8）"];
                 current-index <=> root.inference-backend-idx;
                 selected(_) => { root.set-int("inference_backend", root.inference-backend-idx); }
             }

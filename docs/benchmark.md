@@ -1,5 +1,7 @@
 # BopoMola Mini Benchmarks
 
+These results come from one computer and the versions listed below. Results on other systems may differ.
+
 ## Test environment
 
 - **Builds:** BopoMola v1.3.2 (`cd5f349d`) and BopoMola Mini (`a2bbfab`, abbreviated to Mini). Both used Rust 1.100.1 release builds. The oneDNN backend used version 3.14.2.
@@ -9,7 +11,7 @@
 
 ## Methodology
 
-Both products used one reranking thread. The defaults were **Rust / Memory-first** for BopoMola and **oneDNN / Speed-first** for Mini.
+Both products used one reranking thread. The defaults were Rust / Memory-first for BopoMola and oneDNN / Speed-first for Mini.
 
 - **Accuracy:** Untimed replay of `dev302` and `typing76` with both Chat and Formal profiles (378 sentences × 2 profiles).
 - **Typing:** The test application drove the Windows text service and host with prediction enabled and the Chat profile. Each run used a fresh host, no learning data, one warm-up sentence and 24 sentences sampled evenly from `dev302` (609 keys plus 24 Enter presses).

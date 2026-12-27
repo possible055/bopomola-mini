@@ -49,7 +49,7 @@ The [pack list](../crates/engine/src/assets/mod.rs) binds nine mask bits to `<pa
 
 ## Language models
 
-Use the files in the pinned manifest as a set. The manifest describes what to distribute; a loader accepting a missing component is not a reason to omit it from the release.
+Use the files in the pinned manifest as a set. Include every listed file in a release, even if a loader accepts its absence.
 
 | File in `data/lm/` | Role | Host loading rule |
 |---|---|---|
@@ -89,13 +89,13 @@ The [build script](../scripts/build.ps1) runs `shanjie-eval` to produce three de
 | [`lexicon/predidx-core.sjpi`](../crates/engine/src/predict/index/binary.rs) | Binary lexicon core, bigram model and capping rules; stores capped entries, overlay bits and prediction lookup tables | Stream the capping inputs and build the index in memory if `overlay-add.tsv` and `names-add.tsv` are present; otherwise startup fails. |
 | [`lm/bigram.sjli`](../crates/engine/src/lm/model/index.rs) | Word offsets and context back-off weights for `SJLM0001` | Build the two tables on the heap. |
 
-**Build `.sjlx` before `.sjpi`.** The prediction index requires the exact binary lexicon image and main model used to build it. A text-built core has no image identity. Loading an existing `.sjpi` against it fails with `LexiconNotMapped`, even if the source text is identical.
+Build `.sjlx` before `.sjpi`. The prediction index requires the exact binary lexicon image and main model used to build it. A text-built core has no image identity. Loading an existing `.sjpi` against it fails with `LexiconNotMapped`, even if the source text is identical.
 
 Keep the prediction index in release builds even when the [prediction row](behavior.md#prediction-row) is disabled. The engine prepares the capped core and lookup tables during model installation, including for digit disambiguation and decoding. Rebuilding them in memory adds startup work.
 
 ### Validation and versioning
 
-- **Missing is not invalid.** An index the loader tries to use must open and pass its checks. A dangling link, malformed image, or incompatible binding is not a request to rebuild silently.
+- **Missing and invalid files:** An index the loader tries to use must open and pass its checks. A dangling link, malformed image, or incompatible binding is an error, not a missing file, and does not trigger a rebuild.
 - **Lexicon:** The [binary loader](../crates/engine/src/lexicon/binary/decode.rs) requires `.sjlx` version 3 (`SJLX0001`), checks the image, layout, settings, derived sections (`CURATED_BITS` required on disk), and any present source file's byte length. Normal host startup allows built-in source files to be absent (for shipped installs without raw text), while refusing an optional source (`digits.tsv`) that appears after being marked absent, a present source whose size changed, or any non-`NotFound` I/O error. Explicit hash verification (`--lexicon-bin` and `predidx build`) requires every present-at-build source file to exist and match its SHA-256. Rebuild after a source edit even if the byte length is unchanged.
 - **Prediction:** The loader checks structure, content, the lexicon/model bindings and the derivation version. Increment `DERIVE_VERSION` when a change to ordering, numbering, capping, or other rules changes the derived tables for the same inputs.
 - **Model:** The `.sjli` loader checks the model identity and compares offsets and back-off values directly against the model. `SJLM0002` ignores a neighboring `.sjli` and rejects an explicitly supplied one. The standard build invokes `lmidx build`, which does not support that model format.

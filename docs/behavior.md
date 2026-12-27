@@ -4,7 +4,7 @@ This document defines how BopoMola Mini handles composition, candidate selection
 
 ## Prediction row
 
-`Prediction` is **enabled by default**. Users can turn it off in Settings or from the language-bar menu.
+`Prediction` is enabled by default. Users can turn it off in Settings or from the language-bar menu.
 
 | Keyboard Layout | Behavior When Enabled |
 |---|---|
@@ -25,7 +25,7 @@ Two related settings apply only to Standard (Daqian) and Eten. Both are disabled
 
 ### Exact English candidate before a tone
 
-With the Standard (Daqian) layout, mixed input enabled, and `Abbreviation` off, the engine checks the unfinished syllable at the end of the composition before a tone key or `Space` closes it. If the typed sequence consists of 2–30 lowercase ASCII letters and exactly matches an entry in `english.tsv`, the word appears first in the prediction row. **This item appears even when `Prediction` is turned off.**
+With the Standard (Daqian) layout, mixed input enabled, and `Abbreviation` off, the engine checks the unfinished syllable at the end of the composition before a tone key or `Space` closes it. If the typed sequence consists of 2–30 lowercase ASCII letters and exactly matches an entry in `english.tsv`, the word appears first in the prediction row. This item appears even when `Prediction` is turned off.
 
 Press `Tab` then `Enter` to fix the English word in the composition. Pressing `Space` or a tone key directly continues normal Chinese input.
 
@@ -61,7 +61,7 @@ The host does not use `ShiftEnterCommitOnly`. Settings no longer exposes the swi
 
 ### Stability while typing
 
-Before a new background rerank completes, n-gram decoding prefers a candidate path whose prefix matches the currently displayed text, preventing earlier characters from flipping back and forth (`X -> Y -> X`). This applies only when the displayed text includes a rerank choice, and only among the paths the rerank would consider; if none matches, the decoder's first path is shown.
+Before a new background rerank completes, n-gram decoding prefers a candidate path whose prefix matches the currently displayed text, so earlier characters do not change back and forth (`X -> Y -> X`). This applies only when the displayed text includes a rerank choice, and only among the paths the rerank would consider; if none matches, the decoder's first path is shown.
 
 - **Character matching:** The prefix is compared character by character over the syllables already shown. A word may extend past the end of that prefix, so `拖鞋` can continue as `拖鞋架` instead of being split into `拖鞋` + `價`.
 - **Confident stretches:** If the decoder's first path is far enough ahead that the rerank would keep it, that path is shown at once and no earlier choice is kept for the stretch.
@@ -77,7 +77,7 @@ A fixed global profile takes precedence over application-specific settings. In a
 ### Inference backends, loading modes, and threading
 
 - `AssetMode` (`SpeedFirst`, `MemoryFirst`) and `RerankThreadMode` (`Single`, `Dual`) do not change candidate scores or selection; single- and dual-thread reranking are bit-identical for each backend.
-- `InferenceBackend` trades speed against exact floating-point parity with upstream: `Rust` (`Backend::Plain`) is bit-identical to upstream's portable kernel; `OneDnn` (default) introduces small FP32 rounding differences that preserved identical candidate selections across the benchmark suites; `Int8` dynamically quantizes activations and may occasionally change candidate choices compared to FP32 backends.
+- `InferenceBackend` options differ in speed and rounding. `Rust` (`Backend::Plain`) is bit-identical to upstream's portable kernel. `OneDnn` (default) has small FP32 rounding differences, which did not change candidate selections in the benchmark suites. `Int8` dynamically quantizes activations and may sometimes change candidate choices compared to the FP32 backends.
 
 ## Visual hints
 

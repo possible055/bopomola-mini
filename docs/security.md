@@ -2,7 +2,7 @@
 
 The TIP runs inside the application receiving input. The resident host runs separately, owns the engine, and controls access to user learning. Settings writes user preferences directly and queries status or requests learning operations from the host. See [Architecture](architecture.md) for the process diagram and wire format.
 
-Two decisions are independent: **what the caller may do** and **what the current input field permits**. A successful connection is not permission to learn, and a field marked as ordinary cannot override a restricted caller.
+What the caller may do and what the current input field permits are checked separately. A successful connection does not grant permission to learn, and an ordinary field does not lift the limits on a restricted caller.
 
 ## Connection and identity checks
 
@@ -16,7 +16,7 @@ Before sending `Hello`, the [TIP](../apps/tip/src/link/client/transport.rs) and 
 
 - Settings and non-AppContainer TIP clients also check the server process token: same user, exactly Medium integrity, neither restricted nor AppContainer. The executable must match the expected host beside the client binary.
 - An AppContainer TIP uses the pipe owner and session checks without opening the server process. This exception does not grant additional host permissions.
-- If a required check fails, discard the connection. A verification failure is not evidence that the host is absent.
+- If a required check fails, discard the connection. A failed check does not mean that the host is absent.
 
 ### Host checking the client
 
@@ -71,7 +71,7 @@ The TIP considers reading text only for a character key with no modifiers or Shi
 
 The [sanitizer](../apps/tip/src/input/leftctx.rs) keeps text after the last hard boundary, drops unpaired surrogates, and limits ordinary context to 64 Unicode scalar values. Terminals contribute at most two trailing consecutive Han characters. The wire limit is 256 UTF-16 code units.
 
-The host clears context for an ineligible caller. For an eligible caller, an empty payload means **no update**, so later keys can reuse the composition's initial context. Switching owners discards the old composition and clears its context.
+The host clears context for an ineligible caller. For an eligible caller, an empty payload means no update, so later keys can reuse the composition's initial context. Switching owners discards the old composition and clears its context.
 
 ## Learning storage and clearing
 
@@ -89,11 +89,11 @@ The [Windows store](../crates/engine/src/learn/store/io.rs) pins the directory, 
 
 1. **Host replied:** Use the returned result. The engine clears memory and pending learns even if disk deletion fails. No open store or failed deletion means the clear cannot be reported as successful.
 2. **Opening the pipe returned `ERROR_FILE_NOT_FOUND`:** [Offline clear](../apps/settings/src/clear_offline.rs) may run. Missing application or learning directories require no deletion. Otherwise it pins the directories, acquires the exclusive lock, and deletes only the three files named above after validating their handles.
-3. **Verification, protocol, timeout, or other I/O failure:** Report failure. Never use offline deletion as a retry for these errors or a host refusal.
+3. **Verification, protocol, timeout, or other I/O failure:** Report the failure. Do not use offline deletion as a retry for these errors or a host refusal.
 
 ## Settings and imported files
 
-- The [registry store](../crates/config/src/registry.rs) opens key paths one component at a time without following registry links, treats only absent keys/values as defaults, and surfaces access, link, or type errors explicitly so read-modify-write paths never overwrite user preferences. Settings values are sanitized by the schema.
+- The [registry store](../crates/config/src/registry.rs) opens key paths one component at a time without following registry links, treats only absent keys/values as defaults, and reports access, link, or type errors so read-modify-write paths do not overwrite user preferences. Settings values are sanitized by the schema.
 - [Shuangpin import](../apps/settings/src/shuangpin_store/mod.rs) accepts local drive paths and files of 1–65,536 bytes. It checks the final path and file type on opened handles. The source probe permits supported cloud placeholders, not arbitrary reparse points.
 - The importer validates the scheme, flushes a protected temporary file, and replaces `shuangpin-custom.dat` by handle before updating the registry. The [host reader](../apps/host/src/config/shuangpin.rs) independently verifies the directory and file, including ownership, link count, and size, using shared [filesystem helpers](../crates/winutil/src/fs.rs). If the custom scheme cannot be read or parsed, the host uses a built-in scheme.
 - When the INT8 backend is enabled, the host pins `%LOCALAPPDATA%`, `BopoMolaMini`, and `cache` without following reparse points and checks directory ownership ([`learn_lock.rs`](../apps/host/src/learn_lock.rs)). The [INT8 cache](../crates/engine/src/tinylm/compute/int8/cache.rs) rejects reparse-point targets, verifies every packet against `tinylm.sjtl` on load, and publishes rebuilt caches via unique `.tmp` files checked by SHA-256 after atomic rename.
