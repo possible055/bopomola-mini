@@ -37,7 +37,7 @@ use crate::lm::{Lm, Profile, RecurGrams, TonelessDecodeCache, WordBoost, ZhuyinD
 use crate::mixed::MixedTable;
 use crate::tinylm::{RerankLevel, TinyLm};
 use candidates::Cands;
-use composition::{CapSnap, EnWords, Fixed, LmState, PathWord, Pred, PredPreview, Shadow, UpRun};
+use composition::{CapSnap, EnWords, Fixed, Held, LmState, PathWord, Pred, PredPreview, Shadow, UpRun};
 use flypy::FlypyState;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -604,6 +604,7 @@ pub struct Engine {
     pub(in crate::engine) recur_gen: u64,
     /// Whether the current `self.path` reflects a semantic rerank choice (used to prevent X→Y→X flicker in `refresh_lm`).
     pub(in crate::engine) prev_reranked: bool,
+    pub(in crate::engine) held: Held,
 }
 
 /// docs/spec/privacy.md §5.2: a model shared with other engines (`ShanjieShared`) outlives this one: the prediction row's kept prefix goes now, and a

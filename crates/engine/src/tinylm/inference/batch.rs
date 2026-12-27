@@ -19,7 +19,7 @@ impl TinyLm {
     /// tokens of k are dropped when the whole exceeds the context; a c longer than ctx - 1 is `TooLong`.
     pub fn sequence(&self, k: &str, c: &str) -> Result<(Vec<u32>, usize), TinyLmError> {
         let sep = self.boundary_k.map(|_| (self.v - 1) as u32);
-        let id = |c: char| self.ids.get(&c).copied().unwrap_or(UNK);
+        let id = |c: char| self.ids.get(c).unwrap_or(UNK);
         let c: Vec<u32> = c.chars().map(id).collect();
         if c.len() > self.ctx - 1 {
             return Err(TinyLmError::TooLong);

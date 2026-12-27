@@ -1,9 +1,8 @@
 use super::icon::{icon_metrics, icon_pixel_size, render_icon_bgra};
-use super::menu::{ID_HEADER_LOADED_PACKS, ID_PACK_BASE, build_hmenu_from_entries};
+use super::menu::build_hmenu_from_entries;
 use super::*;
 use bopomola_protocol::{
-    APP_CHAT_CHAT, APP_CHAT_FORMAL, APP_CHAT_HIDDEN, ClientConfig, LEARNING_STATUS_CANNOT_SAVE,
-    LEARNING_STATUS_UNAVAILABLE, MenuAction,
+    APP_CHAT_CHAT, APP_CHAT_FORMAL, ClientConfig, LEARNING_STATUS_CANNOT_SAVE, LEARNING_STATUS_UNAVAILABLE, MenuAction,
 };
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::Ordering;
@@ -386,32 +385,24 @@ fn may_register_langbar_enforces_s6_gate() {
 }
 
 #[test]
-fn menu_cmd_from_id_is_strictly_closed_and_ignores_headers_separators_unknown() {
+fn menu_cmd_from_id_is_strictly_closed_and_ignores_removed_status_and_unknown_ids() {
     for (id, expected) in [
-        (101, MenuCmd::LayoutStandard),
-        (102, MenuCmd::LayoutEten),
-        (103, MenuCmd::ToggleDemoteSensitive),
         (104, MenuCmd::TogglePrediction),
-        (105, MenuCmd::ToggleAbbreviation),
         (106, MenuCmd::ToggleEnglish),
         (107, MenuCmd::ToggleRerank),
-        (108, MenuCmd::ToggleThisAppChat),
         (110, MenuCmd::OpenSettings),
-        (111, MenuCmd::OpenClearLearning),
-        (112, MenuCmd::LayoutFlypy),
-        (113, MenuCmd::LayoutPinyin),
         (114, MenuCmd::ToggleSimplifiedOutput),
     ] {
         assert_eq!(MenuCmd::from_id(id), Some(expected));
         assert_eq!(expected.id(), id);
     }
-    for ignored in [0u32, 1, 100, 115, 201, 202, 203, 210, 214, 215, 216, 217, 218, u32::MAX] {
+    for ignored in [0u32, 1, 100, 101, 102, 103, 105, 108, 111, 112, 113, 115, 201, 202, 203, 210, 218, u32::MAX] {
         assert_eq!(MenuCmd::from_id(ignored), None, "id {ignored} must be ignored");
     }
 }
 
 #[test]
-fn menu_spec_full_15_items_order_labels_packs_and_rules() {
+fn menu_spec_full_order_and_labels() {
     let mut cfg = base_cfg();
     cfg.loaded_packs_mask = 0x1FF;
     cfg.app_chat_state = APP_CHAT_CHAT;
@@ -433,46 +424,15 @@ fn menu_spec_full_15_items_order_labels_packs_and_rules() {
         labels,
         vec![
             "學習已暫停（安全輸入）",
-            "標準鍵盤",
-            "倚天鍵盤",
-            "雙拼",
-            "漢語拼音",
-            "簡體中文輸出",
-            "避免把敏感字詞排在前面",
+            "簡中輸出\tCtrl+Alt+G",
+            "中英混打",
             "即時預測",
-            "可省略韻母",
-            "中英混打（實驗）",
             "語意校正",
             "---",
-            "已開啟的詞包",
-            "動漫與遊戲詞",
-            "經典台詞",
-            "資訊與 AI 詞",
-            "美妝與保養詞",
-            "迷因與實況用語",
-            "醫學與藥品詞",
-            "法律與法規詞",
-            "命理與占星詞",
-            "動畫迷因台詞",
-            "---",
-            "這個 App 用聊天設定",
             "善解 Mini 設定…",
-            "清除選字記憶…",
             "選字記憶無法存檔",
         ]
     );
-    assert!(entries.iter().any(
-        |e| matches!(e, MenuEntry::Item { id: 215, label, checked: false, enabled: false } if label == "醫學與藥品詞")
-    ));
-    assert!(entries.iter().any(
-        |e| matches!(e, MenuEntry::Item { id: 216, label, checked: false, enabled: false } if label == "法律與法規詞")
-    ));
-    assert!(entries.iter().any(
-        |e| matches!(e, MenuEntry::Item { id: 217, label, checked: false, enabled: false } if label == "命理與占星詞")
-    ));
-    assert!(entries.iter().any(
-        |e| matches!(e, MenuEntry::Item { id: 218, label, checked: false, enabled: false } if label == "動畫迷因台詞")
-    ));
 }
 
 #[test]
@@ -500,7 +460,6 @@ fn menu_spec_graying_and_hiding_rules_match_contract() {
 
     let mut cfg = base_cfg();
     cfg.prediction = false;
-    cfg.abbreviation = true;
     cfg.layout = 1;
     cfg.english = true;
     cfg.demote_sensitive = true;
@@ -513,16 +472,12 @@ fn menu_spec_graying_and_hiding_rules_match_contract() {
             _ => None,
         })
     };
-    assert_eq!(find("標準鍵盤"), Some((false, true)));
-    assert_eq!(find("倚天鍵盤"), Some((true, true)));
-    assert_eq!(find("可省略韻母"), Some((true, false)), "abbreviation preserves checkmark while grayed");
-    assert_eq!(find("中英混打（實驗）"), Some((true, false)), "english preserves checkmark while grayed in ETen");
+    assert_eq!(find("中英混打"), Some((true, false)), "english preserves checkmark while grayed in ETen");
     assert_eq!(find("語意校正"), Some((true, false)), "rerank grayed when rerank_levels_mask == 0");
 
     let mut cfg_flypy = base_cfg();
     cfg_flypy.layout = 2;
     cfg_flypy.prediction = true;
-    cfg_flypy.abbreviation = true;
     cfg_flypy.english = true;
     let entries_flypy = build_menu_spec(&cfg_flypy, inp);
     let find_flypy = |name: &str| {
@@ -531,15 +486,11 @@ fn menu_spec_graying_and_hiding_rules_match_contract() {
             _ => None,
         })
     };
-    assert_eq!(find_flypy("雙拼"), Some((true, true)));
-    assert_eq!(find_flypy("漢語拼音"), Some((false, true)));
-    assert_eq!(find_flypy("可省略韻母"), Some((true, false)), "abbreviation preserves checkmark while grayed in Flypy");
-    assert_eq!(find_flypy("中英混打（實驗）"), Some((true, true)), "english enabled in Flypy");
+    assert_eq!(find_flypy("中英混打"), Some((true, true)), "english enabled in Flypy");
 
     let mut cfg_pinyin = base_cfg();
     cfg_pinyin.layout = 3;
     cfg_pinyin.prediction = true;
-    cfg_pinyin.abbreviation = true;
     cfg_pinyin.english = true;
     let entries_pinyin = build_menu_spec(&cfg_pinyin, inp);
     let find_pinyin = |name: &str| {
@@ -548,18 +499,7 @@ fn menu_spec_graying_and_hiding_rules_match_contract() {
             _ => None,
         })
     };
-    assert_eq!(find_pinyin("雙拼"), Some((false, true)));
-    assert_eq!(find_pinyin("漢語拼音"), Some((true, true)));
-    assert_eq!(
-        find_pinyin("可省略韻母"),
-        Some((true, false)),
-        "abbreviation preserves checkmark while grayed in Pinyin"
-    );
-    assert_eq!(
-        find_pinyin("中英混打（實驗）"),
-        Some((true, false)),
-        "english preserves checkmark while grayed in Pinyin"
-    );
+    assert_eq!(find_pinyin("中英混打"), Some((true, false)), "english preserves checkmark while grayed in Pinyin");
 
     cfg.demote_sensitive = false;
     cfg.rerank_levels_mask = 0b111;
@@ -569,28 +509,6 @@ fn menu_spec_graying_and_hiding_rules_match_contract() {
             .iter()
             .any(|e| matches!(e, MenuEntry::Item { label, checked: true, enabled: false, .. } if label == "語意校正"))
     );
-
-    let mut c0 = base_cfg();
-    c0.app_chat_state = APP_CHAT_HIDDEN;
-    assert!(
-        !build_menu_spec(&c0, inp)
-            .iter()
-            .any(|e| matches!(e, MenuEntry::Item { label, .. } if label == "這個 App 用聊天設定"))
-    );
-
-    let mut c_forced_chat = base_cfg();
-    c_forced_chat.app_chat_state = APP_CHAT_FORMAL;
-    c_forced_chat.profile_mode = 1;
-    assert!(build_menu_spec(&c_forced_chat, inp).iter().any(
-        |e| matches!(e, MenuEntry::Item { label, checked: true, enabled: false, .. } if label == "這個 App 用聊天設定")
-    ));
-
-    let mut c_forced_formal = base_cfg();
-    c_forced_formal.app_chat_state = APP_CHAT_CHAT;
-    c_forced_formal.profile_mode = 2;
-    assert!(build_menu_spec(&c_forced_formal, inp).iter().any(
-        |e| matches!(e, MenuEntry::Item { label, checked: false, enabled: false, .. } if label == "這個 App 用聊天設定")
-    ));
 
     let mut ac_inp = default_inputs();
     ac_inp.may_menu_action = false;
@@ -635,38 +553,6 @@ fn icon_metrics_fill_canvas_without_clipping_across_dpis() {
 }
 
 #[test]
-fn menu_omits_packs_header_when_no_packs_loaded_and_renders_astro_bit_0x80() {
-    let mut cfg = base_cfg();
-    cfg.loaded_packs_mask = 0x00;
-    let entries = build_menu_spec(&cfg, default_inputs());
-    assert!(
-        !entries.iter().any(|e| matches!(e, MenuEntry::Item { id, .. } if *id == ID_HEADER_LOADED_PACKS)),
-        "must not render an empty 已開啟的詞包 header when no pack bit is set"
-    );
-    cfg.loaded_packs_mask = 0x80;
-    let astro_entries = build_menu_spec(&cfg, default_inputs());
-    assert!(astro_entries.iter().any(|e| matches!(e, MenuEntry::Item { id, .. } if *id == ID_HEADER_LOADED_PACKS)));
-    assert!(astro_entries.iter().any(
-        |e| matches!(e, MenuEntry::Item { id: 217, label, checked: false, enabled: false } if label == "命理與占星詞")
-    ));
-    assert_eq!(pack_labels(&astro_entries), vec!["命理與占星詞"], "0x80 lists only the astro pack");
-}
-
-fn pack_labels(entries: &[MenuEntry]) -> Vec<String> {
-    entries
-        .iter()
-        .filter_map(|e| match e {
-            MenuEntry::Item { id, label, .. }
-                if (ID_PACK_BASE..ID_PACK_BASE + PACK_MENU_ORDER.len() as u32).contains(id) =>
-            {
-                Some(label.clone())
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-#[test]
 fn simplified_output_menu_item_tracks_state_and_is_enabled_across_all_layouts() {
     assert_eq!(MenuCmd::ToggleSimplifiedOutput.to_proto_action() as u8, MenuAction::ToggleSimplifiedOutput as u8);
     for layout in 0u8..=3 {
@@ -675,18 +561,10 @@ fn simplified_output_menu_item_tracks_state_and_is_enabled_across_all_layouts() 
             cfg.layout = layout;
             cfg.simplified_output = simplified;
             let entries = build_menu_spec(&cfg, default_inputs());
-            let pos = entries
-                .iter()
-                .position(|e| matches!(e, MenuEntry::Item { id: 114, label, checked, enabled: true } if label == "簡體中文輸出" && *checked == simplified))
-                .expect("簡體中文輸出 item present and enabled");
-            let pinyin_pos =
-                entries.iter().position(|e| matches!(e, MenuEntry::Item { id: 113, .. })).expect("漢語拼音 present");
-            let demote_pos = entries
-                .iter()
-                .position(|e| matches!(e, MenuEntry::Item { id: 103, .. }))
-                .expect("避免把敏感字詞排在前面 present");
-            assert_eq!(pos, pinyin_pos + 1);
-            assert_eq!(demote_pos, pos + 1);
+            assert!(
+                matches!(&entries[0], MenuEntry::Item { id: 114, label, checked, enabled: true } if label == "簡中輸出\tCtrl+Alt+G" && *checked == simplified),
+                "layout={layout} simplified={simplified}"
+            );
         }
     }
 }

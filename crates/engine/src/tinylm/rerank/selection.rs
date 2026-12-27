@@ -168,7 +168,7 @@ impl TinyLm {
             }
             Err(std::sync::TryLockError::WouldBlock) => return None,
         };
-        g.get_or_insert_with(|| Scratch::new(self.d, self.ctx, self.v));
+        g.get_or_insert_with(Scratch::default);
         // A loan on the row's slot, so a `trim_memory` that finds it in use drops it on return (SEC-3A-01), and a `forget_pred_prefix` that finds it
         // in use forgets the cache on return; made before the epoch is checked again, so giving up there returns it too.
         let mut loan =
@@ -259,7 +259,7 @@ impl TinyLm {
     }
 
     pub(in crate::tinylm) fn borrow_weight_scratch(&self) -> WeightScratchLoan<'_> {
-        let make = || WeightScratch::new(self.d, self.runtime.onednn().is_some());
+        let make = || WeightScratch::new(self);
         match self.weight_scratch.cell.try_lock() {
             Ok(mut g) => {
                 g.get_or_insert_with(make);
@@ -277,19 +277,18 @@ impl TinyLm {
     }
 
     pub(in crate::tinylm) fn borrow_scratch(&self) -> ScratchLoan<'_> {
-        let make = || Scratch::new(self.d, self.ctx, self.v);
         match self.scratch.try_lock() {
             Ok(mut g) => {
-                g.get_or_insert_with(make);
+                g.get_or_insert_with(Scratch::default);
                 ScratchLoan::Locked { slot: &self.scratch, guard: Some(g), pred_epoch: None }
             }
             Err(std::sync::TryLockError::Poisoned(e)) => {
                 let mut g = e.into_inner();
                 self.scratch.clear_poison();
-                g.get_or_insert_with(make);
+                g.get_or_insert_with(Scratch::default);
                 ScratchLoan::Locked { slot: &self.scratch, guard: Some(g), pred_epoch: None }
             }
-            Err(std::sync::TryLockError::WouldBlock) => ScratchLoan::Temp(make()),
+            Err(std::sync::TryLockError::WouldBlock) => ScratchLoan::Temp(Scratch::default()),
         }
     }
 

@@ -16,8 +16,46 @@ use crate::tinylm::{
     PRED_KEY_STEP, RerankLevel, SEP_CHAR, TinyLmError, VERSION, VERSION_V2, VERSION_V3, VERSION_V4, VERSION_V5,
     VERSION_V6, valid_params,
 };
-use std::collections::HashMap;
 use std::path::Path;
+
+pub(in crate::tinylm) struct CharIdTable {
+    han: Box<[u16]>,
+    other: Box<[(char, u16)]>,
+}
+
+impl CharIdTable {
+    const FIRST: usize = 0x4e00;
+
+    fn parse(bytes: &[u8]) -> Result<Self, TinyLmError> {
+        let mut han = vec![0; 0xa000 - Self::FIRST];
+        let mut other = Vec::new();
+        for (i, &raw) in bytes.as_chunks::<4>().0.iter().enumerate() {
+            let c = char::from_u32(u32::from_le_bytes(raw)).ok_or(TinyLmError::Format)?;
+            let id = u16::try_from(i + 3).map_err(|_| TinyLmError::Format)?;
+            if let Some(slot) = han.get_mut((c as usize).wrapping_sub(Self::FIRST)) {
+                if *slot != 0 {
+                    return Err(TinyLmError::Format);
+                }
+                *slot = id;
+            } else {
+                other.push((c, id));
+            }
+        }
+        other.sort_unstable_by_key(|&(c, _)| c);
+        if other.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Err(TinyLmError::Format);
+        }
+        Ok(Self { han: han.into_boxed_slice(), other: other.into_boxed_slice() })
+    }
+
+    pub(in crate::tinylm) fn get(&self, c: char) -> Option<u32> {
+        if let Some(&id) = self.han.get((c as usize).wrapping_sub(Self::FIRST)) {
+            return (id != 0).then_some(u32::from(id));
+        }
+        let i = self.other.binary_search_by_key(&c, |&(ch, _)| ch).ok()?;
+        Some(u32::from(self.other[i].1))
+    }
+}
 
 pub struct TinyLm {
     pub(in crate::tinylm) n_head: usize,
@@ -39,7 +77,7 @@ pub struct TinyLm {
     pub(in crate::tinylm) left_len: Option<usize>,
     /// Version 6 with the boundary flag: the policy-key threshold K (Han characters); `None` otherwise. [SEP] is then id V - 1.
     pub(in crate::tinylm) boundary_k: Option<usize>,
-    pub(in crate::tinylm) ids: HashMap<char, u32>,
+    pub(in crate::tinylm) ids: CharIdTable,
     /// The vocabulary size V (rows of `emb`).
     pub(in crate::tinylm) v: usize,
     pub(in crate::tinylm) emb: Matrix,
@@ -186,7 +224,7 @@ struct ParsedSjtl {
     kn_sha: Option<[u8; 32]>,
     left_len: Option<usize>,
     boundary_k: Option<usize>,
-    ids: HashMap<char, u32>,
+    ids: CharIdTable,
     v: usize,
     emb: Matrix,
     pos: Vec<f32>,
@@ -394,13 +432,7 @@ impl TinyLm {
         if sjtl_len(header, n_chars, n_layer, d, ctx, v, int8) != Some(bytes.len() as u64) {
             return Err(bad);
         }
-        let mut ids = HashMap::new();
-        for i in 0..n_chars {
-            let c = char::from_u32(u32_at(header + 4 * i)).ok_or(bad)?;
-            if ids.insert(c, i as u32 + 3).is_some() {
-                return Err(bad);
-            }
-        }
+        let ids = CharIdTable::parse(&bytes[header..header + 4 * n_chars])?;
         let mut r = Cursor { b: bytes, at: header + 4 * n_chars, int8, ok: true };
         // The tensor order of export_sjtl.py: emb, pos, lnf_w, lnf_b, then for each layer ln1_w, ln1_b, qkv_w, qkv_b, proj_w, proj_b,
         // ln2_w, ln2_b, fc1_w, fc1_b, fc2_w, fc2_b (tinylm.LAYER_KEYS). Struct fields evaluate in source order.

@@ -1,3 +1,4 @@
+mod idle;
 mod output;
 mod reload;
 pub mod rerank;
@@ -29,15 +30,8 @@ use bopomola_protocol::{
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
-
-static START: OnceLock<Instant> = OnceLock::new();
-
-pub fn now_secs() -> u64 {
-    START.get_or_init(Instant::now).elapsed().as_secs()
-}
 
 /// Connection identifier assigned by the transport layer.
 pub type ConnId = u64;
@@ -166,8 +160,7 @@ pub struct InputService {
     menu_write_last: Mutex<Option<Instant>>,
     launcher: Option<LaunchCallback>,
     shuangpin_loader: Option<ShuangpinLoader>,
-    last_activity_secs: AtomicU64,
-    activity_seq: AtomicU64,
+    pub(crate) activity: idle::Activity,
     tracer: Arc<DebugTracer>,
 }
 
@@ -265,27 +258,13 @@ impl InputService {
             menu_write_last: Mutex::new(None),
             launcher,
             shuangpin_loader,
-            last_activity_secs: AtomicU64::new(now_secs()),
-            activity_seq: AtomicU64::new(0),
+            activity: idle::Activity::new(),
             tracer,
         })
     }
 
     pub fn tracer(&self) -> &Arc<DebugTracer> {
         &self.tracer
-    }
-
-    pub fn activity_seq(&self) -> u64 {
-        self.activity_seq.load(Ordering::Acquire)
-    }
-
-    pub fn last_activity_secs(&self) -> u64 {
-        self.last_activity_secs.load(Ordering::Acquire)
-    }
-
-    fn touch_activity(&self) {
-        self.last_activity_secs.store(now_secs(), Ordering::Release);
-        self.activity_seq.fetch_add(1, Ordering::AcqRel);
     }
 
     /// Trims engine caches, and for `low_memory` also drops an unused Simplified table. Returns `false` without trimming
@@ -510,7 +489,7 @@ impl InputService {
         allow_learning: bool,
         auth: &ConnAuth,
     ) -> Out {
-        self.touch_activity();
+        self.activity.touch();
         let trace_on = self.tracer.is_enabled();
         let cpu0 = trace_on.then(sample_cpu);
         let start_ts_us = if trace_on { self.tracer.now_us() } else { 0 };
@@ -665,7 +644,7 @@ impl InputService {
     }
 
     fn handle_pick(&self, me: Owner, index: u32, allow_learning: bool, auth: &ConnAuth) -> Out {
-        self.touch_activity();
+        self.activity.touch();
         let trace_on = self.tracer.is_enabled();
         let cpu0 = trace_on.then(sample_cpu);
         let start_ts_us = if trace_on { self.tracer.now_us() } else { 0 };
@@ -702,7 +681,7 @@ impl InputService {
     }
 
     fn handle_page(&self, me: Owner, delta: i8, auth: &ConnAuth) -> Out {
-        self.touch_activity();
+        self.activity.touch();
         let trace_on = self.tracer.is_enabled();
         let cpu0 = trace_on.then(sample_cpu);
         let start_ts_us = if trace_on { self.tracer.now_us() } else { 0 };
@@ -739,7 +718,7 @@ impl InputService {
     }
 
     fn handle_set_ascii(&self, me: Owner, on: bool, allow_learning: bool, auth: &ConnAuth) -> Out {
-        self.touch_activity();
+        self.activity.touch();
         let trace_on = self.tracer.is_enabled();
         let cpu0 = trace_on.then(sample_cpu);
         let start_ts_us = if trace_on { self.tracer.now_us() } else { 0 };

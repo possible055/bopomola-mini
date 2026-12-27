@@ -84,13 +84,18 @@ impl Engine {
     /// The composition as shown: the display text with the unfinished symbols at the cursor, the cursor after
     /// them in UTF-16 code units, and the open English run's (start, length) in UTF-16 code units (0, 0 without a run).
     pub(in crate::engine) fn shown(&self) -> (String, u32, (u32, u32)) {
+        self.shown_as(&self.display)
+    }
+
+    /// `shown` with `display` as the decoded text.
+    fn shown_as(&self, display: &str) -> (String, u32, (u32, u32)) {
         if let Some(preview) = &self.pred_preview {
             let p = &self.pred[preview.sel];
             let mut text = if self.layout == Layout::Flypy {
                 self.flypy.confirmed_text()
             } else {
                 let start = (0..p.start).map(|i| self.token_width(i)).sum();
-                let mut prefix: String = self.display.chars().take(start).collect();
+                let mut prefix: String = display.chars().take(start).collect();
                 if let Some(r) = &self.drun {
                     prefix.extend(&r.buf[..r.m]);
                 }
@@ -117,7 +122,7 @@ impl Engine {
             let cursor_utf16 = text.encode_utf16().count() as u32;
             return (text, cursor_utf16, run);
         }
-        let chars: Vec<char> = self.display.chars().collect();
+        let chars: Vec<char> = display.chars().collect();
         // Every path that sends what is shown (Enter, `reset(Commit)`, the token that reaches `MAX_SYLLABLES`) comes through here.
         let unfinished = self.unfinished();
         // A syllable shows as one char (lexicon invariant); a punctuation token as its fixed word,
@@ -287,7 +292,9 @@ impl Engine {
         if self.layout == Layout::Pinyin {
             return self.pinyin_view(handled, commit);
         }
-        let (preedit, cursor_utf16, (english_run_utf16_start, english_run_utf16_len)) = self.shown();
+        let held = self.held_display();
+        let (preedit, cursor_utf16, (english_run_utf16_start, english_run_utf16_len)) =
+            self.shown_as(held.as_deref().unwrap_or(&self.display));
         let (active_span_utf16_start, active_span_utf16_len) =
             self.active_span(&preedit, cursor_utf16, (english_run_utf16_start, english_run_utf16_len));
         let (candidates, selected, columns, first, total, vertical) = match &self.punct_popup {

@@ -11,12 +11,25 @@ use crate::tinylm::{Backend, HEADER, HEADER_V6, MAX_CTX, MAX_D, MAX_FILE, MAX_LA
 #[test]
 fn header_bounds() {
     for (n_layer, d, ctx, v) in [(MAX_LAYERS, 4, 2, 3), (1, 4, MAX_CTX, 3), (1, 4, 2, MAX_V)] {
-        assert!(TinyLm::parse(&zero_file(n_layer, d, ctx, v)).is_ok(), "at the bound");
+        let model = TinyLm::parse(&zero_file(n_layer, d, ctx, v)).expect("at the bound");
+        if v == MAX_V {
+            assert_eq!(model.sequence("", "\u{1fffc}").unwrap(), (vec![2, 65535], 1));
+        }
     }
     for (n_layer, d, ctx, v) in
         [(MAX_LAYERS + 1, 4, 2, 3), (1, 4, MAX_CTX + 1, 3), (1, 4, 2, MAX_V + 1), (1, MAX_D + 1, 2, 3)]
     {
         assert_eq!(TinyLm::parse(&zero_file(n_layer, d, ctx, v)).err(), Some(TinyLmError::Format), "past the bound");
+    }
+}
+
+#[test]
+fn vocabulary_preserves_file_order_and_rejects_duplicates() {
+    let file = |vocab: &[char]| super::fixtures::random_file_with_vocab(Store::Int8, 1, 1, 4, 16, vocab, 1);
+    let model = TinyLm::parse(&file(&['\u{20000}', '一', 'a', '\u{9fff}'])).unwrap();
+    assert_eq!(model.sequence("a一", "\u{9fff}\u{20000}丁z").unwrap(), (vec![2, 5, 4, 6, 3, 1, 1], 3));
+    for c in ['一', '\u{20000}'] {
+        assert_eq!(TinyLm::parse(&file(&[c, 'a', c])).err(), Some(TinyLmError::Format));
     }
 }
 
@@ -192,7 +205,7 @@ fn packed_model_reopens_and_repairs_changed_bytes() {
     fs::create_dir(&dir).unwrap();
     let source = dir.join("source.sjtl");
     let cache = dir.join("tinylm.sjtp");
-    fs::write(&source, random_file_dims(Store::Int8, 1, 4, 512, 16, 19)).unwrap();
+    fs::write(&source, random_file_dims(Store::Int8, 1, 4, 512, 16, 2051)).unwrap();
     let dll = dir.join("absent.dll");
     let load = |mapped: bool, cache_dir: Option<&Path>| {
         let mut model =

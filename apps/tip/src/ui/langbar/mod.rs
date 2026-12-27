@@ -6,8 +6,8 @@ mod theme;
 
 pub use icon::{icon_cache_key, icon_glyph};
 pub use menu::{
-    INVALID_COOKIE, LearningPause, MAX_SINKS, MenuCmd, MenuEntry, MenuInputs, PACK_MENU_ORDER, SYSTEM_RID,
-    alloc_cookie, build_menu_spec, clamp_menu_point, may_register_langbar, tooltip_text,
+    INVALID_COOKIE, LearningPause, MAX_SINKS, MenuCmd, MenuEntry, MenuInputs, SYSTEM_RID, alloc_cookie,
+    build_menu_spec, clamp_menu_point, may_register_langbar, tooltip_text,
 };
 pub use theme::{process_may_register_langbar, system_uses_light_theme};
 
@@ -244,7 +244,7 @@ impl LangBarButton_Impl {
         }
     }
 
-    /// Refreshes host config and builds the ordered 14-item menu spec with ZERO `RefCell` borrows held across pipe/COM calls (S8).
+    /// Refreshes host config and builds the ordered menu spec with ZERO `RefCell` borrows held across pipe/COM calls (S8).
     fn collect_menu_entries(&self) -> Vec<MenuEntry> {
         let svc = self.state.try_borrow().ok().and_then(|st| st.svc.clone());
         // Refresh host config (40 ms timeout, never trips key breaker; §1.2).

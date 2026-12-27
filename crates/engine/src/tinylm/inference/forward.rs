@@ -174,24 +174,23 @@ impl TinyLm {
         if be == Backend::Int8 {
             #[cfg(target_arch = "x86_64")]
             if let crate::tinylm::compute::backend::Runtime::Int8(weights) = &self.runtime {
-                let t = trace::start();
-                if let Some(worker) = dual {
-                    worker.rows(a, c, (m, k, n), |a, c, rows| {
-                        weights.linear::<AVX2_PASSES>(at, a, scales, c, (rows, k, n))
-                    })?;
-                    trace::record(|st| st.dual_linear_calls += 1);
-                } else {
-                    weights.linear::<AVX2_PASSES>(at, a, scales, c, (m, k, n))?;
-                }
-                if t.is_some() {
-                    let dt = trace::elapsed_us(t);
+                return weights.with_linear(self, at, |packets| {
+                    let t = trace::start();
+                    if let Some(worker) = dual {
+                        worker.rows(a, c, (m, k, n), |a, c, rows| {
+                            weights.linear::<AVX2_PASSES>(packets, a, scales, c, (rows, k, n))
+                        })?;
+                        trace::record(|st| st.dual_linear_calls += 1);
+                    } else {
+                        weights.linear::<AVX2_PASSES>(packets, a, scales, c, (m, k, n))?;
+                    }
                     trace::record(|st| {
                         st.kernel = weights.name();
-                        st.linear_gemm_us += dt;
+                        st.linear_gemm_us += trace::elapsed_us(t);
                         st.linear_gemm_calls += 1;
                     });
-                }
-                return Ok(());
+                    Ok(())
+                });
             }
             return Err(TinyLmError::Format);
         }
@@ -355,18 +354,19 @@ impl TinyLm {
                 if be == Backend::Int8 {
                     #[cfg(target_arch = "x86_64")]
                     if let crate::tinylm::compute::backend::Runtime::Int8(weights) = &self.runtime {
-                        let t = trace::start();
-                        if let Some(worker) = dual {
-                            worker.rows(a, c, dims, |a, c, rows| weights.logits::<RERANK>(a, scales, c, rows))?;
-                            trace::record(|st| st.dual_logits_calls += 1);
-                        } else {
-                            weights.logits::<RERANK>(a, scales, c, m)?;
-                        }
-                        if t.is_some() {
-                            let dt = trace::elapsed_us(t);
-                            trace::record(|st| st.logits_gemm_us += dt);
-                        }
-                        return Ok(());
+                        return weights.for_each_head(self, |start, packets| {
+                            let t = trace::start();
+                            if let Some(worker) = dual.as_deref() {
+                                worker.rows(a, c, dims, |a, c, rows| {
+                                    weights.logits::<RERANK>(a, scales, c, rows, start, packets)
+                                })?;
+                                trace::record(|st| st.dual_logits_calls += 1);
+                            } else {
+                                weights.logits::<RERANK>(a, scales, c, m, start, packets)?;
+                            }
+                            trace::record(|st| st.logits_gemm_us += trace::elapsed_us(t));
+                            Ok(())
+                        });
                     }
                     return Err(TinyLmError::Format);
                 }

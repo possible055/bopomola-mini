@@ -9,7 +9,7 @@ use crate::service::{self, ConnAuth, InputService, LaunchCallback, ShuangpinLoad
 use crate::startup::{Launch, exit};
 use bopomola_config::{RegistryStore, SettingsStore};
 use bopomola_engine::api::Assets;
-use bopomola_engine::engine::EngineError;
+use bopomola_engine::engine::{AssetMode, EngineError};
 use bopomola_protocol::ids::IDS;
 use bopomola_protocol::{self as proto, Accept, ClientMsg, HostSession, ServerMsg};
 use bopomola_winutil::fs::{self, OwnedHandle, OwnedSd};
@@ -24,8 +24,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
-    WAIT_TIMEOUT,
+    CloseHandle, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE, WAIT_FAILED,
+    WAIT_OBJECT_0,
 };
 use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
 use windows::Win32::Security::{PSECURITY_DESCRIPTOR, RevertToSelf, SECURITY_ATTRIBUTES, TOKEN_DUPLICATE, TOKEN_QUERY};
@@ -54,7 +54,8 @@ use windows::Win32::System::Threading::{
     NORMAL_PRIORITY_CLASS, OpenProcess, OpenProcessToken, OpenThreadToken, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
     PROCESS_NAME_WIN32, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
     PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_LIMITED_INFORMATION, ProcessMemoryPriority, ProcessPowerThrottling,
-    QueryFullProcessImageNameW, ResetEvent, STARTUPINFOW, SetPriorityClass, SetProcessInformation, WaitForSingleObject,
+    QueryFullProcessImageNameW, ResetEvent, STARTUPINFOW, SetPriorityClass, SetProcessInformation,
+    WaitForMultipleObjects, WaitForSingleObject,
 };
 use windows::Win32::UI::TextServices::{CLSID_TF_InputProcessorProfiles, ITfInputProcessorProfiles};
 use windows::core::{GUID, PCWSTR, PWSTR};
@@ -81,8 +82,8 @@ pub const EXIT_REVERT: i32 = 7;
 pub const EXIT_NOT_ENABLED: i32 = 8;
 const LANGID_ZH_TW: u16 = 0x0404;
 
-const IDLE_TRIM_POLL_MS: u32 = 30_000;
-const IDLE_TRIM_AFTER_SECS: u64 = 60;
+const IDLE_TRIM_RETRY_MS: u32 = 30_000;
+const IDLE_TRIM_AFTER_MS: u64 = 60_000;
 const LOW_MEM_COOLDOWN: Duration = Duration::from_secs(10);
 const LOW_MEM_QUIET_SECS: u64 = 5;
 const LOW_MEM_RETRY: Duration = Duration::from_secs(1);
@@ -252,13 +253,11 @@ fn normalize_process_priority() {
 
 fn trim_process_working_set() {
     // SAFETY: current-process pseudo handle; `(usize::MAX, usize::MAX)` asks Windows to trim the working set.
-    unsafe {
-        let _ = SetProcessWorkingSetSizeEx(
-            GetCurrentProcess(),
-            usize::MAX,
-            usize::MAX,
-            SETPROCESSWORKINGSETSIZEEX_FLAGS(0),
-        );
+    let result = unsafe {
+        SetProcessWorkingSetSizeEx(GetCurrentProcess(), usize::MAX, usize::MAX, SETPROCESSWORKINGSETSIZEEX_FLAGS(0))
+    };
+    if result.is_err() {
+        crate::startup::report_failure(6, "MemoryTrim", "WorkingSetFailed");
     }
 }
 
@@ -389,6 +388,7 @@ pub fn run(launch: Launch, force_debug_trace: bool) -> ! {
     let sp_loader: ShuangpinLoader = Arc::new(shuangpin::read_custom_scheme);
 
     let t_svc = Instant::now();
+    let asset_mode = assets.mode();
     let service = Arc::new(
         InputService::new_with_tracer(
             assets,
@@ -418,15 +418,41 @@ pub fn run(launch: Launch, force_debug_trace: bool) -> ! {
 
     trim_process_working_set();
     spawn_prefetch_models(dir, initial.profile_mode);
-    run_memory_trim_loop(&service);
+    run_memory_trim_loop(&service, asset_mode);
 }
 
-fn run_memory_trim_loop(service: &InputService) -> ! {
-    // SAFETY: returns owned kernel handle on success or error on fallback.
-    let low_mem = unsafe { CreateMemoryResourceNotification(LowMemoryResourceNotification) }
-        .ok()
-        .filter(|h| !h.is_invalid())
-        .map(OwnedHandle);
+#[derive(Debug, PartialEq, Eq)]
+enum IdleAction {
+    Wait(u32),
+    Park,
+    Trim { working_set: bool },
+}
+
+fn idle_action(quiet_ms: u64, trimmed: bool, mode: AssetMode) -> IdleAction {
+    if trimmed {
+        IdleAction::Park
+    } else if quiet_ms < IDLE_TRIM_AFTER_MS {
+        IdleAction::Wait((IDLE_TRIM_AFTER_MS - quiet_ms) as u32)
+    } else {
+        IdleAction::Trim { working_set: mode == AssetMode::MemoryFirst }
+    }
+}
+
+fn run_memory_trim_loop(service: &InputService, mode: AssetMode) -> ! {
+    // SAFETY: a successful call transfers ownership of a new notification handle.
+    let low_mem = match unsafe { CreateMemoryResourceNotification(LowMemoryResourceNotification) } {
+        Ok(handle) => Some(OwnedHandle(handle)),
+        Err(_) => {
+            crate::startup::report_failure(6, "MemoryTrim", "CreateNotificationFailed");
+            None
+        }
+    };
+    let activity = &service.activity;
+    let mut handles = Vec::with_capacity(2);
+    if let Some(handle) = &low_mem {
+        handles.push(handle.0);
+    }
+    handles.extend(activity.event());
     let mut last_trimmed_activity: Option<u64> = None;
     let mut low_mem_owed = false;
 
@@ -436,16 +462,43 @@ fn run_memory_trim_loop(service: &InputService) -> ! {
                 // The notification stays signalled while memory is low, so waiting on it here would spin.
                 std::thread::sleep(LOW_MEM_RETRY);
                 low_mem_trim_tick(service, &mut low_mem_owed, &mut last_trimmed_activity);
-            } else if let Some(ref handle) = low_mem {
-                // SAFETY: valid kernel handle owned for the loop lifetime.
-                match unsafe { WaitForSingleObject(handle.0, IDLE_TRIM_POLL_MS) } {
-                    WAIT_OBJECT_0 => low_mem_trim_tick(service, &mut low_mem_owed, &mut last_trimmed_activity),
-                    WAIT_TIMEOUT => idle_trim_tick(service, &mut last_trimmed_activity),
-                    _ => std::thread::sleep(Duration::from_millis(u64::from(IDLE_TRIM_POLL_MS))),
+                return;
+            }
+            let seq = activity.seq();
+            let timeout = match idle_action(activity.quiet_ms(), last_trimmed_activity == Some(seq), mode) {
+                IdleAction::Wait(ms) => ms,
+                IdleAction::Park if activity.event().is_none() => IDLE_TRIM_RETRY_MS,
+                IdleAction::Park => {
+                    if !activity.arm(seq) {
+                        return;
+                    }
+                    INFINITE
                 }
-            } else {
-                std::thread::sleep(Duration::from_millis(u64::from(IDLE_TRIM_POLL_MS)));
-                idle_trim_tick(service, &mut last_trimmed_activity);
+                IdleAction::Trim { working_set } => {
+                    if service.trim_memory(false) {
+                        if working_set && seq == activity.seq() {
+                            trim_process_working_set();
+                        }
+                        last_trimmed_activity = Some(seq);
+                        return;
+                    }
+                    IDLE_TRIM_RETRY_MS
+                }
+            };
+            if handles.is_empty() {
+                std::thread::sleep(Duration::from_millis(u64::from(timeout)));
+                return;
+            }
+            // SAFETY: low_mem and the service own the distinct handles throughout the wait.
+            let result = unsafe { WaitForMultipleObjects(&handles, false, timeout) };
+            if timeout == INFINITE {
+                activity.disarm();
+            }
+            if result == WAIT_FAILED {
+                crate::startup::report_failure(6, "MemoryTrim", "WaitFailed");
+                std::thread::sleep(Duration::from_millis(u64::from(IDLE_TRIM_RETRY_MS)));
+            } else if result == WAIT_OBJECT_0 && low_mem.is_some() {
+                low_mem_trim_tick(service, &mut low_mem_owed, &mut last_trimmed_activity);
             }
         });
     }
@@ -454,8 +507,8 @@ fn run_memory_trim_loop(service: &InputService) -> ! {
 /// Trims for low memory once the user has stopped typing. Until then the trim stays owed, even if memory recovers.
 fn low_mem_trim_tick(service: &InputService, owed: &mut bool, last_trimmed_activity: &mut Option<u64>) {
     *owed = true;
-    let seq = service.activity_seq();
-    let quiet_secs = service::now_secs().saturating_sub(service.last_activity_secs());
+    let seq = service.activity.seq();
+    let quiet_secs = service.activity.quiet_secs();
     if quiet_secs <= LOW_MEM_QUIET_SECS || !service.trim_memory(true) {
         return;
     }
@@ -465,15 +518,16 @@ fn low_mem_trim_tick(service: &InputService, owed: &mut bool, last_trimmed_activ
     std::thread::sleep(LOW_MEM_COOLDOWN);
 }
 
-fn idle_trim_tick(service: &InputService, last_trimmed_activity: &mut Option<u64>) {
-    let seq = service.activity_seq();
-    let last = service.last_activity_secs();
-    if service::now_secs().saturating_sub(last) >= IDLE_TRIM_AFTER_SECS
-        && *last_trimmed_activity != Some(seq)
-        && service.trim_memory(false)
-    {
-        *last_trimmed_activity = Some(seq);
-    }
+#[test]
+fn idle_trim_waits_for_the_deadline_and_parks_after_either_mode() {
+    use AssetMode::{MemoryFirst, SpeedFirst};
+
+    assert_eq!(idle_action(17_800, false, SpeedFirst), IdleAction::Wait(42_200));
+    assert_eq!(idle_action(59_999, false, MemoryFirst), IdleAction::Wait(1));
+    assert_eq!(idle_action(60_000, false, MemoryFirst), IdleAction::Trim { working_set: true });
+    assert_eq!(idle_action(60_001, false, SpeedFirst), IdleAction::Trim { working_set: false });
+    assert_eq!(idle_action(90_000, true, MemoryFirst), IdleAction::Park);
+    assert_eq!(idle_action(10_000, true, SpeedFirst), IdleAction::Park);
 }
 
 struct ServerCtx {

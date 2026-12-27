@@ -1,6 +1,7 @@
 mod cache;
 
 use self::cache::Cache;
+pub(in crate::tinylm) use self::cache::packet_buffer;
 use crate::tinylm::{ActiveBackend, BackendFallback, TinyLm, TinyLmError, cancel};
 use std::arch::x86_64::*;
 use std::path::Path;
@@ -15,7 +16,8 @@ type Pair = [__m256i; 2];
 type Digits = [[i32; K / 4]; M];
 
 #[repr(C)]
-struct Packet {
+#[derive(Clone, Copy)]
+pub(in crate::tinylm) struct Packet {
     w: [Pair; K / 4],
     corr: Pair,
 }
@@ -104,13 +106,12 @@ impl Packed {
 
     pub(in crate::tinylm) fn linear<const AVX2_PASSES: usize>(
         &self,
-        at: usize,
+        packets: &[Packet],
         a: &[f32],
         scales: &[f32],
         c: &mut [f32],
         dims: (usize, usize, usize),
     ) -> Result<(), TinyLmError> {
-        let packets = self.cache.linear(at);
         // SAFETY: a Packed instance is constructed only after Isa::detect.
         unsafe {
             match self.isa {
@@ -126,14 +127,14 @@ impl Packed {
         scales: &[f32],
         c: &mut [f32],
         m: usize,
+        start: usize,
+        packets: &[Packet],
     ) -> Result<(), TinyLmError> {
         // SAFETY: a Packed instance is constructed only after Isa::detect.
         unsafe {
             match self.isa {
-                Isa::Avx2 if RERANK => {
-                    fused_head::<1, RERANK_GROUPS, true>(Isa::Avx2, a, scales, c, m, self.cache.head())
-                }
-                _ => fused_head::<2, 1, RERANK>(self.isa, a, scales, c, m, self.cache.head()),
+                Isa::Avx2 if RERANK => fused_head::<1, RERANK_GROUPS, true>(Isa::Avx2, a, scales, c, m, start, packets),
+                _ => fused_head::<2, 1, RERANK>(self.isa, a, scales, c, m, start, packets),
             }
         }
     }
@@ -347,10 +348,11 @@ unsafe fn fused_head<const PASSES: usize, const GROUPS: usize, const OVERWRITE: 
     scales: &[f32],
     c: &mut [f32],
     m: usize,
+    start_col: usize,
     packed: &[Packet],
 ) -> Result<(), TinyLmError> {
     let n = scales.len();
-    let cols = n.div_ceil(N);
+    let cols = packed.len() / 4;
     assert_eq!(packed.len(), 4 * cols);
     let mut storage = [const { Block::<GROUPS>::ZERO }; 4 * TILES_PER_BATCH];
     let batch = storage.len() / (4 * PASSES) * M;
@@ -367,7 +369,7 @@ unsafe fn fused_head<const PASSES: usize, const GROUPS: usize, const OVERWRITE: 
                 }
             }
         }
-        for j in (0..n).step_by(N) {
+        for j in (start_col..n.min(start_col + cols * N)).step_by(N) {
             if j % 128 == 0 {
                 cancel::check()?;
             }
@@ -375,7 +377,7 @@ unsafe fn fused_head<const PASSES: usize, const GROUPS: usize, const OVERWRITE: 
                 let rows = (m - tile * M).min(M);
                 let mut totals = [[_mm256_setzero_ps(); 2]; M];
                 for (p, group) in items.chunks_exact(PASSES).enumerate() {
-                    let w = &packed[p * cols + j / N];
+                    let w = &packed[p * cols + (j - start_col) / N];
                     // SAFETY: the caller checked the selected ISA.
                     let sums = unsafe { product(isa, group, w, rows) };
                     for r in 0..M {
@@ -479,7 +481,7 @@ fn avx2_matches_signed_scalar_at_pair_limits() {
     // SAFETY: AVX2 was checked above.
     unsafe {
         linear::<1, RERANK_GROUPS>(Isa::Avx2, &row, &[1.0; K], &mut scores, (1, K, N), &packets[..1]).unwrap();
-        fused_head::<1, RERANK_GROUPS, false>(Isa::Avx2, &row.repeat(4), &[0.25; N - 1], &mut logits, 1, &packets)
+        fused_head::<1, RERANK_GROUPS, false>(Isa::Avx2, &row.repeat(4), &[0.25; N - 1], &mut logits, 1, 0, &packets)
             .unwrap();
     }
     assert_eq!(scores, expected.map(|x| x + 0.5));
@@ -500,9 +502,9 @@ fn avx2_matches_signed_scalar_at_pair_limits() {
         unsafe {
             linear::<1, RERANK_GROUPS>(Isa::Avx2, &input, &[1.0; 4 * K], &mut scores, (rows, 4 * K, N), &packets)
                 .unwrap();
-            fused_head::<1, RERANK_GROUPS, false>(Isa::Avx2, &input, &[1.0; N - 1], &mut logits, rows, &packets)
+            fused_head::<1, RERANK_GROUPS, false>(Isa::Avx2, &input, &[1.0; N - 1], &mut logits, rows, 0, &packets)
                 .unwrap();
-            fused_head::<1, RERANK_GROUPS, true>(Isa::Avx2, &input, &[0.25; 2 * N - 1], &mut fresh, rows, &wide)
+            fused_head::<1, RERANK_GROUPS, true>(Isa::Avx2, &input, &[0.25; 2 * N - 1], &mut fresh, rows, 0, &wide)
                 .unwrap();
         }
         for (r, row) in scores.chunks_exact(N).enumerate() {

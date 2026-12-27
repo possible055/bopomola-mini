@@ -13,28 +13,33 @@ pub(crate) struct EnIndex {
 }
 
 impl EnIndex {
-    /// The words of the lists of official writings (no count) and the `E` rows of `table` that start with a letter (their count; a word in
-    /// both takes the count), less every word the table marks `nopredict`.
     pub(crate) fn build<'a>(writings: impl Iterator<Item = &'a str>, table: Option<&'a AutoTable>) -> EnIndex {
-        let mut v: Vec<(&str, Option<u64>)> = writings.map(|w| (w, None)).collect();
-        let mut marked: Vec<&str> = Vec::new();
-        if let Some(t) = table {
-            v.extend(t.words().filter(|(w, _)| w.as_bytes()[0].is_ascii_alphabetic()).map(|(w, n)| (w, Some(n))));
-            // A word marked `nopredict` is no completion, from any of the three sources (it is still typed and decided as before).
-            marked.extend(t.no_predict_words());
-        }
-        marked.sort_unstable();
-        // By the word, and within one word the count first, so that `dedup` keeps it.
-        v.sort_unstable_by(|a, b| a.0.cmp(b.0).then(b.1.cmp(&a.1)));
-        v.dedup_by(|b, a| a.0 == b.0);
-        v.retain(|(w, _)| marked.binary_search(w).is_err());
-        let mut arena = String::with_capacity(v.iter().map(|(w, _)| w.len()).sum());
-        let mut items = Vec::with_capacity(v.len());
-        for (w, n) in v {
+        let mut writings: Vec<_> = writings.collect();
+        writings.sort_unstable();
+        writings.dedup();
+        let (count, bytes) = table.map_or((0, 0), AutoTable::word_capacity);
+        let mut arena = String::with_capacity(bytes + writings.iter().map(|w| w.len()).sum::<usize>());
+        let mut items = Vec::with_capacity(count + writings.len());
+        let mut push = |w: &str, n: Option<u64>| {
             let off = u32::try_from(arena.len()).expect("the English completion words fit in 4 GiB");
             let len = u16::try_from(w.len()).expect("an English word is shorter than 64 KiB");
             arena.push_str(w);
             items.push((off, len, n.is_some(), n.unwrap_or(0)));
+        };
+        let mut writings = writings.into_iter().peekable();
+        if let Some(table) = table {
+            table.for_each_word(|word, count, marked| {
+                while let Some(w) = writings.next_if(|&w| w < word) {
+                    push(w, None);
+                }
+                writings.next_if_eq(&word);
+                if !marked {
+                    push(word, Some(count));
+                }
+            });
+        }
+        for w in writings {
+            push(w, None);
         }
         EnIndex { arena, items }
     }

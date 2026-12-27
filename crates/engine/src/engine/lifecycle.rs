@@ -3,7 +3,7 @@ use crate::assets::{
     load_lexicon_engine, load_reading_decode, load_word_boosts, read_file,
 };
 use crate::colloquial::{Colloquial, ColloquialTable};
-use crate::engine::composition::LmState;
+use crate::engine::composition::{Held, LmState};
 use crate::engine::english::english_tail;
 use crate::engine::flypy::FlypyState;
 use crate::engine::jobs::{SinitStats, next_generation};
@@ -82,10 +82,9 @@ impl Engine {
             Some(s) => s.digit_table.clone(),
             None => load_digit_table(&e.lex, data_dir),
         };
-        // Optional (docs/spec/english-mixed.md §16.5): a missing or malformed table leaves the comparison off and says nothing.
         e.auto_table = match shared {
             Some(s) => s.auto_table.clone(),
-            None => AutoTable::load(&data_dir.join("english.tsv")).map(Arc::new),
+            None => AutoTable::load_mode(data_dir, mode).map_err(|_| EngineError::LoadFailed)?.map(Arc::new),
         };
         // Optional (docs/spec/english-mixed.md §5.7): a missing table, or one with a row that breaks a rule, loads nothing and says nothing.
         if let Ok(t) = std::fs::read_to_string(data_dir.join("mixed-words.tsv")) {
@@ -382,6 +381,7 @@ impl Engine {
             flypy_cache: TonelessDecodeCache::default(),
             recur_gen: 0,
             prev_reranked: false,
+            held: Held::default(),
         }
     }
 
@@ -404,6 +404,8 @@ impl Engine {
         self.last_auto = None;
         self.last_punct_undo = None;
         self.prev_reranked = false;
+        self.held.syls.clear();
+        self.held.screen = None;
     }
 
     pub(in crate::engine) fn invalidate(&mut self) {

@@ -38,13 +38,13 @@ The host allows up to 64 pipe instances and four admitted connections per client
 | Clear learning through the host | Yes | Yes | No |
 | Query active inference backend (`GetBackend`) | Yes | Yes | No |
 | Request language-bar menu actions | Conditional | Conditional | No |
-| Toggle the current application's Chat override | Conditional | No | No |
+| Toggle the current application's Chat override (`ToggleThisAppChat`) | Conditional | No | No |
 
 Plain Medium means exactly Medium integrity, non-elevated, unrestricted, and outside AppContainer. A package identity alone does not imply AppContainer. These permissions do not bypass the TIP's own connection checks or the field rules below.
 
 - **Learning:** On a key, the host combines write permission with the request's `allow_learning` flag. A candidate pick must also have permission from the owning context's last key. A mode switch uses its own request flag and the caller's write permission.
 - **Menu actions:** The host checks [action prerequisites](../apps/host/src/startup.rs) against current settings. Settings launches and preference writes are rate-limited separately. A configuration reply alone does not prove a requested toggle took effect.
-- **Per-app Chat:** The menu toggle additionally requires automatic profile selection and an eligible executable basename obtained by the host from the client process. A missing or blocked name cannot be replaced by a client-supplied name for this action.
+- **Per-app Chat:** The language-bar menu no longer offers this toggle; users set per-application rules in Settings. The host still accepts `ToggleThisAppChat` from earlier TIP versions that remain loaded after an upgrade. The action additionally requires automatic profile selection and an eligible executable basename obtained by the host from the client process. A missing or blocked name cannot be replaced by a client-supplied name for this action.
 
 The [profile resolver](../apps/host/src/config/profile.rs) uses process-local keyed hashes for lookups. An unverified `Hello.app_id` can inform scoring but cannot authorize writes. AppContainer clients skip per-app overrides. The host can retain a verified basename for the connection, and saved per-app preferences use executable names in the registry. See [profile selection](behavior.md#chat-and-formal-profiles).
 

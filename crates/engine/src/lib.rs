@@ -11,6 +11,7 @@ pub mod script;
 pub(crate) mod storage;
 pub mod tinylm;
 
+pub use language::english::auto::binary as engauto;
 pub use language::flypy;
 pub use language::zhuyin::{fuzzy, tone3};
 pub use learn::store as learn_store;

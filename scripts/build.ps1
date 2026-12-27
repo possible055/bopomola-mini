@@ -196,6 +196,9 @@ try {
 
         $sjlxOut = Join-Path $distData 'lexicon\lexicon-core.sjlx'
         Invoke-Checked $eval @('lexbin', 'build', '--lexicon', (Join-Path $root 'data\lexicon'), '--out', $sjlxOut)
+        if (Test-Path -LiteralPath (Join-Path $distLex 'english.tsv') -PathType Leaf) {
+            Invoke-Checked $eval @('engauto', 'build', '--lexicon', $distLex, '--out', (Join-Path $distLex 'english-auto.sjea'))
+        }
 
         $predSrc = Join-Path $target 'predidx-src-mini'
         if (Test-Path -LiteralPath $predSrc) { Remove-Item -LiteralPath $predSrc -Recurse -Force }

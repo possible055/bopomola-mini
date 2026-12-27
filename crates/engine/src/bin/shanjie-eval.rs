@@ -322,11 +322,11 @@ fn run_lm(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn run_lexbin(args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "usage: shanjie-eval lexbin build --out FILE [--lexicon DIR]";
+fn run_lexicon_index(command: &str, args: &[String]) -> Result<(), String> {
+    let usage = format!("usage: shanjie-eval {command} build --out FILE [--lexicon DIR]");
     let mut it = args.iter();
     if it.next().map(String::as_str) != Some("build") {
-        return Err(USAGE.into());
+        return Err(usage);
     }
     let (mut out, mut dir) = (None::<PathBuf>, root().join("data/lexicon"));
     while let Some(a) = it.next() {
@@ -334,13 +334,22 @@ fn run_lexbin(args: &[String]) -> Result<(), String> {
         match a.as_str() {
             "--out" => out = Some(val()?),
             "--lexicon" => dir = val()?,
-            _ => return Err(format!("unknown argument {a}; {USAGE}")),
+            _ => return Err(format!("unknown argument {a}; {usage}")),
         }
     }
-    let out = out.ok_or(USAGE)?;
-    let image = bopomola_engine::lexbin::build_image(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let out = out.ok_or(usage)?;
+    let image = match command {
+        "engauto" => {
+            if fs::canonicalize(&out).is_ok_and(|o| fs::canonicalize(dir.join("english.tsv")).is_ok_and(|s| s == o)) {
+                return Err("--out must not overwrite english.tsv".into());
+            }
+            bopomola_engine::engauto::build_image(&dir).map_err(|e| format!("{}: {e}", dir.display()))?
+        }
+        "lexbin" => bopomola_engine::lexbin::build_image(&dir).map_err(|e| format!("{}: {e}", dir.display()))?,
+        _ => unreachable!(),
+    };
     bopomola_engine::lexbin::write_atomic(&out, &image).map_err(|e| format!("{}: {e}", out.display()))?;
-    eprintln!("lexbin: wrote {} ({} bytes)", out.display(), image.len());
+    eprintln!("{command}: wrote {} ({} bytes)", out.display(), image.len());
     Ok(())
 }
 
@@ -951,13 +960,13 @@ fn run_keymatrix(args: &[String]) -> Result<(), String> {
 fn run() -> Result<(), String> {
     let all: Vec<String> = std::env::args().skip(1).collect();
     match all.first().map(String::as_str) {
-        Some("lexbin") => run_lexbin(&all[1..]),
+        Some(command @ ("lexbin" | "engauto")) => run_lexicon_index(command, &all[1..]),
         Some("predidx") => run_predidx(&all[1..]),
         Some("lmidx") => run_lmidx(&all[1..]),
         Some("keymatrix") => run_keymatrix(&all[1..]),
         _ if all.iter().any(|a| a == "--lm") => run_lm(&all),
         _ => Err(
-            "usage: shanjie-eval (lexbin|predidx|lmidx) build ... | shanjie-eval keymatrix ... | shanjie-eval --lm FILE --profile chat|formal --dev N [--rowstats FILE]"
+            "usage: shanjie-eval (lexbin|engauto|predidx|lmidx) build ... | shanjie-eval keymatrix ... | shanjie-eval --lm FILE --profile chat|formal --dev N [--rowstats FILE]"
                 .into(),
         ),
     }

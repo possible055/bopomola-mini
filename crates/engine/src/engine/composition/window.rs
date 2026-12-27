@@ -17,6 +17,7 @@ impl Engine {
     pub(in crate::engine) fn cap_snapshot(&mut self) {
         self.forgot.clear();
         self.cap = None;
+        self.held.screen = None;
         let Some((w, _)) = self.cap_window() else { return };
         if self.lm.is_none() || self.syls.is_empty() || self.display.chars().count() + self.max_window_len() + 2 <= w {
             return;

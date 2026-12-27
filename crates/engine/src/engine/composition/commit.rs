@@ -16,6 +16,7 @@ impl Engine {
         self.display.clear();
         self.path.clear();
         self.prev_reranked = false;
+        self.held = Default::default();
         self.unigram_spans.clear();
         self.cands = None;
         self.run.clear();
@@ -95,6 +96,7 @@ impl Engine {
                 self.left_cut = false;
             }
             self.syls.drain(..k);
+            self.shift_held(k);
             self.cursor = self.cursor.saturating_sub(k);
             self.fixed.retain_mut(|f| {
                 if f.end <= k || f.start < k {

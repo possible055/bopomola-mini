@@ -1,8 +1,10 @@
 use super::{K, N, Packet};
-use crate::mmap::{MapError, Mapped, StagedMapped};
+use crate::block_cache::BlockFile;
+use crate::mmap::MapError;
+use crate::storage::backing::{AssetMode, MappedBytes, StagedBytes};
 use crate::storage::sha256::{Sha256, sha256};
 use crate::tinylm::weights::{Matrix, SjtlBytes, Weights};
-use crate::tinylm::{BackendFallback, TinyLm};
+use crate::tinylm::{BackendFallback, TinyLm, TinyLmError, cancel, trace};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::ops::Range;
@@ -90,6 +92,7 @@ impl Section {
 }
 
 struct Layout {
+    mode: AssetMode,
     header: Vec<u8>,
     sections: Vec<Section>,
     size: usize,
@@ -116,10 +119,11 @@ impl Layout {
             first += count;
         }
         header.resize(header.len().next_multiple_of(32), 0);
-        Some(Self { size: header.len() + SIZE * first, header, sections })
+        let mode = if model.raw.is_file() { AssetMode::MemoryFirst } else { AssetMode::SpeedFirst };
+        Some(Self { mode, size: header.len() + SIZE * first, header, sections })
     }
 
-    fn open_checked(&self, path: &Path) -> Option<StagedMapped> {
+    fn open_checked(&self, path: &Path) -> Option<StagedBytes> {
         let meta = retry_sharing(|| fs::symlink_metadata(path)).ok()?;
         if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
             return None;
@@ -127,7 +131,7 @@ impl Layout {
         let mut map = None;
         for delay in RETRY_MS.into_iter().map(Some).chain(std::iter::once(None)) {
             // SAFETY: the read-only mapping excludes writers. Cache publication uses rename, never in-place edits.
-            match unsafe { StagedMapped::open_bounded(path, Some(self.size as u64)) } {
+            match unsafe { StagedBytes::open_staged_mode(path, Some(self.size as u64), self.mode) } {
                 Ok(m) => {
                     map = Some(m);
                     break;
@@ -144,12 +148,15 @@ impl Layout {
         (map.len() == self.size && map.starts_with(&self.header)).then_some(map)
     }
 
-    fn seal_aligned(&self, map: StagedMapped) -> Option<Mapped> {
-        let map = map.seal();
-        map[self.header.len()..].as_ptr().cast::<Packet>().is_aligned().then_some(map)
+    fn seal_aligned(&self, map: StagedBytes) -> Option<BlockFile> {
+        if !map[self.header.len()..].as_ptr().cast::<Packet>().is_aligned() {
+            return None;
+        }
+        let MappedBytes::Cached(file) = map.into_cached() else { unreachable!() };
+        Some(file)
     }
 
-    fn verify(&self, path: &Path, bytes: &[u8]) -> Option<Mapped> {
+    fn verify(&self, path: &Path, bytes: &[u8]) -> Option<BlockFile> {
         let map = self.open_checked(path)?;
         let mut packets = map[self.header.len()..].chunks_exact(SIZE);
         for (index, section) in self.sections.iter().enumerate() {
@@ -165,7 +172,7 @@ impl Layout {
         self.seal_aligned(map)
     }
 
-    fn verify_digest(&self, path: &Path, expected: &[u8; 32]) -> Option<Mapped> {
+    fn verify_digest(&self, path: &Path, expected: &[u8; 32]) -> Option<BlockFile> {
         let map = self.open_checked(path)?;
         if &sha256(&map) != expected {
             return None;
@@ -183,7 +190,7 @@ impl Layout {
 }
 
 pub(super) struct Cache {
-    map: Mapped,
+    file: BlockFile,
     start: usize,
     sections: Vec<Section>,
 }
@@ -203,30 +210,87 @@ impl Cache {
                 &tmp[..]
             }
         };
-        let map = if let Some(map) = layout.verify(&path, bytes) {
+        let file = if let Some(map) = layout.verify(&path, bytes) {
             map
         } else {
             publish(&layout, &path, bytes).map_err(|_| CacheUnavailable)?
         };
-        Ok(Self { map, start: layout.header.len(), sections: layout.sections })
+        Ok(Self { file, start: layout.header.len(), sections: layout.sections })
     }
 
-    fn packets(&self, section: &Section) -> &[Packet] {
-        let data = &self.map[self.start..];
+    fn mapped(&self, section: &Section) -> Option<&[Packet]> {
+        let data = &self.file.mapped_slice()?[self.start..];
         // SAFETY: verified size and alignment on the same mapping. All integer vector bit patterns are valid.
         let packets = unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<Packet>(), data.len() / SIZE) };
-        &packets[section.range()]
+        Some(&packets[section.range()])
     }
 
-    pub(super) fn linear(&self, at: usize) -> &[Packet] {
-        let sections = &self.sections[1..];
+    fn read(&self, first: usize, dst: &mut [Packet]) -> Result<(), TinyLmError> {
+        cancel::check()?;
+        // SAFETY: Packet has no padding (SIZE assertion); all integer vector bit patterns are valid.
+        let bytes = unsafe { std::slice::from_raw_parts_mut(dst.as_mut_ptr().cast::<u8>(), size_of_val(dst)) };
+        self.file.try_read_direct_exact_at(self.start + first * SIZE, bytes).map_err(|_| TinyLmError::Io)
+    }
+}
+
+const BUFFER_PACKETS: usize = 512;
+
+impl super::Packed {
+    pub(in crate::tinylm) fn with_linear(
+        &self,
+        model: &TinyLm,
+        at: usize,
+        run: impl FnOnce(&[Packet]) -> Result<(), TinyLmError>,
+    ) -> Result<(), TinyLmError> {
+        let sections = &self.cache.sections[1..];
         let i = sections.binary_search_by_key(&at, |s| s.source).expect("matrix in model");
-        self.packets(&sections[i])
+        let section = &sections[i];
+        if let Some(packets) = self.cache.mapped(section) {
+            return run(packets);
+        }
+        let mut loan = model.borrow_weight_scratch();
+        let buf = &mut loan.as_mut().packets[..section.count];
+        let t = trace::start();
+        self.cache.read(section.first, buf)?;
+        trace::record(|st| {
+            st.linear_q8_read_us += trace::elapsed_us(t);
+            st.linear_q8_read_bytes += size_of_val(buf) as u64;
+        });
+        run(buf)
     }
 
-    pub(super) fn head(&self) -> &[Packet] {
-        self.packets(&self.sections[0])
+    pub(in crate::tinylm) fn for_each_head(
+        &self,
+        model: &TinyLm,
+        mut run: impl FnMut(usize, &[Packet]) -> Result<(), TinyLmError>,
+    ) -> Result<(), TinyLmError> {
+        let section = &self.cache.sections[0];
+        if let Some(packets) = self.cache.mapped(section) {
+            return run(0, packets);
+        }
+        let mut loan = model.borrow_weight_scratch();
+        let cols = section.n.div_ceil(N);
+        let per = BUFFER_PACKETS / 4;
+        for col in (0..cols).step_by(per) {
+            let count = per.min(cols - col);
+            let buf = &mut loan.as_mut().packets[..4 * count];
+            let t = trace::start();
+            for (p, part) in buf.chunks_exact_mut(count).enumerate() {
+                self.cache.read(section.first + p * cols + col, part)?;
+            }
+            trace::record(|st| {
+                st.logits_q8_read_us += trace::elapsed_us(t);
+                st.logits_q8_read_bytes += size_of_val(buf) as u64;
+            });
+            run(col * N, buf)?;
+        }
+        Ok(())
     }
+}
+
+pub(in crate::tinylm) fn packet_buffer() -> Box<[Packet]> {
+    // SAFETY: Packet contains only integer vectors, for which all-zero bits are valid.
+    vec![unsafe { std::mem::zeroed() }; BUFFER_PACKETS].into_boxed_slice()
 }
 
 struct HashWriter<'a, W> {
@@ -245,7 +309,7 @@ impl<W: Write> Write for HashWriter<'_, W> {
     }
 }
 
-fn publish(layout: &Layout, path: &Path, bytes: &[u8]) -> io::Result<Mapped> {
+fn publish(layout: &Layout, path: &Path, bytes: &[u8]) -> io::Result<BlockFile> {
     static PUBLISH_LOCK: Mutex<()> = Mutex::new(());
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let _guard = PUBLISH_LOCK.lock().unwrap_or_else(|e| e.into_inner());

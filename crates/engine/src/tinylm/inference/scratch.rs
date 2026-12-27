@@ -2,6 +2,7 @@
 use crate::tinylm::inference::prefix::prefix_kv_counter;
 use crate::tinylm::load::TinyLm;
 
+#[derive(Default)]
 pub(in crate::tinylm) struct ScratchBuf {
     pub(in crate::tinylm) storage: Vec<f32>,
     pub(in crate::tinylm) len: usize,
@@ -66,6 +67,7 @@ impl std::ops::DerefMut for ScratchBuf {
 /// `docs/spec/privacy.md` §5.2).
 ///
 /// The high-water mark is retained between calls. Do not derive Debug for input-bearing scratch data.
+#[derive(Default)]
 pub(in crate::tinylm) struct Scratch {
     pub(in crate::tinylm) x: ScratchBuf,
     pub(in crate::tinylm) ln: ScratchBuf,
@@ -184,27 +186,6 @@ pub(in crate::tinylm) fn mul_checked(a: usize, b: usize) -> usize {
 
 pub(in crate::tinylm) fn ensure_len(buf: &mut ScratchBuf, need: usize) -> &mut [f32] {
     buf.ensure_len(need)
-}
-
-impl Scratch {
-    pub(in crate::tinylm) fn new(d: usize, ctx: usize, v: usize) -> Self {
-        // Reserve one sequence. Shared prefixes need fewer rows than a padded batch; grow for wider trees.
-        let score_rows = ctx.checked_sub(1);
-        let x_cap = ctx.checked_mul(d);
-        let rows_cap = score_rows.and_then(|r| r.checked_mul(d));
-        let big_hidden_cap = x_cap.and_then(|rd| rd.checked_mul(12));
-        let big_logits_cap = score_rows.and_then(|r| r.checked_mul(v));
-        let big_cap = big_hidden_cap.zip(big_logits_cap).map(|(a, b)| a.max(b));
-        Self {
-            x: ScratchBuf::with_capacity(x_cap),
-            ln: ScratchBuf::with_capacity(x_cap),
-            proj: ScratchBuf::with_capacity(x_cap),
-            rows: ScratchBuf::with_capacity(rows_cap),
-            big: ScratchBuf::with_capacity(big_cap),
-            kv: ScratchBuf::with_capacity(None),
-            pred: None,
-        }
-    }
 }
 
 /// docs/spec/prediction.md §3.3 step 8: one rerank job counted in its model's `rerank_pending` from the moment it is made until it has run (`release`),
@@ -339,6 +320,7 @@ impl Drop for ScratchLoan<'_> {
 }
 
 /// Growable `u8` scratch buffer for streaming read-only Q8 model weights (`SEC-3B-05`).
+#[derive(Default)]
 pub(in crate::tinylm) struct ScratchBufU8 {
     buf: Vec<u8>,
 }
@@ -365,17 +347,31 @@ impl ScratchBufU8 {
 pub(in crate::tinylm) const Q8_TILE_ROWS: usize = 128;
 
 /// Reusable per-model weight streaming working memory (`docs/spec/privacy.md` §5.2, `SEC-3B-01`, `SEC-3B-05`).
+#[derive(Default)]
 pub(in crate::tinylm) struct WeightScratch {
+    #[cfg(target_arch = "x86_64")]
+    pub(in crate::tinylm) packets: Box<[crate::tinylm::compute::int8::Packet]>,
     pub(in crate::tinylm) q_buf: ScratchBufU8,
     pub(in crate::tinylm) f32_tile: ScratchBuf,
 }
 
 impl WeightScratch {
-    pub(in crate::tinylm) fn new(d: usize, onednn: bool) -> Self {
-        let mat_elems = d.checked_mul(d).and_then(|dd| dd.checked_mul(4));
-        let extra = if onednn { 2 * crate::tinylm::compute::onednn::LINEAR_PAD } else { 0 };
+    pub(in crate::tinylm) fn new(model: &TinyLm) -> Self {
+        #[cfg(target_arch = "x86_64")]
+        if model.logits_backend() == crate::tinylm::Backend::Int8 {
+            return Self { packets: crate::tinylm::compute::int8::packet_buffer(), ..Self::default() };
+        }
+        let d = model.d;
+        let mat_elems =
+            if model.raw.mapped().is_some() { None } else { d.checked_mul(d).and_then(|dd| dd.checked_mul(4)) };
+        let extra = if model.runtime.onednn().is_some() { 2 * crate::tinylm::compute::onednn::LINEAR_PAD } else { 0 };
         let tile_elems = d.checked_mul(4).and_then(|n| n.checked_add(extra)).and_then(|n| n.checked_mul(Q8_TILE_ROWS));
-        Self { q_buf: ScratchBufU8::with_capacity(mat_elems), f32_tile: ScratchBuf::with_exact_capacity(tile_elems) }
+        Self {
+            #[cfg(target_arch = "x86_64")]
+            packets: Box::default(),
+            q_buf: ScratchBufU8::with_capacity(mat_elems),
+            f32_tile: ScratchBuf::with_exact_capacity(tile_elems),
+        }
     }
 }
 
@@ -421,7 +417,7 @@ impl WeightScratchSlot {
     pub(in crate::tinylm) fn poison_for_test(&self) {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut g = self.cell.lock().unwrap();
-            *g = Some(WeightScratch::new(64, false));
+            *g = Some(WeightScratch::default());
             panic!("synthetic weight_scratch poison");
         }));
     }

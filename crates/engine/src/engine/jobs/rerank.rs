@@ -375,7 +375,7 @@ impl Engine {
     /// docs/spec/semantic-rerank.md §6.4: puts the chosen paths into the composition and returns the new output. `None` (nothing changes) when the
     /// result is stale (another decode since the job, docs/spec/semantic-rerank.md §6.2), `path` no longer holds the words the job was
     /// made from at every stretch (e.g. the same job's other result was applied), the candidate window is open, the
-    /// prediction row is entered (defer until cancellation), or every stretch kept its first path. Syllables, cursor, fixed words and the candidate window
+    /// prediction row is entered (defer until cancellation), or every stretch kept its first path and the screen shows it (`Held`). Syllables, cursor, fixed words and the candidate window
     /// are not touched; the prediction row is recomputed only when one is showing (a row the key rules cleared stays cleared).
     pub fn apply_rerank(&mut self, r: RerankResult) -> Result<Option<Output>, EngineError> {
         let cands_ok = self.punct_popup.is_none()
@@ -387,7 +387,11 @@ impl Engine {
                 Layout::Pinyin => self.pinyin.sel == 0 && self.pinyin.has_cands(),
                 _ => self.cands.is_none(),
             };
-        if r.generation != self.generation || !cands_ok {
+        if r.generation != self.generation {
+            return Ok(None);
+        }
+        if !cands_ok {
+            self.held.texts = None;
             return Ok(None);
         }
         if let Some(preview) = &mut self.pred_preview {
@@ -397,12 +401,13 @@ impl Engine {
         let holds = |c: &Choice| {
             self.path.get(c.at..c.at + c.expect.len()).is_some_and(|ws| ws.iter().map(|w| &w.word).eq(c.expect.iter()))
         };
+        let held = self.held.texts.take().is_some();
         if !r.choices.iter().all(holds) {
-            return Ok(None);
+            return if held { self.handled().map(Some) } else { Ok(None) };
         }
         let changes: Vec<Choice> = r.choices.into_iter().filter(|c| c.pick != c.shown).collect();
         if changes.is_empty() {
-            return Ok(None);
+            return if held { self.handled().map(Some) } else { Ok(None) };
         }
         let flypy_pick = self.flypy.rerank_readings.get(changes[0].pick).cloned();
         let pinyin_pick = changes[0].pick;

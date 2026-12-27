@@ -1,8 +1,5 @@
 use crate::com::service::TextService;
-use bopomola_protocol::{
-    APP_CHAT_CHAT, APP_CHAT_HIDDEN, ClientConfig, LEARNING_STATUS_CANNOT_SAVE, LEARNING_STATUS_UNAVAILABLE, MenuAction,
-    PACK_ACG, PACK_ACGMEME, PACK_ASTRO, PACK_BEAUTY, PACK_IT, PACK_LEGAL, PACK_MEDICAL, PACK_MEME, PACK_QUOTES,
-};
+use bopomola_protocol::{ClientConfig, LEARNING_STATUS_CANNOT_SAVE, LEARNING_STATUS_UNAVAILABLE, MenuAction};
 use std::cell::Cell;
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
@@ -22,11 +19,9 @@ pub const INVALID_COOKIE: u32 = u32::MAX;
 /// Maximum simultaneous `ITfLangBarItemSink` advisees per `LangBarButton` (WIN-W12 S8).
 pub const MAX_SINKS: usize = 16;
 
-/// Non-clickable status/header menu IDs (outside `MenuCmd`, always ignored by `MenuCmd::from_id`).
+/// Non-clickable status menu IDs (outside `MenuCmd`, always ignored by `MenuCmd::from_id`).
 const ID_STATUS_LEARNING_PAUSED: u32 = 201;
-pub(super) const ID_HEADER_LOADED_PACKS: u32 = 202;
 const ID_STATUS_CANNOT_SAVE: u32 = 203;
-pub(super) const ID_PACK_BASE: u32 = 210;
 
 /// Pure language-bar registration gate (WIN-W12 S6):
 /// rejects Session 0, service accounts, `integrity >= SYSTEM_RID`, or callers ineligible to connect.
@@ -35,23 +30,15 @@ pub const fn may_register_langbar(session: u32, is_service_account: bool, integr
 }
 
 /// Closed command-ID mapping for native TSF `ITfMenu` items (WIN-W12 S8).
-/// Headers, separators, disabled status rows, pack names, and unknown IDs map to `None`.
+/// Separators, disabled status rows, and unknown IDs map to `None`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(test, derive(Debug))]
 #[repr(u32)]
 pub enum MenuCmd {
-    LayoutStandard = 101,
-    LayoutEten = 102,
-    ToggleDemoteSensitive = 103,
     TogglePrediction = 104,
-    ToggleAbbreviation = 105,
     ToggleEnglish = 106,
     ToggleRerank = 107,
-    ToggleThisAppChat = 108,
     OpenSettings = 110,
-    OpenClearLearning = 111,
-    LayoutFlypy = 112,
-    LayoutPinyin = 113,
     ToggleSimplifiedOutput = 114,
 }
 
@@ -62,18 +49,10 @@ impl MenuCmd {
 
     pub const fn from_id(id: u32) -> Option<Self> {
         match id {
-            101 => Some(Self::LayoutStandard),
-            102 => Some(Self::LayoutEten),
-            103 => Some(Self::ToggleDemoteSensitive),
             104 => Some(Self::TogglePrediction),
-            105 => Some(Self::ToggleAbbreviation),
             106 => Some(Self::ToggleEnglish),
             107 => Some(Self::ToggleRerank),
-            108 => Some(Self::ToggleThisAppChat),
             110 => Some(Self::OpenSettings),
-            111 => Some(Self::OpenClearLearning),
-            112 => Some(Self::LayoutFlypy),
-            113 => Some(Self::LayoutPinyin),
             114 => Some(Self::ToggleSimplifiedOutput),
             _ => None,
         }
@@ -81,18 +60,10 @@ impl MenuCmd {
 
     pub const fn to_proto_action(self) -> MenuAction {
         match self {
-            Self::LayoutStandard => MenuAction::SetLayoutStandard,
-            Self::LayoutEten => MenuAction::SetLayoutEten,
-            Self::LayoutFlypy => MenuAction::SetLayoutFlypy,
-            Self::LayoutPinyin => MenuAction::SetLayoutPinyin,
-            Self::ToggleDemoteSensitive => MenuAction::ToggleDemoteSensitive,
             Self::TogglePrediction => MenuAction::TogglePrediction,
-            Self::ToggleAbbreviation => MenuAction::ToggleAbbreviation,
             Self::ToggleEnglish => MenuAction::ToggleEnglish,
             Self::ToggleRerank => MenuAction::ToggleRerank,
-            Self::ToggleThisAppChat => MenuAction::ToggleThisAppChat,
             Self::OpenSettings => MenuAction::OpenSettings,
-            Self::OpenClearLearning => MenuAction::OpenClearLearning,
             Self::ToggleSimplifiedOutput => MenuAction::ToggleSimplifiedOutput,
         }
     }
@@ -122,23 +93,9 @@ pub enum MenuEntry {
     Item { id: u32, label: String, checked: bool, enabled: bool },
 }
 
-/// Fixed display order of the 9 word packs for Item 9 (WIN-W12 §1.2), matching macOS `Learning.swift`.
-/// Menu ids are `ID_PACK_BASE + index` = `210..=218`, all outside `MenuCmd::from_id`.
-pub const PACK_MENU_ORDER: [(u32, &str); 9] = [
-    (PACK_ACG, "動漫與遊戲詞"),
-    (PACK_QUOTES, "經典台詞"),
-    (PACK_IT, "資訊與 AI 詞"),
-    (PACK_BEAUTY, "美妝與保養詞"),
-    (PACK_MEME, "迷因與實況用語"),
-    (PACK_MEDICAL, "醫學與藥品詞"),
-    (PACK_LEGAL, "法律與法規詞"),
-    (PACK_ASTRO, "命理與占星詞"),
-    (PACK_ACGMEME, "動畫迷因台詞"),
-];
-
 /// Builds the exact ordered native TSF right-click menu entries from `ClientConfig` and `MenuInputs` (WIN-W12 §1.2).
 pub fn build_menu_spec(cfg: &ClientConfig, inp: MenuInputs) -> Vec<MenuEntry> {
-    let mut items = Vec::with_capacity(20);
+    let mut items = Vec::with_capacity(8);
     let act = inp.may_menu_action;
 
     match inp.learning_pause {
@@ -158,45 +115,17 @@ pub fn build_menu_spec(cfg: &ClientConfig, inp: MenuInputs) -> Vec<MenuEntry> {
     }
 
     items.push(MenuEntry::Item {
-        id: MenuCmd::LayoutStandard.id(),
-        label: "標準鍵盤".to_owned(),
-        checked: cfg.layout == 0,
-        enabled: act,
-    });
-
-    items.push(MenuEntry::Item {
-        id: MenuCmd::LayoutEten.id(),
-        label: "倚天鍵盤".to_owned(),
-        checked: cfg.layout == 1,
-        enabled: act,
-    });
-
-    items.push(MenuEntry::Item {
-        id: MenuCmd::LayoutFlypy.id(),
-        label: "雙拼".to_owned(),
-        checked: cfg.layout == 2,
-        enabled: act,
-    });
-
-    items.push(MenuEntry::Item {
-        id: MenuCmd::LayoutPinyin.id(),
-        label: "漢語拼音".to_owned(),
-        checked: cfg.layout == 3,
-        enabled: act,
-    });
-
-    items.push(MenuEntry::Item {
         id: MenuCmd::ToggleSimplifiedOutput.id(),
-        label: "簡體中文輸出".to_owned(),
+        label: "簡中輸出\tCtrl+Alt+G".to_owned(),
         checked: cfg.simplified_output,
         enabled: act,
     });
 
     items.push(MenuEntry::Item {
-        id: MenuCmd::ToggleDemoteSensitive.id(),
-        label: "避免把敏感字詞排在前面".to_owned(),
-        checked: cfg.demote_sensitive,
-        enabled: act,
+        id: MenuCmd::ToggleEnglish.id(),
+        label: "中英混打".to_owned(),
+        checked: cfg.english,
+        enabled: act && matches!(cfg.layout, 0 | 2),
     });
 
     items.push(MenuEntry::Item {
@@ -207,71 +136,16 @@ pub fn build_menu_spec(cfg: &ClientConfig, inp: MenuInputs) -> Vec<MenuEntry> {
     });
 
     items.push(MenuEntry::Item {
-        id: MenuCmd::ToggleAbbreviation.id(),
-        label: "可省略韻母".to_owned(),
-        checked: cfg.abbreviation,
-        enabled: act && cfg.prediction && !matches!(cfg.layout, 2 | 3),
-    });
-
-    items.push(MenuEntry::Item {
-        id: MenuCmd::ToggleEnglish.id(),
-        label: "中英混打（實驗）".to_owned(),
-        checked: cfg.english,
-        enabled: act && matches!(cfg.layout, 0 | 2),
-    });
-
-    items.push(MenuEntry::Item {
         id: MenuCmd::ToggleRerank.id(),
         label: "語意校正".to_owned(),
         checked: cfg.rerank,
         enabled: act && cfg.demote_sensitive && cfg.rerank_levels_mask != 0,
     });
 
-    if PACK_MENU_ORDER.iter().any(|&(bit, _)| (cfg.loaded_packs_mask & bit) != 0) {
-        items.push(MenuEntry::Separator);
-        items.push(MenuEntry::Item {
-            id: ID_HEADER_LOADED_PACKS,
-            label: "已開啟的詞包".to_owned(),
-            checked: false,
-            enabled: false,
-        });
-        for (idx, &(bit, name)) in PACK_MENU_ORDER.iter().enumerate() {
-            if (cfg.loaded_packs_mask & bit) != 0 {
-                items.push(MenuEntry::Item {
-                    id: ID_PACK_BASE + idx as u32,
-                    label: name.to_owned(),
-                    checked: false,
-                    enabled: false,
-                });
-            }
-        }
-        items.push(MenuEntry::Separator);
-    }
-
-    if cfg.app_chat_state != APP_CHAT_HIDDEN {
-        let checked = match cfg.profile_mode {
-            1 => true,
-            2 => false,
-            _ => cfg.app_chat_state == APP_CHAT_CHAT,
-        };
-        items.push(MenuEntry::Item {
-            id: MenuCmd::ToggleThisAppChat.id(),
-            label: "這個 App 用聊天設定".to_owned(),
-            checked,
-            enabled: act && cfg.profile_mode == 0,
-        });
-    }
-
+    items.push(MenuEntry::Separator);
     items.push(MenuEntry::Item {
         id: MenuCmd::OpenSettings.id(),
         label: "善解 Mini 設定…".to_owned(),
-        checked: false,
-        enabled: act,
-    });
-
-    items.push(MenuEntry::Item {
-        id: MenuCmd::OpenClearLearning.id(),
-        label: "清除選字記憶…".to_owned(),
         checked: false,
         enabled: act,
     });

@@ -1,3 +1,4 @@
+use super::held::{kept_path, syllable_texts};
 use super::state::{LmState, PathWord};
 use crate::assets::stretch_broken_curated;
 use crate::colloquial;
@@ -122,6 +123,8 @@ impl Engine {
             (Vec::new(), 0)
         };
         let mut reused_rerank = false;
+        let screen = self.screen_texts();
+        let mut held = Vec::new();
         let (mut out, mut path) = (String::new(), Vec::new());
         // docs/spec/semantic-rerank.md §6.1: alpha and tau hold only for the scores with the demotion table on.
         let jobs = self.jobs_on();
@@ -361,7 +364,8 @@ impl Engine {
                         shown: 0,
                         gap: gap_text,
                     };
-                    if display_idx != 0
+                    let mut kept = kept_path(screen.get(start..stop.min(screen.len())).unwrap_or_default(), &top);
+                    if (display_idx != 0 || kept != 0)
                         && rerank_model.as_ref().is_some_and(|(model, params, colloquial)| {
                             stretch_is_confident_noop(
                                 &stretch,
@@ -374,6 +378,11 @@ impl Engine {
                     {
                         display_idx = 0;
                         shown_words = None;
+                        kept = 0;
+                    }
+                    if kept != display_idx {
+                        let texts = top[kept].1.iter().flat_map(|w| syllable_texts(&w.0, w.3)).map(str::to_string);
+                        held.push((start, texts.collect()));
                     }
                     stretch.shown = display_idx;
                     reused_rerank |= display_idx != 0;
@@ -418,6 +427,7 @@ impl Engine {
         self.display = out;
         self.path = path;
         self.prev_reranked = reused_rerank;
+        self.held.syls.clone_from(&self.syls);
         self.mixed_sync();
         if let (false, Some((model, params, colloquial))) = (stretches.is_empty(), rerank_model) {
             // `left_full` holds at most this model's L characters: it is cleared whenever the model changes (`set_tinylm`).
@@ -441,6 +451,7 @@ impl Engine {
                 stretches,
                 pending,
             });
+            self.hold(held);
         }
         Ok(())
     }

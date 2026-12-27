@@ -1,10 +1,5 @@
-//! English or Zhuyin at the closing key of a syllable (docs/spec/english-mixed.md §16): the count table `english.tsv` and the two scores
-//! the engine compares at a decision point. A port of reference/proto/english_score.py (`Table`); Python is the baseline and
-//! `core/tests/engine_auto_english.rs` compares `lp_e` bit for bit. Every sum is a plain left-to-right float sum in the order written here.
+pub mod binary;
 
-/// The shipping cell of the grid theta in {1, 2, 3} by kappa in {1, 1.5, 2} by kappa_dup in {0, 3} (docs/spec/english-mixed.md §16.4): the cell
-/// the registered rule picked (every cell was feasible; this one has the highest English first-place rate on the tuning probe).
-/// The mark of an `E` row's optional fourth field (docs/spec/english-mixed.md §16.5).
 pub const NO_PREDICT: &str = "nopredict";
 pub const THETA: f64 = 1.0;
 pub const KAPPA: f64 = 2.0;
@@ -44,14 +39,21 @@ pub fn valid(e: &str) -> bool {
         && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
 }
 
-/// The count table (docs/spec/english-mixed.md §16.5). Absent or malformed means the feature is off: `parse` returns `None` and says nothing else.
-///
-/// Every key lives once in `arena`; each section is a flat array sorted by key and read by binary search (see `DigitTable`). A repeated `D` or `L` row
-/// keeps its last value; a repeated `E` or `G` row makes the table malformed.
 pub struct AutoTable {
     t: u64,
     n: u64,
     a: u64,
+    l: [u64; MAX_LEN + 1],
+    sum_l: u64,
+    rows: Rows,
+}
+
+enum Rows {
+    Text(TextRows),
+    Binary(Box<binary::BinaryRows>),
+}
+
+struct TextRows {
     arena: Box<str>,
     d: Box<[(Span, u64, u64)]>,
     /// (word, count, marked `nopredict`): packed into 16 bytes (`ERow`, H3 / `SEC-3A-09`).
@@ -60,9 +62,6 @@ pub struct AutoTable {
     /// G(xyz) and G(xy.), over `^`, the letters and `$`.
     g3: Box<[([u8; 3], u64)]>,
     g2: Box<[([u8; 2], u64)]>,
-    /// L(n) for n in UNSEEN_MIN..=MAX_LEN (other indices stay 0) and their sum.
-    l: [u64; MAX_LEN + 1],
-    sum_l: u64,
 }
 
 /// Packed `E` table row (16 bytes, zero alignment padding waste; H3 / `SEC-3A-09`).
@@ -128,18 +127,27 @@ impl AutoCounts {
     }
 }
 
+fn valid_trigram(g: [u8; 3]) -> bool {
+    let ok = |c: u8, extra: u8| c.is_ascii_lowercase() || c == extra;
+    ok(g[0], b'^') && ok(g[1], b'^') && ok(g[2], b'$')
+}
+
 impl AutoTable {
-    /// The heap bytes of each section (`core_size` prints them): the arena, then every array as length × element size; and the row counts.
+    fn text_rows(&self) -> &TextRows {
+        let Rows::Text(rows) = &self.rows else { unreachable!("expected a parsed TSV") };
+        rows
+    }
+
     #[cfg(test)]
     pub(crate) fn field_bytes(&self) -> Vec<(&'static str, usize, usize)> {
-        // The element size from the array itself, so a field whose type changes cannot be counted at its old size.
         use std::mem::size_of_val;
+        let rows = self.text_rows();
         vec![
-            ("arena", self.arena.len(), self.arena.len()),
-            ("d", size_of_val(&*self.d), self.d.len()),
-            ("e", size_of_val(&*self.e), self.e.len()),
-            ("g3", size_of_val(&*self.g3), self.g3.len()),
-            ("g2", size_of_val(&*self.g2), self.g2.len()),
+            ("arena", rows.arena.len(), rows.arena.len()),
+            ("d", size_of_val(&*rows.d), rows.d.len()),
+            ("e", size_of_val(&*rows.e), rows.e.len()),
+            ("g3", size_of_val(&*rows.g3), rows.g3.len()),
+            ("g2", size_of_val(&*rows.g2), rows.g2.len()),
         ]
     }
 
@@ -234,8 +242,7 @@ impl AutoTable {
                 }
                 "G" => {
                     let g: [u8; 3] = f1?.as_bytes().try_into().ok()?;
-                    let ok = |c: u8, extra: u8| c.is_ascii_lowercase() || c == extra;
-                    if !(ok(g[0], b'^') && ok(g[1], b'^') && ok(g[2], b'$')) {
+                    if !valid_trigram(g) {
                         return None;
                     }
                     g3.push((g, num(f2)?));
@@ -298,16 +305,20 @@ impl AutoTable {
             t,
             n,
             a,
-            arena: arena.into_boxed_str(),
-            d: d.into_boxed_slice(),
-            e: e.into_boxed_slice(),
-            g3: g3.into_boxed_slice(),
-            g2: g2.into_boxed_slice(),
+            rows: Rows::Text(TextRows {
+                arena: arena.into_boxed_str(),
+                d: d.into_boxed_slice(),
+                e: e.into_boxed_slice(),
+                g3: g3.into_boxed_slice(),
+                g2: g2.into_boxed_slice(),
+            }),
             l,
             sum_l,
         })
     }
+}
 
+impl TextRows {
     fn s(&self, sp: Span) -> &str {
         &self.arena[sp.off as usize..sp.off as usize + sp.len as usize]
     }
@@ -316,13 +327,25 @@ impl AutoTable {
     fn find<'a, T>(&self, rows: &'a [T], span: impl Fn(&T) -> Span, key: &str) -> Option<&'a T> {
         rows.binary_search_by(|r| self.s(span(r)).cmp(key)).ok().map(|i| &rows[i])
     }
+}
 
-    /// (N(C->E) + beta P(E)) / (N(C) + beta), P(E) = N(E) / T; no D row for `ctx`: P(E).
+impl AutoTable {
+    fn word_count(&self, word: &str) -> Option<u64> {
+        match &self.rows {
+            Rows::Text(r) => r.find(&r.e, |row| row.span(), word).map(|row| row.count),
+            Rows::Binary(r) => r.word_count(word),
+        }
+    }
+
     pub fn p_e_given(&self, ctx: &str) -> f64 {
         let p = self.n as f64 / self.t as f64;
-        match self.find(&self.d, |r| r.0, ctx) {
+        let counts = match &self.rows {
+            Rows::Text(r) => r.find(&r.d, |row| row.0, ctx).map(|&(_, a, b)| (a, b)),
+            Rows::Binary(r) => r.context(ctx),
+        };
+        match counts {
             None => p,
-            Some(&(_, a, b)) => (a as f64 + BETA * p) / (b as f64 + BETA),
+            Some((a, b)) => (a as f64 + BETA * p) / (b as f64 + BETA),
         }
     }
 
@@ -331,9 +354,14 @@ impl AutoTable {
         let mut lp = ((self.l[e.len()] as f64 + 1.0) / (self.sum_l as f64 + (MAX_LEN - UNSEEN_MIN + 1) as f64)).log10();
         let (mut x, mut y) = (b'^', b'^');
         for &z in e.iter().chain(std::iter::once(&b'$')) {
-            let g3 = self.g3.binary_search_by_key(&[x, y, z], |r| r.0).ok().map_or(0, |i| self.g3[i].1) as f64;
-            let g2 = self.g2.binary_search_by_key(&[x, y], |r| r.0).ok().map_or(0, |i| self.g2[i].1) as f64;
-            lp += ((g3 + TRI_ADD) / (g2 + TRI_ADD * TRI_KINDS)).log10();
+            let (g3, g2) = match &self.rows {
+                Rows::Text(r) => (
+                    r.g3.binary_search_by_key(&[x, y, z], |row| row.0).ok().map_or(0, |i| r.g3[i].1),
+                    r.g2.binary_search_by_key(&[x, y], |row| row.0).ok().map_or(0, |i| r.g2[i].1),
+                ),
+                Rows::Binary(r) => r.grams([x, y, z]),
+            };
+            lp += ((g3 as f64 + TRI_ADD) / (g2 as f64 + TRI_ADD * TRI_KINDS)).log10();
             (x, y) = (y, z);
         }
         lp
@@ -343,8 +371,8 @@ impl AutoTable {
     /// anything else (shorter, or with a digit) is minus infinity.
     pub fn lp_word(&self, e: &str) -> f64 {
         let den = self.n as f64 + self.a as f64;
-        if let Some(row) = self.find(&self.e, |r| r.span(), e) {
-            return (row.count as f64 / den).log10();
+        if let Some(count) = self.word_count(e) {
+            return (count as f64 / den).log10();
         }
         let b = e.as_bytes();
         if b.len() < UNSEEN_MIN || b.len() > MAX_LEN || !b.iter().all(u8::is_ascii_lowercase) || self.a == 0 {
@@ -360,17 +388,37 @@ impl AutoTable {
 
     /// Whether the table has an `E` row for `e` (tools: "not in the table").
     pub fn has(&self, e: &str) -> bool {
-        self.find(&self.e, |r| r.span(), e).is_some()
+        self.word_count(e).is_some()
     }
 
-    /// Every `E` row: the word and its count (docs/spec/prediction.md §3.5: the English completions of an open run).
+    pub(crate) fn word_capacity(&self) -> (usize, usize) {
+        match &self.rows {
+            Rows::Text(r) => (r.e.len(), r.e.iter().map(|row| usize::from(row.len)).sum()),
+            Rows::Binary(r) => r.word_capacity(),
+        }
+    }
+
+    pub(crate) fn for_each_word(&self, mut visit: impl FnMut(&str, u64, bool)) {
+        match &self.rows {
+            Rows::Text(r) => {
+                for row in &r.e {
+                    visit(r.s(row.span()), row.count, row.nopredict);
+                }
+            }
+            Rows::Binary(r) => r.for_each_word(visit),
+        }
+    }
+
+    #[cfg(test)]
     pub fn words(&self) -> impl Iterator<Item = (&str, u64)> {
-        self.e.iter().map(|r| (self.s(r.span()), r.count))
+        let rows = self.text_rows();
+        rows.e.iter().map(|r| (rows.s(r.span()), r.count))
     }
 
-    /// The words marked `nopredict` (docs/spec/prediction.md §3.5: left out of the English completions; typing and the auto decision ignore it).
+    #[cfg(test)]
     pub fn no_predict_words(&self) -> impl Iterator<Item = &str> {
-        self.e.iter().filter(|r| r.nopredict).map(|r| self.s(r.span()))
+        let rows = self.text_rows();
+        rows.e.iter().filter(|r| r.nopredict).map(|r| rows.s(r.span()))
     }
 }
 
@@ -473,7 +521,8 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(t.p_e_given("a").to_bits(), ((3.0 + 0.1) / 5.0f64).to_bits());
-        assert_eq!((t.sum_l, t.g2.len(), t.g2[0].1), (8, 1, 5), "G rows of one (x, y) pair add up in `g2`");
+        let g2 = &t.text_rows().g2;
+        assert_eq!((t.sum_l, g2.len(), g2[0].1), (8, 1, 5), "G rows of one (x, y) pair add up in `g2`");
         assert!(AutoTable::parse(&format!("{head}E\tok\t1\nE\tok\t2\n")).is_none());
         assert!(AutoTable::parse(&format!("{head}G\t^^s\t1\nG\t^^s\t2\n")).is_none());
         assert!(AutoTable::parse("T\t100\r\nN\t10\n").is_none(), "CRLF keeps the CR in the number");
@@ -514,6 +563,42 @@ mod tests {
         for (c, w) in [("a", "ok"), ("b", "chat"), ("z", "abcde")] {
             assert_eq!(loaded.lp_e(c, w).to_bits(), parsed.lp_e(c, w).to_bits());
         }
+        use crate::engine::{AssetMode, EnIndex};
+        use std::fmt::Write;
+        let mut source = valid_text.clone();
+        for i in (1..=3000).rev() {
+            writeln!(source, "E\tlongword{i:04}\t{i}").unwrap();
+        }
+        write("english.tsv", source.as_bytes());
+        let text = AutoTable::load_mode(&dir, AssetMode::MemoryFirst).unwrap().unwrap();
+        let mut image = binary::build_image(&dir).unwrap();
+        assert_eq!(&image[..12], b"SJEA0001\x01\0\0\0");
+        assert_eq!(&image[464..480], b"chatlongword0001");
+        write("english-auto.sjea", &image);
+        for mode in [AssetMode::MemoryFirst, AssetMode::SpeedFirst] {
+            let table = AutoTable::load_mode(&dir, mode).unwrap().unwrap();
+            for (c, w) in [("a", "ok"), ("b", "chat"), ("z", "spell"), ("a", "longword3000")] {
+                assert_eq!(table.lp_e(c, w).to_bits(), text.lp_e(c, w).to_bits());
+            }
+            let index = EnIndex::build(["ok", "only", "chat", "chief"].into_iter(), Some(&table));
+            assert_eq!(index.completions("o").collect::<Vec<_>>(), [("only", None)]);
+            assert_eq!(index.completions("ch").collect::<Vec<_>>(), [("chat", Some(9)), ("chief", None)]);
+            assert!(
+                index
+                    .completions("long")
+                    .eq(text.words().filter(|(w, _)| w.starts_with("long")).map(|(w, n)| (w, Some(n))))
+            );
+        }
+        write("english.tsv", source.replace("chat", "chop").as_bytes());
+        assert_eq!(AutoTable::load_mode(&dir, AssetMode::MemoryFirst).err(), Some("english.tsv digest mismatch"));
+        write("english.tsv", source.as_bytes());
+        *image.last_mut().unwrap() ^= 1;
+        write("english-auto.sjea", &image);
+        assert_eq!(AutoTable::load_mode(&dir, AssetMode::SpeedFirst).err(), Some("english-auto.sjea digest mismatch"));
+        let hash = crate::storage::sha256::sha256_zeroed(&image, 56..88);
+        image[56..88].copy_from_slice(&hash);
+        write("english-auto.sjea", &image);
+        assert_eq!(AutoTable::load_mode(&dir, AssetMode::MemoryFirst).err(), Some("inconsistent bigram count"));
         // Duplicates, CRLF, missing file, non-UTF-8, and u16::MAX key boundary
         assert!(AutoTable::load(&write("dup-e.tsv", format!("{head}E\tok\t1\nE\tok\t2\n").as_bytes())).is_none());
         assert!(AutoTable::load(&write("dup-g.tsv", format!("{head}G\t^^s\t1\nG\t^^s\t2\n").as_bytes())).is_none());
