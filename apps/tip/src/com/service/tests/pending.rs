@@ -352,6 +352,12 @@ fn pending_key_row3_out_n_failure_aborts_k1_without_sending() {
     assert!(p2.sent_keys.is_empty(), "K+1 must NOT be sent when Out(N) doc::apply fails");
     assert_eq!(p2.end_apply_err_calls, 1);
     assert_eq!(p2.release_calls, 1);
+
+    let mut p3 = MockTipPort::new(PendingKeyMeta { vk: 0x20, mods: 0, composing_before: true });
+    p3.reap_result = ReapResult::Out(Out { core_error: true, handled: false, ..empty_out() });
+    let res3 = process_next_key_during_pending(&mut p3, 0x0D, Mods::default(), false);
+    assert!(matches!(res3, NextKeyOutcome::Aborted { eaten: true }));
+    assert!(p3.sent_keys.is_empty() && !p3.has_comp);
 }
 
 #[test]

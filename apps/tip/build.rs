@@ -1,9 +1,10 @@
-use bopomola_winres::{VersionInfo, env_product_name, env_version, write_version_and_icon_res, write_version_res};
+use bopomola_winres::{VersionInfo, env_product_name, env_version, write_version_and_icon_res};
 
 fn main() {
     println!("cargo:rerun-if-env-changed=SHANJIE_VERSION");
     println!("cargo:rerun-if-env-changed=SHANJIE_PRODUCT_NAME");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=../../assets/profile.ico");
     println!("cargo:rerun-if-changed=../../assets/shanjie.ico");
 
     let (ver_str, ver_tuple) = env_version();
@@ -31,8 +32,10 @@ fn main() {
         }
         let product_name = env_product_name();
         let out_dir = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
-        let res = write_version_res(
-            &out_dir,
+        let dll_dir = out_dir.join("dll");
+        std::fs::create_dir_all(&dll_dir).expect("create DLL resource directory");
+        let res = write_version_and_icon_res(
+            &dll_dir,
             &VersionInfo {
                 version: ver_tuple,
                 version_str: &ver_str,
@@ -43,6 +46,7 @@ fn main() {
                 original_filename: dll_name,
                 company_name: "BopoMola Mini",
             },
+            include_bytes!("../../assets/profile.ico"),
         );
         println!("cargo:rustc-cdylib-link-arg={}", res.display());
         let switch = write_version_and_icon_res(

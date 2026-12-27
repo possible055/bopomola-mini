@@ -170,7 +170,7 @@ impl Drop for Host<'_> {
 }
 
 impl<'a> Host<'a> {
-    fn start(arm: &'a Arm, user: &User) -> Result<Self, String> {
+    fn start(arm: &'a Arm, user: &User, learning: bool) -> Result<Self, String> {
         let pipe = &arm.pipe(&user.sid, user.session);
         let data = user.data.join(arm.product.data_dir);
         // SAFETY: a NUL-terminated name. Waiting does not connect.
@@ -179,15 +179,20 @@ impl<'a> Host<'a> {
             return Err("another benchmark host is already running".into());
         }
         SettingKey::ALL.into_iter().try_for_each(|key| arm.write_setting(key, arm.settings.get(key)))?;
-        let learning = data.join("learning");
-        match fs::remove_dir_all(&learning) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(format!("clear {}: {e}", learning.display()));
-            }
-            _ => {}
-        }
         let exe = arm.kit.join(arm.product.host_exe);
-        let child = Command::new(&exe)
+        let mut command = Command::new(&exe);
+        if learning {
+            let dir = data.join("learning");
+            match fs::remove_dir_all(&dir) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(format!("clear {}: {e}", dir.display()));
+                }
+                _ => {}
+            }
+        } else {
+            command.env("BOPOMOLA_BENCH_NO_LEARNING", "1");
+        }
+        let child = command
             .arg("--resident")
             .creation_flags(CREATE_NO_WINDOW.0)
             .spawn()
@@ -250,9 +255,13 @@ impl<'a> Host<'a> {
 }
 
 fn cpu_brand() -> String {
+    #[cfg(target_arch = "x86")]
+    use std::arch::x86::__cpuid;
+    #[cfg(target_arch = "x86_64")]
+    use std::arch::x86_64::__cpuid;
     let mut bytes = Vec::with_capacity(48);
     for leaf in 0x8000_0002u32..=0x8000_0004 {
-        let r = std::arch::x86_64::__cpuid(leaf);
+        let r = __cpuid(leaf);
         bytes.extend([r.eax, r.ebx, r.ecx, r.edx].into_iter().flat_map(u32::to_le_bytes));
     }
     String::from_utf8_lossy(&bytes).trim_matches(['\0', ' ']).to_string()
@@ -265,8 +274,130 @@ struct User {
     data: PathBuf,
 }
 
+fn current_user() -> Result<User, String> {
+    let facts = token::process_facts().ok_or("cannot read this process's token")?;
+    let sid = token::sid_string(&facts.user).ok_or("cannot read the user SID")?;
+    let data = winfs::local_app_data_dir().ok_or("no local application data folder")?;
+    Ok(User { sid, session: facts.session, data })
+}
+
+pub fn continuous(args: &[String]) -> Result<(), String> {
+    use bopomola_config::SimplifiedContextMode;
+    use bopomola_engine::engine::Layout;
+    let [layout, profile, output, interval, options @ ..] = args else {
+        return Err("continuous requires layout, profile, output and interval in milliseconds".into());
+    };
+    let context_mode = match options {
+        [] => SimplifiedContextMode::Off,
+        [mode] => match mode.as_str() {
+            "off" => SimplifiedContextMode::Off,
+            "C" => SimplifiedContextMode::Unique,
+            "D" => SimplifiedContextMode::Bidirectional,
+            "E" => SimplifiedContextMode::Variants,
+            _ => return Err("expected context mode off, C, D or E".into()),
+        },
+        _ => return Err("too many continuous options".into()),
+    };
+    let layout = match layout.as_str() {
+        "standard" => Layout::Standard,
+        "eten" => Layout::Eten,
+        "pinyin" => Layout::Pinyin,
+        "shuangpin" => Layout::Flypy,
+        _ => return Err("unknown layout".into()),
+    };
+    let mode = match profile.as_str() {
+        "chat" => 1,
+        "formal" => 2,
+        _ => return Err("unknown profile".into()),
+    };
+    let (simplified, phrases) = match output.as_str() {
+        "traditional" => (false, false),
+        "simplified" => (true, false),
+        "regional" => (true, true),
+        _ => return Err("unknown output".into()),
+    };
+    let ms = interval.parse::<u64>().ok().filter(|n| (20..=10_000).contains(n)).ok_or("invalid interval")?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut arm = Arm::parse('a', "backend=int8", exe.parent().ok_or("no kit")?, mode)?;
+    if context_mode != SimplifiedContextMode::Off && !simplified {
+        return Err("context normalization requires simplified or regional output".into());
+    }
+    if matches!(context_mode, SimplifiedContextMode::Bidirectional | SimplifiedContextMode::Variants)
+        && crate::simplified::load_st_characters(&arm.kit).is_err()
+    {
+        return Err("missing or invalid ST table in benchmark kit".into());
+    }
+    arm.settings.layout = layout as u8;
+    arm.settings.simplified_output = simplified;
+    arm.settings.simplified_phrases = phrases;
+    arm.settings.simplified_context_mode = context_mode;
+    let user = current_user()?;
+    end_children_with_this_process().map_err(|e| format!("job: {e}"))?;
+    let host = Host::start(&arm, &user, false)?;
+    let typed = crate::driver::type_continuous(&arm.kit.join(IDS.tip_dll), layout, &arm.settings, ms);
+    let traces = host.finish()?;
+    let (mut summary, context_starts) = typed?;
+    let (mut keys, mut contexts, mut manual_contexts, mut waits, mut timeouts) = (0, 0, 0, 0, 0);
+    let requested = options.first().map_or("off", String::as_str);
+    let mut effective = None;
+    let mut mapped_jobs = None;
+    for path in traces {
+        for line in fs::read_to_string(path).map_err(|_| "unreadable trace")?.lines() {
+            let event: Value = serde_json::from_str(line).map_err(|_| "invalid trace")?;
+            if event["ev"] == "bench_output" {
+                let mode = event["context_mode"].as_str().ok_or("missing effective context mode")?;
+                let entries = event["context_entries"].as_u64().ok_or("missing context map size")?;
+                if event["simplified"] != simplified || event["regional"] != phrases {
+                    return Err("host output mode differs from requested output".into());
+                }
+                if mode != requested || (entries == 0) != (context_mode == SimplifiedContextMode::Off) {
+                    return Err(format!("requested context {requested}, host reported {mode} with {entries} entries"));
+                }
+                if effective.replace(entries).is_some_and(|previous| previous != entries) {
+                    return Err("context map size changed during replay".into());
+                }
+                summary["context_mode"] = json!(mode);
+            } else if event["ev"] == "session_end" {
+                if event["dropped_events"] != 0 {
+                    return Err("incomplete benchmark trace".into());
+                }
+                mapped_jobs = event["context_mapped_jobs"].as_u64();
+            } else if event["ev"] == "key" {
+                if event["left_ctx_len"].as_u64().ok_or("missing context length")? > 0 {
+                    let index = context_starts
+                        .binary_search_by_key(&keys, |start| start.key)
+                        .map_err(|_| "unexpected context outside segment start")?;
+                    if context_starts[index].manual {
+                        manual_contexts += 1;
+                    } else {
+                        contexts += 1;
+                    }
+                }
+                keys += 1;
+                waits += usize::from(event["should_wait_rerank"] == true);
+                timeouts += usize::from(event["wait_rerank_timed_out"] == true);
+            }
+        }
+    }
+    if summary["keys"] != keys {
+        return Err("incomplete key trace".into());
+    }
+    summary["context_reads"] = json!(contexts);
+    summary["requested_context_mode"] = json!(requested);
+    summary["context_entries"] = json!(effective.ok_or("missing effective host output configuration")?);
+    summary["context_mapped_jobs"] = json!(mapped_jobs.ok_or("missing host normalization count")?);
+    summary["manual_context_reads"] = json!(manual_contexts);
+    summary["wait_requests"] = json!(waits);
+    summary["timeouts"] = json!(timeouts);
+    println!("{summary}");
+    if summary["manual_exact"] != summary["manual"] {
+        return Err("picked item does not match committed entry".into());
+    }
+    Ok(())
+}
+
 fn run_cell(arm: &Arm, plan: &Plan, script: &Script, user: &User, out: &Path) -> Result<(), String> {
-    let host = Host::start(arm, user)?;
+    let host = Host::start(arm, user, true)?;
     let typed = out.with_extension("typed.tmp");
     let status = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
         .arg("drive")
@@ -371,10 +502,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if arms.iter().any(|arm| arm.product.engine.is_some()) {
         arms.iter_mut().for_each(|arm| arm.settings.debug_trace = false);
     }
-    let facts = token::process_facts().ok_or("cannot read this process's token")?;
-    let sid = token::sid_string(&facts.user).ok_or("cannot read the user SID")?;
-    let data = winfs::local_app_data_dir().ok_or("no local application data folder")?;
-    let user = User { sid, session: facts.session, data };
+    let user = current_user()?;
     fs::create_dir_all(&out).map_err(|e| format!("create {}: {e}", out.display()))?;
     if fs::read_dir(&out).is_ok_and(|mut dir| dir.next().is_some()) {
         return Err(format!("{} is not empty", out.display()));
@@ -384,7 +512,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     // The first INT8 start builds a cache, which would count towards that host's memory.
     if let Some(arm) = arms.iter().find(|arm| arm.backend() == "int8") {
         eprintln!("[typing] preparing the int8 cache");
-        drop(Host::start(arm, &user)?);
+        drop(Host::start(arm, &user, true)?);
     }
     let total = rounds * arms.len();
     let mut done = 0;

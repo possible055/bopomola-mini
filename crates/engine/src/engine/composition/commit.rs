@@ -95,6 +95,8 @@ impl Engine {
                 self.left_full = english_tail(&base).map_or_else(String::new, |(_, kept)| kept);
                 self.left_cut = false;
             }
+            self.left_committed_bytes =
+                (self.left_committed_bytes + prefix.len()).min(self.left.len().max(self.left_full.len()));
             self.syls.drain(..k);
             self.shift_held(k);
             self.cursor = self.cursor.saturating_sub(k);

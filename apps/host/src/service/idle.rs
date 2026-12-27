@@ -42,7 +42,7 @@ impl Activity {
     }
 
     pub fn quiet_secs(&self) -> u64 {
-        self.start.elapsed().as_secs().saturating_sub(self.last_ms.load(Ordering::Acquire) / 1000)
+        self.quiet_ms() / 1000
     }
 
     pub fn event(&self) -> Option<HANDLE> {

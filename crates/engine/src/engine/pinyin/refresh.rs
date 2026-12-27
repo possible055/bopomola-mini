@@ -189,6 +189,7 @@ impl Engine {
                     colloquial,
                     level: self.rerank_level,
                     eps_sinit: self.eps_sinit,
+                    external_left_bytes: job_left.len().saturating_sub(st.picked.len()),
                     left: job_left,
                     stretches,
                 });

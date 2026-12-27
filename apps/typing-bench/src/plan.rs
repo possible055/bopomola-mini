@@ -102,10 +102,12 @@ fn uniform(state: &mut u64) -> f64 {
     ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
 }
 
-fn virtual_key(key: char) -> Option<u16> {
+pub fn virtual_key(key: char) -> Option<u16> {
     Some(match key {
         'a'..='z' | '0'..='9' | ' ' => key.to_ascii_uppercase() as u16,
         ';' => 0xBA,
+        '=' => 0xBB,
+        '\'' => 0xDE,
         ',' => 0xBC,
         '-' => 0xBD,
         '.' => 0xBE,

@@ -25,7 +25,6 @@ const ICON_FRAME_INSET_DIP: f32 = 0.60;
 const ICON_CORNER_RADIUS_DIP: f32 = 2.6;
 const ICON_BORDER_STROKE_DIP: f32 = 1.1;
 const ICON_FONT_SIZE_DIP: f32 = 12.2;
-const ICON_GLYPH_NUDGE_Y_DIP: f32 = -0.35;
 
 /// Scaled pixel geometry for the taskbar mode icon at a concrete `SM_CXSMICON` pixel size.
 #[derive(Clone, Copy)]
@@ -35,7 +34,6 @@ pub(super) struct IconMetrics {
     pub(super) radius: f32,
     pub(super) stroke: f32,
     pub(super) font_size: f32,
-    pub(super) nudge_y: f32,
 }
 
 pub(super) fn icon_metrics(size: i32) -> IconMetrics {
@@ -45,19 +43,18 @@ pub(super) fn icon_metrics(size: i32) -> IconMetrics {
         radius: ICON_CORNER_RADIUS_DIP * scale,
         stroke: ICON_BORDER_STROKE_DIP * scale,
         font_size: ICON_FONT_SIZE_DIP * scale,
-        nudge_y: ICON_GLYPH_NUDGE_Y_DIP * scale,
     }
 }
 
 /// Static mode glyph for taskbar icon and `GetText`:
-/// `"英"` (English, takes precedence), `"簡"` (Chinese + Simplified output), `"解"` (Traditional Chinese).
+/// `"英"` (English, takes precedence), `"簡"` (Chinese + Simplified output), `"中"` (Traditional Chinese).
 pub const fn icon_glyph(ascii: bool, simplified: bool) -> &'static str {
     if ascii {
         "英"
     } else if simplified {
         "簡"
     } else {
-        "解"
+        "中"
     }
 }
 
@@ -121,7 +118,7 @@ pub(super) fn icon_pixel_size() -> i32 {
     px.clamp(16, 64)
 }
 
-/// Renders the rounded-square 「解」/「簡」/「英」 taskbar mode icon matching `scripts/make-icon.swift` proportions
+/// Renders the rounded-square 「中」/「簡」/「英」 taskbar mode icon matching `scripts/make-icon.swift` proportions
 /// into a premultiplied BGRA byte buffer (`size * size * 4` bytes). All GDI/D2D resources are released
 /// strictly before returning.
 pub(super) fn render_icon_bgra(size: i32, ascii: bool, simplified: bool, light_theme: bool) -> Option<Vec<u8>> {
@@ -198,6 +195,8 @@ pub(super) fn render_icon_bgra(size: i32, ascii: bool, simplified: bool, light_t
             let _ = format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             let glyph_w: Vec<u16> = icon_glyph(ascii, simplified).encode_utf16().collect();
             let layout = dw.CreateTextLayout(&glyph_w, &format, s, s).ok()?;
+            let ink = layout.GetOverhangMetrics().ok()?;
+            let center = gfx::origin((ink.left - ink.right) * 0.5, (ink.top - ink.bottom) * 0.5);
 
             let rounded = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F { left: m.inset, top: m.inset, right: s - m.inset, bottom: s - m.inset },
@@ -208,7 +207,7 @@ pub(super) fn render_icon_bgra(size: i32, ascii: bool, simplified: bool, light_t
             rt.BeginDraw();
             rt.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             rt.DrawRoundedRectangle(&rounded, &brush, m.stroke, None);
-            rt.DrawTextLayout(gfx::origin(0.0, m.nudge_y), &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            rt.DrawTextLayout(center, &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
             rt.EndDraw(None, None).ok()?;
         }
 

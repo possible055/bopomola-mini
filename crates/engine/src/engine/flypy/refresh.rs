@@ -177,7 +177,8 @@ impl Engine {
                         &self.flypy.decoded,
                         &mut self.flypy.confirmed,
                     );
-                    let before_confirmed_synced = format!("{}{}", self.left, self.flypy.confirmed_text());
+                    let confirmed = self.flypy.confirmed_text();
+                    let before_confirmed_synced = format!("{}{confirmed}", self.left);
 
                     // Semantic rerank job for free Flypy segments (`decoded_n >= 2`).
                     if self.jobs_on()
@@ -278,7 +279,7 @@ impl Engine {
                                 })
                                 .collect();
                             let raw_left = if model.left_len().is_some() {
-                                format!("{}{}", self.left_full, self.flypy.confirmed_text())
+                                format!("{}{confirmed}", self.left_full)
                             } else {
                                 before_confirmed_synced
                             };
@@ -318,6 +319,7 @@ impl Engine {
                                 colloquial,
                                 level: self.rerank_level,
                                 eps_sinit: self.eps_sinit,
+                                external_left_bytes: job_left.len().saturating_sub(confirmed.len()),
                                 left: job_left,
                                 stretches,
                                 pending: crate::tinylm::RerankPending::new(model),

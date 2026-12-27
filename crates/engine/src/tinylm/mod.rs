@@ -23,6 +23,15 @@ pub use rerank::{GAMMA_SPLIT, Learning, broken_curated_counts, manual_mask, pick
 pub use trace::TinyLmTraceStats;
 
 use std::fmt;
+use std::sync::Arc;
+
+pub struct RerankVocabulary(pub(crate) Arc<TinyLm>);
+
+impl RerankVocabulary {
+    pub fn contains(&self, ch: char) -> bool {
+        (ch == SEP_CHAR && self.0.boundary_k.is_some()) || self.0.ids.get(ch).is_some()
+    }
+}
 
 pub(in crate::tinylm) const MAGIC: &[u8; 8] = b"SJTL0001";
 pub(in crate::tinylm) const HEADER: usize = 100;

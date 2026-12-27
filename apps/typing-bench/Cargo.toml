@@ -9,6 +9,17 @@ publish = false
 
 [features]
 bench-identity = ["bopomola-protocol/bench-identity"]
+continuous = ["bopomola-engine/bench-isa"]
+pinyin-replay = ["bopomola-engine/bench-isa"]
+
+[[example]]
+name = "continuous"
+required-features = ["continuous"]
+
+[[example]]
+name = "pinyin-replay"
+path = "examples/pinyin_replay/main.rs"
+required-features = ["pinyin-replay"]
 
 [[bin]]
 name = "typing-bench"

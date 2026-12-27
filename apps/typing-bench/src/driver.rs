@@ -282,6 +282,37 @@ impl Editor {
         String::from_utf16(&window_text(self.window)).map_err(|_| "the editor holds broken text".into())
     }
 
+    fn set_caret(&self, before: &str) {
+        let pos = before.encode_utf16().count();
+        // SAFETY: this thread owns the editor. Rich Edit counts a paragraph break as one UTF-16 unit.
+        unsafe { SendMessageW(self.window, EM_SETSEL, Some(WPARAM(pos)), Some(LPARAM(pos as isize))) };
+    }
+
+    fn second_candidate(&self) -> Result<String, String> {
+        use bopomola_protocol::ids::IDS;
+        use windows::Win32::UI::TextServices::{ITfCandidateListUIElement, ITfUIElementMgr};
+
+        let manager = self.manager.cast::<ITfUIElementMgr>().or_else(win("UI element manager"))?;
+        // SAFETY: all TSF objects belong to this thread; Next receives one initialized output slot and a live count.
+        unsafe {
+            let elements = manager.EnumUIElements().or_else(win("enumerate UI elements"))?;
+            loop {
+                let mut item = [None];
+                let mut count = 0;
+                elements.Next(&mut item, &mut count).or_else(win("next UI element"))?;
+                if count == 0 {
+                    return Err("no active benchmark candidate list".into());
+                }
+                let element = item[0].as_ref().ok_or("missing UI element")?;
+                if element.GetGUID().or_else(win("UI element GUID"))? == GUID::from_u128(IDS.ui_element_cand) {
+                    let list = element.cast::<ITfCandidateListUIElement>().or_else(win("candidate list"))?;
+                    let selected = list.GetString(1).or_else(win("second candidate"))?;
+                    return String::from_utf16(&selected).map_err(|_| "invalid candidate UTF-16".into());
+                }
+            }
+        }
+    }
+
     /// Hands one key to the text service as the text framework does. Returns whether the service took it.
     fn press(&self, key: u16) -> Result<bool, String> {
         let wparam = WPARAM(usize::from(key));
@@ -347,6 +378,126 @@ fn type_sentence(editor: &Editor, pump: &Pump, sentence: &Sentence) -> Result<Ty
         return Err("Enter committed no text".into());
     }
     Ok(Typed { keys, committed })
+}
+
+pub struct ContextStart {
+    pub key: usize,
+    pub manual: bool,
+}
+
+pub fn type_continuous(
+    dll: &Path,
+    layout: bopomola_engine::engine::Layout,
+    settings: &bopomola_config::Settings,
+    ms: u64,
+) -> Result<(Value, Vec<ContextStart>), String> {
+    use crate::continuous::{Commit, Edit, segments};
+    use crate::simplified::{RegionalPhrases, SimplifiedConverter};
+    use bopomola_engine::engine::KeyKind;
+    use bopomola_protocol::ids::IDS;
+
+    let rows = segments(layout)?;
+    let converter = if settings.simplified_output {
+        let dir = dll.parent().ok_or("missing benchmark kit")?;
+        let mut converter =
+            SimplifiedConverter::load_from_install_dir(dir).map_err(|_| "missing or invalid conversion tables")?;
+        if settings.simplified_phrases {
+            let phrases =
+                RegionalPhrases::load_from_install_dir(dir).map_err(|_| "missing or invalid regional table")?;
+            converter.replace_phrases(Some(phrases));
+        }
+        Some(converter)
+    } else {
+        None
+    };
+    let pump = Pump::new()?;
+    let editor = Editor::open(dll, IDS.clsid, &pump)?;
+    let mut caret = 0;
+    let (mut manual, mut manual_exact) = (0, 0);
+    let (mut exact, mut keys) = (0, 0);
+    let mut context_starts = Vec::new();
+    for row in &rows {
+        let mut text = editor.text()?.replace("\r\n", "\r");
+        match row.edit {
+            Edit::Article | Edit::Field => {
+                editor.set_text("")?;
+                text.clear();
+                caret = 0;
+            }
+            Edit::Next => {}
+            Edit::Line | Edit::Paste(_) => {
+                let insert = if let Edit::Paste(s) = row.edit { s } else { "\r" };
+                text.insert_str(caret, insert);
+                caret += insert.len();
+                editor.set_text(&text)?;
+            }
+            Edit::Left(n) => {
+                caret = text[..caret].char_indices().rev().nth(n - 1).ok_or("caret before field")?.0;
+            }
+            Edit::End => caret = text.len(),
+        }
+        let (before, after) = text.split_at(caret);
+        if !matches!(row.edit, Edit::Next) {
+            editor.set_caret(before);
+        }
+        if !before.is_empty() && !before.ends_with('\r') {
+            context_starts.push(ContextStart { key: keys, manual: matches!(row.commit, Commit::ManualAt(_)) });
+        }
+        let mut picked = None;
+        for (index, key) in row.keys.iter().enumerate() {
+            let vk = match key.kind {
+                KeyKind::Enter => 0x0D,
+                KeyKind::Space => 0x20,
+                KeyKind::Down => 0x28,
+                KeyKind::Char => crate::plan::virtual_key(key.ch).ok_or("unmapped key")?,
+                _ => return Err("unsupported key".into()),
+            };
+            pump.wait(Duration::from_millis(ms))?;
+            if row.commit == Commit::ManualAt(index) {
+                picked = Some(editor.second_candidate()?);
+            }
+            editor.seen.start_key();
+            if !editor.press(vk)? {
+                return Err("unhandled key during continuous replay".into());
+            }
+            keys += 1;
+        }
+        pump.wait(Duration::from_millis(50))?;
+        let actual = editor.text()?.replace("\r\n", "\r");
+        let inserted = actual
+            .strip_prefix(before)
+            .and_then(|s| s.strip_suffix(after))
+            .filter(|s| !s.is_empty())
+            .ok_or("missing commit or surrounding text changed")?;
+        if let Some(candidate) = picked {
+            let expected = match &converter {
+                Some(conv) => conv.convert(&candidate),
+                None => candidate,
+            };
+            manual += 1;
+            manual_exact += usize::from(inserted == expected);
+            editor.set_text(&text)?;
+            editor.set_caret(before);
+            continue;
+        }
+        caret += inserted.len();
+        let expected = if !settings.simplified_output {
+            row.traditional
+        } else if settings.simplified_phrases {
+            row.regional
+        } else {
+            row.simplified
+        };
+        exact += usize::from(inserted == expected);
+    }
+    editor.close()?;
+    let manual_with_left = context_starts.iter().filter(|start| start.manual).count();
+    let summary = json!({
+        "segments": rows.len() - manual, "keys": keys, "exact": exact,
+        "segments_with_left": context_starts.len() - manual_with_left,
+        "manual_exact": manual_exact, "manual": manual, "manual_with_left": manual_with_left,
+    });
+    Ok((summary, context_starts))
 }
 
 fn memory(process: HANDLE) -> Result<PROCESS_MEMORY_COUNTERS_EX, String> {

@@ -1,18 +1,175 @@
+use super::context::context_map;
 use super::rerank::Owner;
 use super::{ConfigSnapshot, ConnAuth, EngineSlot, InputService};
 use crate::config::profile;
+use crate::debug_trace::DebugTracer;
+use crate::simplified::{LoadError, RegionalPhrases, SimplifiedConverter, load_st_characters};
+use bopomola_config::{Settings, SimplifiedContextMode};
 use bopomola_engine::api::BackgroundJob;
-use bopomola_engine::engine::{Engine, EngineError, Key as CoreKey, KeyKind, Output, ResetMode};
+use bopomola_engine::engine::{Engine, EngineError, Key as CoreKey, KeyKind, Output, RerankVocabulary, ResetMode};
 use bopomola_protocol::{
     APP_CHAT_CHAT, APP_CHAT_FORMAL, APP_CHAT_HIDDEN, CAND_MAX, Key as WireKey, LEARNING_STATUS_CANNOT_SAVE,
     LEARNING_STATUS_UNAVAILABLE, Out,
 };
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
+use std::sync::{Arc, PoisonError};
+
+pub(super) struct SimplifiedOutput {
+    converter: SimplifiedConverter,
+    context: HashMap<char, char>,
+}
+
+fn report_table_error(stage: &'static str, error: LoadError) {
+    let kind = match error {
+        LoadError::Io => "Io",
+        LoadError::InvalidTable => "InvalidTable",
+    };
+    crate::startup::report_failure(6, stage, kind);
+}
+
+fn load_phrases(dir: &Path, enabled: bool) -> Option<RegionalPhrases> {
+    if !enabled {
+        return None;
+    }
+    RegionalPhrases::load_from_install_dir(dir).inspect_err(|&e| report_table_error("SimplifiedPhrases", e)).ok()
+}
+
+fn context_mode(settings: &Settings) -> SimplifiedContextMode {
+    if settings.simplified_output && settings.rerank && settings.demote_sensitive {
+        settings.simplified_context_mode
+    } else {
+        SimplifiedContextMode::Off
+    }
+}
+
+fn load_context(
+    dir: &Path,
+    mode: SimplifiedContextMode,
+    snapshot: impl FnOnce() -> (Arc<HashMap<char, char>>, Option<RerankVocabulary>),
+) -> HashMap<char, char> {
+    if mode == SimplifiedContextMode::Off {
+        return HashMap::new();
+    }
+    let (characters, Some(vocab)) = snapshot() else { return HashMap::new() };
+    let reverse = if mode == SimplifiedContextMode::Unique {
+        HashMap::new()
+    } else {
+        match load_st_characters(dir) {
+            Ok(table) => table,
+            Err(e) => {
+                report_table_error("SimplifiedContext", e);
+                return HashMap::new();
+            }
+        }
+    };
+    let map = context_map(mode, &characters, &reverse, |ch| vocab.contains(ch));
+    if map.is_empty() {
+        report_table_error("SimplifiedContext", LoadError::InvalidTable);
+    }
+    map
+}
+
+impl SimplifiedOutput {
+    pub(super) fn trace_config(tracer: &DebugTracer, output: Option<&Self>, settings: &Settings) {
+        let entries = output.map_or(0, |o| o.context.len());
+        let mode = if entries == 0 { SimplifiedContextMode::Off } else { context_mode(settings) };
+        tracer.record_bench_output(
+            output.is_some(),
+            output.is_some_and(|o| o.converter.has_regional_phrases()),
+            mode,
+            entries,
+        );
+    }
+
+    pub(super) fn load(
+        dir: &Path,
+        settings: &Settings,
+        vocabulary: impl FnOnce() -> Option<RerankVocabulary>,
+    ) -> Option<Box<Self>> {
+        if !settings.simplified_output {
+            return None;
+        }
+        let mut converter = SimplifiedConverter::load_from_install_dir(dir)
+            .inspect_err(|&e| report_table_error("SimplifiedOutput", e))
+            .ok()?;
+        converter.replace_phrases(load_phrases(dir, settings.simplified_phrases));
+        let context = load_context(dir, context_mode(settings), || (converter.characters(), vocabulary()));
+        Some(Box::new(Self { converter, context }))
+    }
+}
+
+pub(super) enum OutputUpdate {
+    Keep,
+    Replace(Option<Box<SimplifiedOutput>>),
+    Options { phrases: Option<Option<RegionalPhrases>>, context: Option<HashMap<char, char>> },
+}
+
+impl OutputUpdate {
+    pub(super) fn prepare(service: &InputService, old: &Settings, next: &Settings, active: bool) -> Self {
+        let dir = service.assets.install_dir();
+        if active != next.simplified_output {
+            return Self::Replace(SimplifiedOutput::load(dir, next, || {
+                service.slot.lock().unwrap_or_else(PoisonError::into_inner).engine.rerank_vocabulary()
+            }));
+        }
+        if !active {
+            return Self::Keep;
+        }
+        let phrases =
+            (old.simplified_phrases != next.simplified_phrases).then(|| load_phrases(dir, next.simplified_phrases));
+        let mode = context_mode(next);
+        let context = (context_mode(old) != mode).then(|| {
+            load_context(dir, mode, || {
+                let slot = service.slot.lock().unwrap_or_else(PoisonError::into_inner);
+                let output = slot.simplified.as_ref().expect("active simplified output");
+                (output.converter.characters(), slot.engine.rerank_vocabulary())
+            })
+        });
+        Self::Options { phrases, context }
+    }
+
+    pub(super) fn swap(&mut self, slot: &mut EngineSlot, worker: &super::BackgroundWorker) -> bool {
+        let retire = match self {
+            Self::Keep => false,
+            Self::Replace(new) => {
+                std::mem::swap(&mut slot.simplified, new);
+                slot.simplified.as_ref().or(new.as_ref()).is_some_and(|s| !s.context.is_empty())
+            }
+            Self::Options { phrases, context } => {
+                let output = slot.simplified.as_mut().expect("active simplified output");
+                if let Some(new) = phrases {
+                    *new = output.converter.replace_phrases(new.take());
+                }
+                if let Some(new) = context {
+                    std::mem::swap(&mut output.context, new);
+                    !new.is_empty() || !output.context.is_empty()
+                } else {
+                    false
+                }
+            }
+        };
+        if retire {
+            slot.engine.invalidate_rerank();
+            worker.discard();
+        }
+        slot.simplified.is_some()
+    }
+}
 
 impl InputService {
     pub(super) fn sync_rerank(&self, slot: &mut EngineSlot) -> bool {
         let Some(owner) = slot.owner else { return false };
-        if let Some(job) = slot.engine.take_rerank_job() {
+        if let Some(mut job) = slot.engine.take_rerank_job() {
+            if let Some(output) = &slot.simplified
+                && !output.context.is_empty()
+            {
+                let mapped = job.normalize_external_context(&output.context);
+                if bopomola_protocol::ids::BENCH_BUILD && mapped {
+                    self.tracer.count_mapped_job();
+                }
+            }
             return self.rerank_worker.put(owner, BackgroundJob::Rerank(job));
         }
         if slot.composing {
@@ -114,17 +271,12 @@ impl InputService {
         pending: bool,
         pred_pending: bool,
     ) -> Out {
-        let commit_str = if slot.simplified_on && !o.commit.is_empty() {
-            slot.simplified.as_deref().map_or_else(|| o.commit.clone(), |c| c.convert(&o.commit))
-        } else {
-            o.commit.clone()
-        };
         let pre_len = preedit.len() as u32;
         let candidates: Vec<Vec<u16>> =
             o.candidates.iter().take(CAND_MAX).map(|c| c.encode_utf16().collect()).collect();
         let has_cands = !candidates.is_empty();
         let selected = o.selected.map_or(-1, |i| i as i32);
-        Out {
+        let mut wire = Out {
             config_gen: cfg_gen,
             ran: true,
             core_error: false,
@@ -132,7 +284,7 @@ impl InputService {
             handled: o.handled,
             pending,
             pred_pending,
-            commit: commit_str.encode_utf16().collect(),
+            commit: Vec::new(),
             preedit,
             cursor_utf16: o.cursor_utf16.min(pre_len),
             candidate_selected: if has_cands { selected } else { -1 },
@@ -151,7 +303,18 @@ impl InputService {
             unfinished_span_utf16_start,
             unfinished_span_utf16_len,
             candidates,
+        };
+        if let Some(output) = &slot.simplified
+            && !o.commit.is_empty()
+        {
+            wire.commit = output.converter.convert(&o.commit).encode_utf16().collect();
+            if bopomola_protocol::out_fits_frame(&wire) {
+                return wire;
+            }
+            crate::startup::report_failure(6, "SimplifiedOutput", "FrameTooLarge");
         }
+        wire.commit = o.commit.encode_utf16().collect();
+        wire
     }
 }
 

@@ -69,6 +69,10 @@ jobs:
         shell: pwsh
         run: cargo clippy --locked -p bopomola-engine --all-targets --features bench-isa -- -D warnings
 
+      - name: Clippy (x64, typing bench and examples)
+        shell: pwsh
+        run: cargo clippy --locked -p bopomola-typing-bench --all-targets --all-features -- -D warnings
+
       - name: Fetch and verify models
         shell: pwsh
         env:

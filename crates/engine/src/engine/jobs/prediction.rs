@@ -132,8 +132,9 @@ impl Engine {
         if let Some(job) = self.plan_pred(true) {
             self.pred_owed = true;
             self.pred_job = Some(job);
+        } else {
+            self.prepend_pending_english();
         }
-        self.prepend_pending_english();
     }
 
     /// docs/spec/prediction.md §12.4: a row that is still owed is computed now, before anything reads it or changes what it reads. `recompute_pred`

@@ -14,6 +14,14 @@ impl ProfileMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SimplifiedContextMode {
+    Off = 0,
+    Unique = 1,
+    Bidirectional = 2,
+    Variants = 3,
+}
+
 pub use bopomola_protocol::{
     APP_PROFILE_NAME_MAX, CANDIDATE_SIZE_MAX, HALF_PUNCT_ALL_MASK, HALF_PUNCT_DEFAULT_MASK, PACK_ACG, PACK_ACGMEME,
     PACK_ASTRO, PACK_BEAUTY, PACK_IT, PACK_LEGAL, PACK_MEDICAL, PACK_MEME, PACK_QUOTES, SPACE_BEHAVIOR_MAX,
@@ -226,6 +234,7 @@ macro_rules! define_settings {
     (@unit $x:ident) => { () };
     (@ty bool) => { bool };
     (@ty enum_u8) => { u8 };
+    (@ty simplified_context) => { SimplifiedContextMode };
     (@ty punct_layout) => { u8 };
     (@ty half_punct_mask) => { u32 };
     (@ty fuzzy_flags) => { u32 };
@@ -233,6 +242,7 @@ macro_rules! define_settings {
 
     (@to_u32 bool, $v:expr) => { u32::from($v) };
     (@to_u32 enum_u8, $v:expr) => { u32::from($v) };
+    (@to_u32 simplified_context, $v:expr) => { $v as u32 };
     (@to_u32 punct_layout, $v:expr) => { u32::from($v) };
     (@to_u32 half_punct_mask, $v:expr) => { $v };
     (@to_u32 fuzzy_flags, $v:expr) => { $v };
@@ -240,6 +250,14 @@ macro_rules! define_settings {
 
     (@clamp bool, $opt:expr, $def:expr) => { clamp_bool($opt, $def) };
     (@clamp enum_u8($max:expr), $opt:expr, $def:expr) => { clamp_enum($opt, $max, $def) };
+    (@clamp simplified_context, $opt:expr, $def:expr) => {
+        match $opt {
+            Some(1) => SimplifiedContextMode::Unique,
+            Some(2) => SimplifiedContextMode::Bidirectional,
+            Some(3) => SimplifiedContextMode::Variants,
+            _ => $def,
+        }
+    };
     (@clamp punct_layout, $opt:expr, $def:expr) => { clamp_win_punct_layout($opt, $def) };
     (@clamp half_punct_mask, $opt:expr, $_def:expr) => { clamp_half_punct_mask($opt) };
     (@clamp fuzzy_flags, $opt:expr, $_def:expr) => { clamp_fuzzy_flags($opt) };
@@ -271,6 +289,8 @@ define_settings! {
     ShiftSide, shift_side, VAL_SHIFT_SIDE = "ShiftSide" : enum_u8(2) = 0;
     CjkSpacing, cjk_spacing, VAL_CJK_SPACING = "CjkSpacing" : bool = false;
     SimplifiedOutput, simplified_output, VAL_SIMPLIFIED_OUTPUT = "SimplifiedOutput" : bool = false;
+    SimplifiedPhrases, simplified_phrases, VAL_SIMPLIFIED_PHRASES = "SimplifiedPhrases" : bool = false;
+    SimplifiedContextMode, simplified_context_mode, VAL_SIMPLIFIED_CONTEXT_MODE = "SimplifiedContextMode" : simplified_context = SimplifiedContextMode::Off;
     DemoteSensitive, demote_sensitive, VAL_DEMOTE_SENSITIVE = "DemoteSensitive" : bool = true;
     Rerank, rerank, VAL_RERANK = "Rerank" : bool = true;
     RerankLevel, rerank_level, VAL_RERANK_LEVEL = "RerankLevel" : enum_u8(2) = 1;
@@ -355,6 +375,11 @@ mod tests {
         assert_eq!(sanitize_value(SettingKey::AssetMode, 2), 1);
         assert_eq!(s.inference_backend, 0);
         assert_eq!(s.rerank_thread_mode, 0);
+        assert_eq!(s.simplified_context_mode, SimplifiedContextMode::Off);
+        for v in 0..=3 {
+            assert_eq!(sanitize_value(SettingKey::SimplifiedContextMode, v), v);
+        }
+        assert_eq!(sanitize_value(SettingKey::SimplifiedContextMode, 4), 0);
         assert_eq!(sanitize_value(SettingKey::RerankThreadMode, 1), 1);
         assert_eq!(sanitize_value(SettingKey::RerankThreadMode, 2), 0);
         for v in 0..=2 {

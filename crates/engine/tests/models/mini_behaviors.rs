@@ -282,6 +282,21 @@ fn tab_previews_zhuyin_prediction_keeps_menu_and_chains_on_enter() {
     assert_eq!(next.preedit, format!("{first}ㄑ"));
 
     e.reset(ResetMode::Discard);
+    e.key(Key::ch('c', 0)).unwrap();
+    let with_english = e.key(Key::ch('j', 0)).unwrap().candidates;
+    assert_eq!(with_english[0], "cj");
+    assert!(with_english.len() > 1, "expected Chinese predictions behind the English item");
+    e.reset(ResetMode::Discard);
+    e.set_pred_async(true);
+    e.key(Key::ch('c', 0)).unwrap();
+    let owed = e.key(Key::ch('j', 0)).unwrap();
+    assert!(e.pred_pending());
+    assert_eq!(owed.candidates, Vec::<String>::new(), "English must wait for the Chinese predictions");
+    let result = e.take_pred_job().unwrap().run();
+    assert_eq!(e.apply_pred_job(result).unwrap().unwrap().candidates, with_english);
+    e.set_pred_async(false);
+
+    e.reset(ResetMode::Discard);
     e.set_space_behavior(1).unwrap();
     e.key(Key::ch('y', 0)).unwrap();
     e.key(Key::new(KeyKind::Tab)).unwrap();

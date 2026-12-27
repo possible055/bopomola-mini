@@ -108,7 +108,7 @@ pub(crate) fn random_file_with_vocab(
 /// `flags = 1`, `left_len`, `boundary_k`, `V - 4` vocab chars + `[SEP]` at id `V - 1`,
 /// 3 profile triples, all-zero KN SHA; ITEM-E §5 #3).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn random_file_v6(
+pub(crate) fn random_file_v6(
     store: Store,
     n_layer: usize,
     n_head: usize,

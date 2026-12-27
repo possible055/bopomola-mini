@@ -10,8 +10,9 @@ pub const FETCH_UTF16: usize = MAX_RAW_UTF16 + 1;
 
 /// Windows terminal executable basenames (lowercase ASCII): left context is truncated to
 /// at most the trailing 2 consecutive Han characters (contract §1.1, F3).
-pub const TERMINALS: [&str; 16] = [
+pub const TERMINALS: [&str; 17] = [
     "windowsterminal.exe",
+    "wt.exe",
     "conhost.exe",
     "openconsole.exe",
     "cmd.exe",
@@ -210,9 +211,10 @@ mod tests {
 
     #[test]
     fn terminal_list_and_trailing_two_han_truncation() {
-        assert_eq!(TERMINALS.len(), 16);
+        assert_eq!(TERMINALS.len(), 17);
         for t in [
             "windowsterminal.exe",
+            "wt.exe",
             "conhost.exe",
             "openconsole.exe",
             "cmd.exe",
@@ -232,6 +234,7 @@ mod tests {
             assert!(is_terminal(t), "{t} must be in terminal list");
         }
         assert!(!is_terminal("notepad.exe"));
+        assert!(!is_terminal("code.exe"));
 
         // Terminal keeps only the last <= 2 consecutive Han characters.
         assert_eq!(s(&sanitize_left_context(&w("這間店的蛋糕很好吃"), true, false)), "好吃");

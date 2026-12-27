@@ -100,11 +100,12 @@ pub fn rect_usable(left: i32, top: i32, right: i32, bottom: i32) -> bool {
 /// the monitor), above the composition, its bottom at the composition's top; pushed up when it runs out on the bottom, then down when out on the
 /// top (the top edge wins when the window is taller than the work area); pushed left when it runs out on the right, then right when out on the
 /// left, so it starts inside `work` (the left edge wins when the window is wider than the work area).
+/// With `was_above` it stays above while it fits there, even when it would fit below. The returned `bool` is the side: `true` above.
 /// Saturating arithmetic only.
-pub fn place(comp: Rect, w: i32, h: i32, work: Rect) -> (i32, i32) {
-    let y = if comp.bottom.saturating_add(h) <= work.bottom { comp.bottom } else { comp.top.saturating_sub(h) }
-        .min(work.bottom.saturating_sub(h))
-        .max(work.top);
+pub fn place(comp: Rect, w: i32, h: i32, work: Rect, was_above: bool) -> (i32, i32, bool) {
+    let above_y = comp.top.saturating_sub(h);
+    let above = comp.bottom.saturating_add(h) > work.bottom || (was_above && above_y >= work.top);
+    let y = if above { above_y } else { comp.bottom }.min(work.bottom.saturating_sub(h)).max(work.top);
     let x = if comp.left.saturating_add(w) > work.right { work.right.saturating_sub(w) } else { comp.left };
-    (x.max(work.left), y)
+    (x.max(work.left), y, above)
 }

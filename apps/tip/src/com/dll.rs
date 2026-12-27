@@ -2,6 +2,7 @@ use super::service::TextService;
 use crate::guard;
 use crate::guids::{CLSID_SHANJIE, LANGID_ZH_TW, PROFILE_NAME, PROFILE_SHANJIE};
 use std::ffi::c_void;
+use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use windows::Win32::Foundation::{
@@ -13,9 +14,9 @@ use windows::Win32::System::Com::{
     IClassFactory_Impl,
 };
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY, KEY_WRITE, REG_OPTION_NON_VOLATILE,
-    REG_OPTION_OPEN_LINK, REG_SAM_FLAGS, REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegOpenKeyExW,
-    RegSetValueExW,
+    HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY, KEY_WRITE, REG_CREATE_KEY_DISPOSITION,
+    REG_CREATED_NEW_KEY, REG_OPTION_NON_VOLATILE, REG_OPTION_OPEN_LINK, REG_SAM_FLAGS, REG_SZ, RegCloseKey,
+    RegCreateKeyExW, RegDeleteTreeW, RegOpenKeyExW, RegSetValueExW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::HKL;
 use windows::Win32::UI::TextServices::{
@@ -190,10 +191,11 @@ fn reg_str(key: HKEY, name: Option<&str>, value: &str) -> Result<()> {
     unsafe { RegSetValueExW(key, pn, None, REG_SZ, Some(&v)) }.ok()
 }
 
-fn create_key(path: &str) -> Result<HKEY> {
+fn create_key(path: &str) -> Result<(HKEY, bool)> {
     let p = wide_nul(path);
     let mut h = HKEY::default();
-    // SAFETY: `p` is NUL-terminated; `h` is a valid out pointer.
+    let mut disposition = REG_CREATE_KEY_DISPOSITION::default();
+    // SAFETY: `p` is NUL-terminated and both outputs are writable.
     unsafe {
         RegCreateKeyExW(
             HKEY_LOCAL_MACHINE,
@@ -204,27 +206,42 @@ fn create_key(path: &str) -> Result<HKEY> {
             KEY_WRITE,
             None,
             &mut h,
-            None,
+            Some(&mut disposition),
         )
     }
     .ok()?;
-    Ok(h)
+    Ok((h, disposition == REG_CREATED_NEW_KEY))
 }
 
-fn register_com() -> Result<()> {
+fn register() -> Result<()> {
     let dll = module_path().ok_or_else(guard::fail)?;
+    let icon = dll.as_path();
+    #[cfg(target_arch = "x86")]
+    let native = dll.with_file_name(bopomola_protocol::ids::IDS.tip_dll);
+    #[cfg(target_arch = "x86")]
+    let icon = match native.metadata() {
+        Ok(meta) if meta.is_file() => native.as_path(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => icon,
+        _ => return Err(guard::fail()),
+    };
+    let path = dll.to_str().ok_or_else(guard::fail)?;
     let base = clsid_key();
-    let k = create_key(&base)?;
+    let (k, created) = create_key(&base)?;
     let r = reg_str(k, None, PROFILE_NAME);
     // SAFETY: `k` was opened above.
     unsafe { _ = RegCloseKey(k) };
-    r?;
-    let k = create_key(&format!("{base}\\InprocServer32"))?;
-    let r = reg_str(k, None, dll.to_str().ok_or_else(guard::fail)?)
-        .and_then(|_| reg_str(k, Some("ThreadingModel"), "Apartment"));
-    // SAFETY: `k` was opened above.
-    unsafe { _ = RegCloseKey(k) };
-    r
+    let result = r.and_then(|_| {
+        let (k, _) = create_key(&format!("{base}\\InprocServer32"))?;
+        let r = reg_str(k, None, path).and_then(|_| reg_str(k, Some("ThreadingModel"), "Apartment"));
+        // SAFETY: `k` was opened above.
+        unsafe { _ = RegCloseKey(k) };
+        r?;
+        register_tsf(icon)
+    });
+    if created && result.is_err() {
+        unregister_all()?;
+    }
+    result
 }
 
 /// The five categories of docs/spec/windows-tip.md §3.2 (shared by register and unregister, W8-06).
@@ -249,9 +266,10 @@ fn with_com<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
     r
 }
 
-fn register_tsf() -> Result<()> {
+fn register_tsf(icon: &std::path::Path) -> Result<()> {
     with_com(|| {
         let desc: Vec<u16> = PROFILE_NAME.encode_utf16().collect();
+        let icon_file: Vec<u16> = icon.as_os_str().encode_wide().collect();
         // SAFETY: plain COM calls with live arguments.
         unsafe {
             let profiles: ITfInputProcessorProfileMgr =
@@ -261,7 +279,7 @@ fn register_tsf() -> Result<()> {
                 LANGID_ZH_TW,
                 &PROFILE_SHANJIE,
                 &desc,
-                &[],
+                &icon_file,
                 0,
                 HKL::default(),
                 0,
@@ -358,7 +376,7 @@ fn unregister_all() -> Result<()> {
 
 #[unsafe(no_mangle)]
 pub extern "system" fn DllRegisterServer() -> HRESULT {
-    guard::com(|| register_com().and_then(|_| register_tsf())).into()
+    guard::com(register).into()
 }
 
 #[unsafe(no_mangle)]

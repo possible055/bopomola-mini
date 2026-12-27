@@ -291,14 +291,6 @@ pub fn build_version_and_icon_res(info: &VersionInfo<'_>, ico: &[u8]) -> Vec<u8>
     res
 }
 
-/// Writes `version.res` inside `OUT_DIR` and returns its path.
-pub fn write_version_res(out_dir: &std::path::Path, info: &VersionInfo<'_>) -> std::path::PathBuf {
-    let bytes = build_version_res(info);
-    let path = out_dir.join("version.res");
-    std::fs::write(&path, bytes).expect("write version.res");
-    path
-}
-
 /// Writes `app.res` (`RT_VERSION` + `RT_ICON` + `RT_GROUP_ICON`) inside `OUT_DIR` and returns its path.
 pub fn write_version_and_icon_res(out_dir: &std::path::Path, info: &VersionInfo<'_>, ico: &[u8]) -> std::path::PathBuf {
     let bytes = build_version_and_icon_res(info, ico);

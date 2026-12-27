@@ -86,6 +86,8 @@ export component SettingsWindow inherits Window {
     in-out property <int> shift-side-idx: 0;
     in-out property <bool> cjk-spacing: false;
     in-out property <bool> simplified-output: false;
+    in-out property <bool> simplified-phrases: false;
+    in-out property <bool> simplified-context: false;
     in-out property <int> asset-mode-idx: 1;
     in-out property <int> inference-backend-idx: 0;
     in-out property <int> rerank-thread-mode-idx: 0;
@@ -210,6 +212,9 @@ export component SettingsWindow inherits Window {
                     shift-side-idx <=> root.shift-side-idx;
                     cjk-spacing <=> root.cjk-spacing;
                     simplified-output <=> root.simplified-output;
+                    simplified-phrases <=> root.simplified-phrases;
+                    simplified-context <=> root.simplified-context;
+                    rerank: root.rerank && root.demote-sensitive;
                     asset-mode-idx <=> root.asset-mode-idx;
                     inference-backend-idx <=> root.inference-backend-idx;
                     rerank-thread-mode-idx <=> root.rerank-thread-mode-idx;

@@ -19,6 +19,11 @@ function Get-Sha256Lower([string]$Path) {
 $openccDir = Join-Path $dataDir 'opencc'
 $openccSums = Join-Path $openccDir 'SHA256SUMS'
 $openccCount = 0
+$requiredTables = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+$requiredTables.UnionWith([string[]]@(
+    'CJK_Compatibility_Ideographs.txt', 'STCharacters.txt', 'TSCharacters.txt', 'TSPhrases.txt',
+    'TWPhrasesRev.txt', 'TWVariants.txt', 'TWVariantsRev.txt', 'TWVariantsRevPhrases.txt'
+))
 if (-not (Test-Path -LiteralPath $openccSums -PathType Leaf)) {
     $errors.Add("Missing $openccSums")
 } else {
@@ -27,14 +32,14 @@ if (-not (Test-Path -LiteralPath $openccSums -PathType Leaf)) {
         $errors.Add("Empty checksum file: $openccSums")
     }
     foreach ($line in $sumLines) {
-        if ($line -notmatch '^([0-9a-fA-F]{64})\s+\*?(.+)$') {
+        if ($line -cnotmatch '^([0-9a-f]{64})  ([A-Za-z_]+\.txt)$') {
             $errors.Add("Malformed line in data/opencc/SHA256SUMS: $line")
             continue
         }
-        $want = $Matches[1].ToLowerInvariant()
-        $relName = $Matches[2].Trim()
-        if ($relName -match '(^|[\\/])\.\.([\\/]|$)' -or [IO.Path]::IsPathRooted($relName)) {
-            $errors.Add("Unsafe path in data/opencc/SHA256SUMS: $relName")
+        $want = $Matches[1]
+        $relName = $Matches[2]
+        if (-not $requiredTables.Remove($relName)) {
+            $errors.Add("Unexpected or duplicate OpenCC table in SHA256SUMS: $relName")
             continue
         }
         $target = Join-Path $openccDir $relName
@@ -47,6 +52,9 @@ if (-not (Test-Path -LiteralPath $openccSums -PathType Leaf)) {
             $errors.Add("SHA-256 mismatch for data/opencc/$relName : expected $want, got $got")
         }
         $openccCount++
+    }
+    foreach ($missing in $requiredTables) {
+        $errors.Add("Missing checksum for data/opencc/$missing")
     }
 }
 

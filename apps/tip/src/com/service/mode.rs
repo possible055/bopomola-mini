@@ -369,12 +369,16 @@ impl TextService_Impl {
                 let (o2, ctx2) = (outcome.clone(), ctx.clone());
                 let granted = doc::request(&ctx, tid, doc::SYNC_WRITE, move |ec| {
                     let svc = svc.get();
-                    let Some(out) = client::set_ascii(me, new_on) else {
+                    let Some(privacy) = svc.composition_privacy(ec, &ctx2) else {
+                        return Ok(());
+                    };
+                    let allow_learning = svc.active.get() && privacy.allow_learning;
+                    let Some(out) = client::set_ascii(me, new_on, allow_learning) else {
                         svc.end_stale_comp(ec, &ctx2, tid);
                         o2.set(Outcome { pass: true, ..Default::default() });
                         return Ok(());
                     };
-                    if out.took_over {
+                    if out.took_over || out.core_error {
                         svc.end_stale_comp(ec, &ctx2, tid);
                     }
                     if out.core_error {
@@ -395,9 +399,13 @@ impl TextService_Impl {
                     }
                     let page_keys_open = keys::page_keys_open(&out);
                     let sel_open = out.candidate_selected >= 0;
-                    let action = capture_action(ec, &ctx2, &svc.comp, &svc.last_anchor, &out, false);
-                    let comp = svc.comp.borrow().clone();
-                    let mode_hint = modehint::capture_from_context(ec, &ctx2, comp.as_ref().map(|c| &c.composition));
+                    let action = capture_action(ec, &ctx2, &svc.comp, &svc.last_anchor, &out, privacy.suppress_cand);
+                    let mode_hint = if privacy.blocks_hint() {
+                        None
+                    } else {
+                        let comp = svc.comp.borrow().clone();
+                        modehint::capture_from_context(ec, &ctx2, comp.as_ref().map(|c| &c.composition))
+                    };
                     o2.set(Outcome {
                         ran: true,
                         page_keys_open,

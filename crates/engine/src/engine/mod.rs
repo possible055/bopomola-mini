@@ -18,6 +18,7 @@ pub(crate) use crate::assets::{load_lexicon_core_text, stream_capping_word_bits}
 pub use crate::language::layout::{Layout, effective_fuzzy_for};
 pub(crate) use crate::language::pattern::{PatternPath, PatternWord};
 pub use crate::storage::backing::AssetMode;
+pub use crate::tinylm::RerankVocabulary;
 pub(crate) use english::EnIndex;
 pub use english::{AutoEvent, english_writing};
 pub use jobs::{
@@ -359,6 +360,8 @@ pub struct Engine {
     /// when the loaded small model declares L, else its trailing English word (and one space after it), else empty. Never returned over
     /// the C ABI, written, logged or sent anywhere; cleared with `left` (`clear_all`) and after a rule 22 pass-through.
     pub(in crate::engine) left_full: String,
+    /// Bytes from Zhuyin auto-commits at the end of the longer context. Both contexts retain suffixes.
+    pub(in crate::engine) left_committed_bytes: usize,
     /// `left_full` holds the last L characters of a longer text (it was cut), so a word starting at its first character may be half
     /// of one.
     pub(in crate::engine) left_cut: bool,
@@ -444,9 +447,7 @@ pub struct Engine {
     /// Stretches the fuzzy-sound rule kept out of the current decode's job (`fuzzy_skips`): their n-gram first path has a fuzzy word. Reset
     /// with the job in `invalidate`.
     pub(in crate::engine) fuzzy_skips: usize,
-    /// docs/spec/semantic-rerank.md §6.2: renewed from `GENERATION` only where decoding changes: every `refresh`, `clear_all`, the model and
-    /// decoding settings (`load_lm`, `set_lm`, `load_tinylm`, `load_colloquial`, `set_rerank`, `set_rerank_level`, `set_profile`, `set_demote`,
-    /// learning open/clear, the evaluation-only `set_learn_guard`, `set_reading_decode` and `set_recur`).
+    /// Renewed when decoding or the host's rerank context policy changes.
     pub(in crate::engine) generation: u64,
     /// The job of the last refresh, until `take_rerank_job` or the next change.
     pub(in crate::engine) rerank_job: Option<RerankJob>,

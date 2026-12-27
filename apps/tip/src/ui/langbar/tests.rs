@@ -548,7 +548,28 @@ fn icon_metrics_fill_canvas_without_clipping_across_dpis() {
         let inner = s - 2.0 * (m.inset + m.stroke * 0.5);
         assert!(inner > m.font_size, "inner cavity ({inner}) must exceed font_size ({}) at size={size}", m.font_size);
         assert!(m.radius > 0.0 && m.radius < inner * 0.5, "corner radius fits cleanly at size={size}");
-        assert!(m.nudge_y < 0.0 && m.nudge_y.abs() < s * 0.1, "optical nudge stays subtle at size={size}");
+    }
+}
+
+#[test]
+fn icon_glyph_ink_is_centered_in_frame_across_modes_and_dpis() {
+    let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for size in [16, 20, 24, 32, 40, 48] {
+        let n = size as usize;
+        let m = icon_metrics(size);
+        let edge = (m.inset + m.stroke * 0.5).ceil() as usize + 1;
+        for (ascii, simplified) in [(false, false), (false, true), (true, false)] {
+            let px = render_icon_bgra(size, ascii, simplified, true).expect("rendered icon");
+            let inked: Vec<usize> =
+                (edge..n - edge).filter(|y| (edge..n - edge).any(|x| px[(y * n + x) * 4 + 3] >= 96)).collect();
+            let above = inked[0];
+            let below = n - 1 - inked[inked.len() - 1];
+            assert!(
+                above.abs_diff(below) <= 1,
+                "{} at size={size}: {above}px above, {below}px below",
+                icon_glyph(ascii, simplified)
+            );
+        }
     }
 }
 
@@ -571,7 +592,7 @@ fn simplified_output_menu_item_tracks_state_and_is_enabled_across_all_layouts() 
 
 #[test]
 fn icon_glyph_tooltip_and_cache_key_separate_traditional_simplified_and_english() {
-    assert_eq!(icon_glyph(false, false), "解");
+    assert_eq!(icon_glyph(false, false), "中");
     assert_eq!(icon_glyph(false, true), "簡");
     assert_eq!(icon_glyph(true, false), "英");
     assert_eq!(icon_glyph(true, true), "英");

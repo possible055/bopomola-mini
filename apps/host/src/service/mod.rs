@@ -1,3 +1,4 @@
+mod context;
 mod idle;
 mod output;
 mod reload;
@@ -11,15 +12,16 @@ mod tests;
 pub use worker::BackgroundWorker;
 pub(crate) use worker::{run_job, run_job_cancellable};
 
-use self::output::{compute_learning_flags, empty_out, resolve_app_chat_state, run_engine_guarded, to_core_key};
-use self::reload::{load_simplified, resolve_shuangpin};
+use self::output::{
+    SimplifiedOutput, compute_learning_flags, empty_out, resolve_app_chat_state, run_engine_guarded, to_core_key,
+};
+use self::reload::resolve_shuangpin;
 use self::rerank::Owner;
 use self::trace::KeyTimings;
 use crate::config;
 use crate::config::profile::{self, AppIdentity};
 use crate::debug_trace::sysinfo::sample_process_resources;
 use crate::debug_trace::{DebugTracer, SessionMeta, sample_cpu};
-use crate::simplified::SimplifiedConverter;
 use bopomola_config::{ProfileMode, SettingKey, Settings, SettingsStore, StoreError};
 use bopomola_engine::api::{Assets, BuildConfig, JobResult, KeyContext, LiveConfig};
 use bopomola_engine::engine::{Engine, EngineError, KeyKind, Layout, ResetMode};
@@ -124,8 +126,7 @@ struct EngineSlot {
     learning_dir: Option<PathBuf>,
     learning_unavailable: bool,
     ctx_allow_learning: bool,
-    simplified: Option<Arc<SimplifiedConverter>>,
-    simplified_on: bool,
+    simplified: Option<Box<SimplifiedOutput>>,
 }
 
 impl EngineSlot {
@@ -173,9 +174,11 @@ impl InputService {
         launcher: Option<LaunchCallback>,
         shuangpin_loader: Option<ShuangpinLoader>,
     ) -> Result<Self, EngineError> {
+        let settings = store.load().expect("initial test settings");
         Self::new_with_tracer(
             assets,
             store,
+            settings,
             learning_dir,
             launcher,
             shuangpin_loader,
@@ -186,18 +189,12 @@ impl InputService {
     pub fn new_with_tracer(
         assets: Arc<Assets>,
         store: Arc<dyn SettingsStore>,
+        settings: Settings,
         learning_dir: Option<PathBuf>,
         launcher: Option<LaunchCallback>,
         shuangpin_loader: Option<ShuangpinLoader>,
         tracer: Arc<DebugTracer>,
     ) -> Result<Self, EngineError> {
-        let mut settings = match store.load() {
-            Ok(s) => s,
-            Err(e) => {
-                report_store_failure("ServiceInitSettingsLoad", e);
-                Settings::default()
-            }
-        };
         tracer.sync_enabled(settings.debug_trace, SessionMeta::from_assets(&assets, &settings, "startup"));
         let shuangpin = resolve_shuangpin(&settings, shuangpin_loader.as_deref());
         let (build, live, mut client_config) =
@@ -212,9 +209,11 @@ impl InputService {
         client_config.rerank_levels_mask = rerank_levels_mask;
         client_config.loaded_packs_mask = build.packs;
         client_config.learning_status_flags = learning_flags;
-        let simplified = settings.simplified_output.then(|| load_simplified(assets.install_dir())).flatten();
-        settings.simplified_output = simplified.is_some();
-        client_config.simplified_output = settings.simplified_output;
+        let simplified = SimplifiedOutput::load(assets.install_dir(), &settings, || engine.rerank_vocabulary());
+        client_config.simplified_output = simplified.is_some();
+        if proto::ids::BENCH_BUILD {
+            SimplifiedOutput::trace_config(&tracer, simplified.as_deref(), &settings);
+        }
         let hashed = profile::build_hashed_profiles(&settings.app_profiles);
 
         Ok(Self {
@@ -237,7 +236,6 @@ impl InputService {
                 learning_unavailable,
                 ctx_allow_learning: false,
                 simplified,
-                simplified_on: settings.simplified_output,
             }),
             rerank_worker: BackgroundWorker::spawn_cancellable(
                 "bopomola-mini-rerank",
@@ -267,14 +265,12 @@ impl InputService {
         &self.tracer
     }
 
-    /// Trims engine caches, and for `low_memory` also drops an unused Simplified table. Returns `false` without trimming
-    /// while the engine is busy or composing.
     pub fn trim_memory(&self, low_memory: bool) -> bool {
         let trace_on = self.tracer.is_enabled();
         let res_before = trace_on.then(sample_process_resources);
         let start_ts_us = if trace_on { self.tracer.now_us() } else { 0 };
         let t0 = trace_on.then(Instant::now);
-        let displaced = {
+        {
             let mut slot = match self.slot.try_lock() {
                 Ok(g) => g,
                 Err(std::sync::TryLockError::WouldBlock) => return false,
@@ -284,9 +280,7 @@ impl InputService {
                 return false;
             }
             slot.engine.trim_memory();
-            if low_memory && !slot.simplified_on { slot.simplified.take() } else { None }
-        };
-        drop(displaced);
+        }
         if let (Some(t), Some(before)) = (t0, res_before) {
             let dur_us = t.elapsed().as_micros() as u64;
             let after = sample_process_resources();
@@ -457,8 +451,7 @@ impl InputService {
                 self.store.write(SettingKey::Rerank, u32::from(!s.rerank))
             }
             MenuAction::ToggleSimplifiedOutput => {
-                let Some(s) = load_cur() else { return };
-                self.store.write(SettingKey::SimplifiedOutput, u32::from(!s.simplified_output))
+                self.store.write(SettingKey::SimplifiedOutput, u32::from(!self.client_config().simplified_output))
             }
             MenuAction::ToggleThisAppChat => {
                 let Some(exe) = auth.exe_basename.as_deref() else { return };
@@ -521,7 +514,10 @@ impl InputService {
         let (mut wait_rerank_us, mut wait_rerank_timed_out, mut wait_rerank_applied) = (0u64, false, false);
         if should_wait {
             let t_w = trace_on.then(Instant::now);
-            let (timed_out, applied) = self.wait_and_apply_pending_rerank(me);
+            let (timed_out, applied) = match self.wait_and_apply_pending_rerank(me, cfg_gen) {
+                Ok(status) => status,
+                Err(generation) => return empty_out(generation, false, true),
+            };
             wait_rerank_us = t_w.map_or(0, |t| t.elapsed().as_micros() as u64);
             wait_rerank_timed_out = timed_out;
             wait_rerank_applied = applied;
@@ -604,7 +600,7 @@ impl InputService {
             finalize_us = t_fin.map_or(0, |t| t.elapsed().as_micros() as u64);
             composing_after = slot.composing;
             window_after = slot.window;
-            (displaced, promoted) = if !slot.composing { self.promote_pending_locked(&mut slot) } else { (None, None) };
+            (displaced, promoted) = self.promote_pending_locked(&mut slot);
             res
         };
         if trace_on {
@@ -667,7 +663,7 @@ impl InputService {
                 }
             };
             composing = slot.composing;
-            (displaced, promoted) = if !slot.composing { self.promote_pending_locked(&mut slot) } else { (None, None) };
+            (displaced, promoted) = self.promote_pending_locked(&mut slot);
             res
         };
         if trace_on {
@@ -704,7 +700,7 @@ impl InputService {
                 }
             };
             composing = slot.composing;
-            (displaced, promoted) = if !slot.composing { self.promote_pending_locked(&mut slot) } else { (None, None) };
+            (displaced, promoted) = self.promote_pending_locked(&mut slot);
             res
         };
         if trace_on {
@@ -730,7 +726,7 @@ impl InputService {
             if slot.owner != Some(me) {
                 return empty_out(cfg_gen, true, true);
             }
-            let allow_write = auth.may_learn_write && allow_learning;
+            let allow_write = auth.may_learn_write && allow_learning && slot.ctx_allow_learning;
             let res = run_engine_guarded(&mut slot.engine, |e| e.set_ascii_with_context(on, allow_write));
             let res = match res {
                 Ok(o) => self.finalize_output(&mut slot, me, cfg_gen, false, o).0,
@@ -740,7 +736,7 @@ impl InputService {
                 }
             };
             composing = slot.composing;
-            (displaced, promoted) = if !slot.composing { self.promote_pending_locked(&mut slot) } else { (None, None) };
+            (displaced, promoted) = self.promote_pending_locked(&mut slot);
             res
         };
         if trace_on {
@@ -846,8 +842,8 @@ impl InputService {
                 }
                 Ok(None) => {}
                 Err(()) => {
-                    self.reset_slot_and_owner(&mut slot);
-                    break;
+                    let config_gen = self.reset_after_job_error(slot, cfg_gen);
+                    return Polled { config_gen, pending: false, pred_pending: false, what: PollResult::Idle };
                 }
             }
         }
@@ -874,9 +870,17 @@ impl InputService {
         Polled { config_gen: cfg_gen, pending, pred_pending, what }
     }
 
-    fn wait_and_apply_pending_rerank(&self, me: Owner) -> (bool, bool) {
+    fn reset_after_job_error(&self, mut slot: std::sync::MutexGuard<'_, EngineSlot>, cfg_gen: u64) -> u64 {
+        self.reset_slot_and_owner(&mut slot);
+        let (displaced, promoted) = self.promote_pending_locked(&mut slot);
+        drop(slot);
+        drop(displaced);
+        promoted.map_or(cfg_gen, |meta| self.publish_engine_meta(meta))
+    }
+
+    fn wait_and_apply_pending_rerank(&self, me: Owner, cfg_gen: u64) -> Result<(bool, bool), u64> {
         if !self.rerank_worker.pending(me) {
-            return (false, false);
+            return Ok((false, false));
         }
         let timed_out = self.rerank_worker.wait_until_ready(me, KEY_RERANK_WAIT);
         let mut applied = false;
@@ -885,11 +889,11 @@ impl InputService {
             if slot.owner == Some(me) {
                 match run_engine_guarded(&mut slot.engine, |e| e.apply_job(result)) {
                     Ok(out) => applied = out.is_some(),
-                    Err(()) => self.reset_slot_and_owner(&mut slot),
+                    Err(()) => return Err(self.reset_after_job_error(slot, cfg_gen)),
                 }
             }
         }
-        (timed_out, applied)
+        Ok((timed_out, applied))
     }
 
     fn ensure_owner(&self, slot: &mut EngineSlot, me: Owner) -> bool {

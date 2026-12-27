@@ -2,13 +2,14 @@ use crate::com::service::keyboard::pending::{
     CandPendingAction, Outcome, PendingKeyMeta, RealPendingKeyPort, TimerReapOutcome, classify_cand_action_pending,
     process_pending_timer_reap,
 };
-use crate::com::service::{TextService_Impl, ctx_id};
+use crate::com::service::{TextService, TextService_Impl, ctx_id};
 use crate::com::settings_launch;
 use crate::document::doc::{self, CompSlot};
 use crate::document::layout_retry::CompAnchorCache;
 use crate::guard;
 use crate::input::cjk_spacing::LastCharKind;
 use crate::input::keys::{self, Key};
+use crate::input::privacy_gate::{self, ScopeVerdict};
 use crate::link::client::{self, Reply};
 use crate::link::poll::{self, RowAction};
 use crate::tsf::same_com_identity;
@@ -46,6 +47,24 @@ pub(in crate::com::service) fn capture_action(
         return poll::row_action_for(out, show);
     }
     poll::row_action_for(out, None)
+}
+
+impl TextService {
+    pub(in crate::com::service) fn composition_privacy(&self, ec: u32, ctx: &ITfContext) -> Option<ScopeVerdict> {
+        let comp = self.comp.borrow().clone()?;
+        if !same_com_identity(&comp.ctx, ctx) {
+            return None;
+        }
+        // SAFETY: the live composition belongs to the context of the current edit session.
+        let range = unsafe { comp.composition.GetRange() }.ok();
+        // SAFETY: `ec` is the running edit session cookie for `ctx` and its composition range.
+        let mut privacy = unsafe { privacy_gate::sample_context(ec, ctx, range.as_ref()) };
+        if range.is_none() && !privacy.suppress_cand {
+            privacy = ScopeVerdict::FAIL_CLOSED;
+        }
+        self.last_field_sensitive.set(!privacy.allow_learning);
+        Some(privacy)
+    }
 }
 
 impl TextService_Impl {
@@ -157,18 +176,12 @@ impl TextService_Impl {
                 let (o2, ctx2) = (outcome.clone(), ctx.clone());
                 let granted = doc::request(&ctx, tid, doc::SYNC_WRITE, move |ec| {
                     let svc = svc.get();
-                    if !svc.comp.borrow().as_ref().is_some_and(|c| same_com_identity(&c.ctx, &ctx2)) {
+                    let Some(privacy) = svc.composition_privacy(ec, &ctx2) else {
                         return Ok(());
-                    }
-                    let comp_range = svc.comp.borrow().as_ref().and_then(|c| {
-                        // SAFETY: live composition verified above to belong to `ctx2` in `ec`.
-                        unsafe { c.composition.GetRange().ok() }
-                    });
-                    // SAFETY: `ec` is the active edit session cookie for `ctx2`.
-                    let privacy = unsafe { crate::input::privacy_gate::sample_context(ec, &ctx2, comp_range.as_ref()) };
-                    svc.last_field_sensitive.set(!privacy.allow_learning);
+                    };
+                    let allow_learning = svc.active.get() && privacy.allow_learning;
                     let maybe_out = match action {
-                        cand::CandAction::Pick(index) => client::pick(me, index),
+                        cand::CandAction::Pick(index) => client::pick(me, index, allow_learning),
                         cand::CandAction::Page(delta) => client::page(me, delta),
                         cand::CandAction::Expand { vertical } => {
                             let kind = if vertical {
@@ -176,7 +189,6 @@ impl TextService_Impl {
                             } else {
                                 10 /* DOWN */
                             };
-                            let allow_learning = svc.active.get() && privacy.allow_learning;
                             match client::key(me, Key { kind, ch: 0, modifiers: 0 }, true, allow_learning, Vec::new()) {
                                 Reply::Out(o) => Some(o),
                                 Reply::Pending => {
@@ -205,23 +217,17 @@ impl TextService_Impl {
                         o2.set(Outcome { eaten: true, ..Default::default() });
                         return Ok(());
                     };
-                    if out.took_over {
+                    if out.took_over || out.core_error {
                         svc.end_stale_comp(ec, &ctx2, tid);
                     }
                     if out.core_error {
-                        o2.set(Outcome {
-                            ran: true,
-                            keep_ui: !out.took_over,
-                            pending: out.pending,
-                            pred_pending: out.pred_pending,
-                            ..Default::default()
-                        });
+                        o2.set(Outcome { ran: true, ..Default::default() });
                         return Ok(());
                     }
                     if matches!(action, cand::CandAction::Page(_)) && !out.handled {
                         o2.set(Outcome {
                             ran: true,
-                            keep_ui: true,
+                            keep_ui: !privacy.suppress_cand,
                             pending: out.pending,
                             pred_pending: out.pred_pending,
                             ..Default::default()

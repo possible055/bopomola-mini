@@ -13,6 +13,7 @@ pub use theme::{process_may_register_langbar, system_uses_light_theme};
 
 use crate::com::dll;
 use crate::com::service::TextService;
+use crate::com::settings_launch;
 use crate::guard;
 use crate::guids::{CLSID_SHANJIE, PROFILE_NAME};
 use crate::link::client;
@@ -265,6 +266,11 @@ impl LangBarButton_Impl {
             return;
         };
         if !client::may_menu_action() {
+            return;
+        }
+        // The background host cannot give Settings the foreground, so it launches only for callers the token gate refuses.
+        if cmd == MenuCmd::OpenSettings && settings_launch::can_launch_settings() {
+            let _ = settings_launch::launch_settings();
             return;
         }
         let svc = self.state.try_borrow().ok().and_then(|st| st.svc.clone());

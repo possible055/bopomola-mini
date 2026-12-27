@@ -8,7 +8,7 @@ BopoMola Mini source code is licensed under `Apache-2.0` (see the root `LICENSE`
 - **Slint UI toolkit license:** [`Slint-Royalty-free-2.0.md`](Slint-Royalty-free-2.0.md)
 - **Ministry of Education (R.O.C.) dictionary notices:** [`MOE-dict-revised-terms.txt`](MOE-dict-revised-terms.txt) and [`MOE-dict-concised-terms.txt`](MOE-dict-concised-terms.txt)
 
-**Distribution scope:** `scripts/build.ps1` copies only runtime allowlisted files into `dist/data/` (runtime tables `variant-order.tsv`, `demote.tsv`, `rerank-protect.tsv`, `std-exempt.tsv`, `word-boost.tsv`, `english.tsv`, `mixed-words.tsv`, and `english-next.tsv` in `data/lexicon/`, compiled binary indexes `lexicon-core.sjlx`, `predidx-core.sjpi`, and `bigram.sjli`, model files in `data/lm/`, each pack's `*-add.tsv`, `*-boost.tsv`, and `*-protect.tsv` in `data/packs/`, and `TSCharacters.txt` / `TSPhrases.txt` in `data/opencc/`), plus `LICENSE` and `LICENSES/` (including `colloquial-attribution.tsv` and generated `THIRD-PARTY-RUST-NOTICES.txt`). The five core text sources compiled into `lexicon-core.sjlx` (`mcbpmf-data.txt`, `overlay-add.tsv`, `sandhi-add.tsv`, `names-add.tsv`, and `digits.tsv`) are not distributed as raw text in standard builds (they are copied only with `-SkipIndexes`), though their contents remain inside the compiled indexes and all source licenses and attributions below still apply. Build-time, provenance, and checksum files (including `data/lexicon/chewing-symbols.dat`, `data/lexicon/tw-conv.tsv`, `data/opencc/SHA256SUMS`, `data/packs/*.json`, and `data/packs/*-sources.tsv`) are not distributed in `dist/`. Top-level `data/english-*.txt` files are not copied into `dist/`; `data/english-extra.txt` and `data/lexicon/names-english.txt` are compiled directly into `bopomola-engine`.
+**Distribution scope:** `scripts/build.ps1` copies only runtime allowlisted files into `dist/data/` (runtime tables `variant-order.tsv`, `demote.tsv`, `rerank-protect.tsv`, `std-exempt.tsv`, `word-boost.tsv`, `english.tsv`, `mixed-words.tsv`, and `english-next.tsv` in `data/lexicon/`, compiled binary indexes `lexicon-core.sjlx`, `predidx-core.sjpi`, and `bigram.sjli`, model files in `data/lm/`, each pack's `*-add.tsv`, `*-boost.tsv`, and `*-protect.tsv` in `data/packs/`, and the runtime OpenCC tables listed in §3), plus `LICENSE` and `LICENSES/` (including `colloquial-attribution.tsv` and generated `THIRD-PARTY-RUST-NOTICES.txt`). The five core text sources compiled into `lexicon-core.sjlx` (`mcbpmf-data.txt`, `overlay-add.tsv`, `sandhi-add.tsv`, `names-add.tsv`, and `digits.tsv`) are not distributed as raw text in standard builds (they are copied only with `-SkipIndexes`), though their contents remain inside the compiled indexes and all source licenses and attributions below still apply. Build-time, provenance, and checksum files (including `data/lexicon/chewing-symbols.dat`, `data/lexicon/tw-conv.tsv`, `data/opencc/SHA256SUMS`, `data/packs/*.json`, and `data/packs/*-sources.tsv`) are not distributed in `dist/`. Top-level `data/english-*.txt` files are not copied into `dist/`; `data/english-extra.txt` and `data/lexicon/names-english.txt` are compiled directly into `bopomola-engine`.
 
 ## 1. Core Lexicon and English Tables
 
@@ -51,7 +51,12 @@ Only each pack's `*-add.tsv` (and optional `*-boost.tsv`, `*-protect.tsv`) is co
 
 | Path | Source | License | Shipped |
 | --- | --- | --- | --- |
-| `data/opencc/TSCharacters.txt`, `TSPhrases.txt` | Unmodified dictionary tables from OpenCC `ver.1.4.2` (`https://github.com/BYVoid/OpenCC`). SHA-256 digests in `data/opencc/SHA256SUMS`. | `Apache-2.0` | Yes |
+| `TSCharacters.txt`, `TSPhrases.txt`, `CJK_Compatibility_Ideographs.txt`, `TWVariantsRevPhrases.txt`, `TWPhrasesRev.txt` | Unmodified [OpenCC ver.1.4.2 dictionaries](https://github.com/BYVoid/OpenCC/tree/ver.1.4.2/data/dictionary). | `Apache-2.0` | Yes |
+| `STCharacters.txt` | Unmodified OpenCC ver.1.4.2 dictionary for optional rerank context normalization. | `Apache-2.0` | Yes |
+| `TWVariants.txt` | Unmodified OpenCC ver.1.4.2 source for the reverse table. | `Apache-2.0` | No |
+| `TWVariantsRev.txt` | Derived by BopoMola Mini from all `TWVariants.txt` mappings and reverse preferences. Run `python scripts/update-opencc.py <reference>` with the text export of OpenCC ver.1.4.2's `TWVariantsRev.ocd2` to rebuild and compare. | `Apache-2.0` | Yes |
+
+Attribution: OpenCC contributors. The repository includes SHA-256 digests for all eight tables in `data/opencc/SHA256SUMS`.
 
 ## 4. Language Models (`data/lm/`)
 
@@ -69,6 +74,7 @@ Binary model files are not tracked in Git; they are downloaded from upstream Bop
 
 | Path | Description | License |
 | --- | --- | --- |
+| `assets/profile.ico` | Vermilion "解" seal icon for the Windows input-method list, drawn for BopoMola Mini. The glyph is rasterized from Yuji Boku (Copyright 2021 The Yuji Project Authors, `https://github.com/Kinutafontfactory/Yuji`, `OFL-1.1`); the OFL note for `assets/shanjie.ico` below applies. | `Apache-2.0` |
 | `assets/shanjie.ico` | Multi-resolution Windows icon from upstream BopoMola. The "解" glyph outline derives from Noto Serif CJK TC Black (Adobe / Google, `OFL-1.1`). Per SIL OFL 1.1 FAQ 1.1 and 1.13 (`https://openfontlicense.org/ofl-faq/`), rasterized icons and artwork are not Font Software and are not subject to the OFL. (Separately, `bopomola-mini-settings.exe` embeds the Inter font via Slint's `i-slint-common` `shared-fontique` feature; its `OFL-1.1-RFN` license and notice are included in `LICENSES/upstream-rust/slint-inter/` and `LICENSES/THIRD-PARTY-RUST-NOTICES.txt`.) | `Apache-2.0` |
 
 ## 6. Required Attributions

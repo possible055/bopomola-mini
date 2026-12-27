@@ -322,6 +322,7 @@ fn config_gen_mismatch_refreshes_config_and_timeout_does_not_trip_breaker() {
 #[test]
 fn pick_sends_t_pick_and_does_not_retry_on_failure() {
     use super::super::{ClientMsg, ServerMsg, proto};
+    let _lock = TIMEOUTS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     struct ClearLink;
     impl Drop for ClearLink {
         fn drop(&mut self) {
@@ -336,30 +337,30 @@ fn pick_sends_t_pick_and_does_not_retry_on_failure() {
 
     let reply_out = composition("你", false);
     server.write_all(&proto::encode_server(1, &ServerMsg::Out(reply_out)).unwrap(), soon()).expect("out written");
-    match super::super::pick(7, 2) {
+    assert!(!super::super::allow_learning_process(), "the test process has no TIP DLL identity");
+    match super::super::pick(7, 2, true) {
         Some(o) => assert!(o.ran && o.preedit == "你".encode_utf16().collect::<Vec<u16>>()),
         None => panic!("pick did not return Out"),
     }
     let req_frame = server.read_frame(soon()).expect("server reads T_PICK request");
-    // PROTO 10: the text service sends `allow_learning: true` (the host's own gate decides, as before; WIN-PICK-LEARN-1).
     assert!(matches!(
         proto::decode_client(&req_frame),
-        Some((1, ClientMsg::Pick { ctx: 7, index: 2, allow_learning: true }))
+        Some((1, ClientMsg::Pick { ctx: 7, index: 2, allow_learning: false }))
     ));
-    // `client::set_ascii` likewise.
     server
         .write_all(&proto::encode_server(2, &ServerMsg::Out(composition("你", false))).unwrap(), soon())
         .expect("out written");
-    assert!(super::super::set_ascii(7, true).is_some());
+    let out = super::super::set_ascii(7, true, true).expect("set_ascii returns Out");
+    assert!(out.ran && out.preedit == "你".encode_utf16().collect::<Vec<u16>>());
     let req_frame = server.read_frame(soon()).expect("server reads T_SET_ASCII request");
     assert!(matches!(
         proto::decode_client(&req_frame),
-        Some((2, ClientMsg::SetAscii { ctx: 7, on: true, allow_learning: true }))
+        Some((2, ClientMsg::SetAscii { ctx: 7, on: true, allow_learning: false }))
     ));
 
     // Broken pipe: `client::pick` returns `None`, drops the dead link, and NEVER retries/reconnects.
     drop(server);
-    assert!(super::super::pick(7, 0).is_none());
+    assert!(super::super::pick(7, 0, false).is_none());
     assert!(super::super::LINK.with(|cell| cell.borrow().is_none()), "failed pick clears LINK without retrying");
 }
 

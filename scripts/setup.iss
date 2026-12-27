@@ -5,6 +5,9 @@
 #if !FileExists("..\dist\data\lm\bigram.sjli") || !FileExists("..\dist\data\lexicon\lexicon-core.sjlx") || !FileExists("..\dist\data\lexicon\predidx-core.sjpi") || !FileExists("..\dist\dnnl.dll")
   #error Build the full distribution (including scripts\build-onednn.ps1 and scripts\build.ps1) before packaging
 #endif
+#if FileExists("..\dist\data\lexicon\english.tsv") && !FileExists("..\dist\data\lexicon\english-auto.sjea")
+  #error Build the English auto-index before packaging the English lexicon
+#endif
 
 [Setup]
 AppId=BopoMolaMini

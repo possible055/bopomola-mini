@@ -277,6 +277,7 @@ impl Engine {
             pred_catch_ups: 0,
             left: String::new(),
             left_full: String::new(),
+            left_committed_bytes: 0,
             left_cut: false,
             recur: RecurGrams::default(),
             recur_on: true,
@@ -464,6 +465,7 @@ impl Engine {
     pub(in crate::engine) fn set_tinylm(&mut self, model: Option<Arc<TinyLm>>) {
         self.tinylm = model;
         self.left_full.clear();
+        self.left_committed_bytes = self.left_committed_bytes.min(self.left.len());
         self.left_cut = false;
     }
 
@@ -512,6 +514,7 @@ impl Engine {
             Some(l) => (last_chars(text, l), text.chars().nth(l).is_some()),
             None => (english_tail(text).map_or_else(String::new, |(_, kept)| kept), false),
         };
+        self.left_committed_bytes = 0;
         self.recur = RecurGrams::from_text(text);
         self.recur_gen = self.recur_gen.wrapping_add(1);
         self.left_fresh = true;
@@ -529,6 +532,7 @@ impl Engine {
     pub(in crate::engine) fn clear_left(&mut self) {
         self.left.clear();
         self.left_full.clear();
+        self.left_committed_bytes = 0;
         // docs/spec/privacy.md §5.2: the prediction row's kept prefix (`TinyLm::forget_pred_prefix`) goes with the left text.
         if let Some(m) = &self.tinylm {
             m.forget_pred_prefix();

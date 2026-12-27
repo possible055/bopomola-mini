@@ -199,6 +199,25 @@ fn update_of_shown_window_above_text_does_not_park_it_below() {
     assert!(after_rect.bottom <= text.top, "updated window should remain above text: win={after_rect:?} text={text:?}");
     let moves = MOVES.with(|m| m.take());
     assert!(moves.iter().all(|&y| y < text.top), "window parked below the text during the update: {moves:?}");
+
+    // One pixel short of nine rows below the text, so only a shorter window fits there.
+    let bottom = work.bottom - (after_rect.bottom - after_rect.top) + 1;
+    let text = RECT { top: bottom - 24, bottom, ..text };
+    let is_above = |rows: usize| {
+        let mut v = sample_show(Mode::VerticalCand, rows, rows as u32);
+        v.rect = Some(text);
+        assert!(show_with_action(&v, None));
+        let mut win = RECT::default();
+        // SAFETY: querying the candidate window's rect after it was presented.
+        assert!(unsafe { GetWindowRect(hwnd, &mut win) }.is_ok());
+        win.bottom <= text.top
+    };
+    assert!(is_above(9));
+    assert!(is_above(2), "a shorter row moved to the other side of the text");
+    hide();
+    assert!(is_above(2), "hiding the row forgot the composition's side");
+    forget_side();
+    assert!(!is_above(2), "a new composition kept the previous one's side");
 }
 
 /// W8-02 / §3.1: verifies `GWLP_USERDATA == 0`, `GCL_CBWNDEXTRA == 0`, unpaired/hidden/cross-page

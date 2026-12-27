@@ -3,10 +3,11 @@ use super::sinit::Stretch;
 use crate::colloquial::{self, Colloquial};
 use crate::engine::composition::PathWord;
 use crate::engine::flypy::{FlypyCandView, FlypyDecodedWord};
-use crate::engine::{Engine, EngineError, Layout, Output};
+use crate::engine::{Engine, EngineError, Layout, Output, RerankVocabulary};
 use crate::lm::Profile;
 use crate::tinylm::trace::{self as tl_trace, TinyLmTraceStats};
 use crate::tinylm::{Learning, RerankLevel, TOPK, TinyLm, TinyLmError, fused_scores_and_eligible};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -38,9 +39,9 @@ pub struct RerankJob {
     pub(in crate::engine) level: RerankLevel,
     /// 1, or the tests' override (`Engine::set_eps_sinit`) when the job was made: the factor on `EPS_SINIT_FINE`, `EPS_SINIT_MID` and `EPS_SINIT_COARSE`, the sizes of the learning term of the fused score.
     pub(in crate::engine) eps_sinit: f64,
-    /// The engine's left context when the job was made: its Han tail (`Engine::left`), or for a model declaring a left-context length L
-    /// the last L characters of `Engine::left_full` (docs/spec/semantic-rerank.md §5.2; nothing longer is copied into a job).
+    /// The model's context window can include picked, confirmed or auto-committed text after the external prefix.
     pub(in crate::engine) left: String,
+    pub(in crate::engine) external_left_bytes: usize,
     pub(in crate::engine) stretches: Vec<Stretch>,
     /// docs/spec/prediction.md §3.3 step 8: counts this job in `model`'s pending rerank jobs from the moment it is made until it has run (or is
     /// dropped unrun), so the prediction row leaves the model alone meanwhile. Holds no text.
@@ -107,6 +108,26 @@ pub enum RerankOutcome {
 }
 
 impl RerankJob {
+    /// Apply the host's model-checked character map only to the retained document prefix.
+    pub fn normalize_external_context(&mut self, map: &HashMap<char, char>) -> bool {
+        if self.external_left_bytes == 0 || map.is_empty() {
+            return false;
+        }
+        let (external, internal) = self.left.split_at(self.external_left_bytes);
+        let mut chars = external.char_indices();
+        let Some((start, first)) = chars.find_map(|(i, ch)| map.get(&ch).map(|&mapped| (i, mapped))) else {
+            return false;
+        };
+        let mut left = String::with_capacity(self.left.len());
+        left.push_str(&external[..start]);
+        left.push(first);
+        left.extend(chars.map(|(_, ch)| map.get(&ch).copied().unwrap_or(ch)));
+        self.external_left_bytes = left.len();
+        left.push_str(internal);
+        self.left = left;
+        true
+    }
+
     /// docs/spec/semantic-rerank.md §6.3: `TinyLm::rerank` on every stretch in order; a candidate longer than the model's context keeps the first.
     /// A stretch's context key is `context_key` of the left context and the text before it as it will be shown,
     /// i.e. with the earlier stretches' chosen candidates (one stretch: the n-gram text before it, as before). A model declaring a
@@ -363,6 +384,25 @@ const _: () = {
 };
 
 impl Engine {
+    pub fn rerank_vocabulary(&self) -> Option<RerankVocabulary> {
+        self.tinylm.clone().map(RerankVocabulary)
+    }
+
+    /// A context policy change retires pending work without decoding or changing the current screen.
+    pub fn invalidate_rerank(&mut self) {
+        let generation = next_generation();
+        if let Some((held_generation, _)) = &mut self.held.texts
+            && *held_generation == self.generation
+        {
+            *held_generation = generation;
+        }
+        self.generation = generation;
+        self.rerank_job = None;
+        if let Some(preview) = &mut self.pred_preview {
+            preview.rerank = None;
+        }
+    }
+
     pub fn rerank_generation(&self) -> u64 {
         self.generation
     }

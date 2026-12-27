@@ -447,6 +447,7 @@ impl Engine {
                 colloquial,
                 level: self.rerank_level,
                 eps_sinit: self.eps_sinit,
+                external_left_bytes: left.len().saturating_sub(self.left_committed_bytes),
                 left,
                 stretches,
                 pending,

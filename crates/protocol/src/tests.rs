@@ -180,6 +180,15 @@ fn length_bounds_are_checked_before_anything_else() {
     let mut big = out();
     big.commit = vec![0x4f60; 33 * 1024];
     assert!(encode_server(1, &ServerMsg::Out(big)).is_none());
+
+    let mut partial = open_out(CAND_MAX, 0, CAND_MAX as u32);
+    let len = encode_server(1, &ServerMsg::Out(partial.clone())).unwrap().len();
+    partial.commit.resize(partial.commit.len() + (MAX_LEN - len) / 2, 0x4f60);
+    assert!(out_fits_frame(&partial));
+    assert_eq!(encode_server(1, &ServerMsg::Out(partial.clone())).unwrap().len(), MAX_LEN);
+    partial.commit.push(0x4f60);
+    assert!(!out_fits_frame(&partial));
+    assert!(encode_server(1, &ServerMsg::Out(partial)).is_none());
 }
 
 #[test]

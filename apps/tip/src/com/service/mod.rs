@@ -207,6 +207,7 @@ impl TextService {
         if let Ok(mut c) = self.last_anchor.try_borrow_mut() {
             c.clear();
         }
+        cand::forget_side();
     }
 
     pub(in crate::com::service) fn next_layout_retry_req_id(&self) -> u64 {

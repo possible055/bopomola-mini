@@ -55,7 +55,7 @@ use windows::Win32::System::Threading::{
     PROCESS_NAME_WIN32, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
     PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_LIMITED_INFORMATION, ProcessMemoryPriority, ProcessPowerThrottling,
     QueryFullProcessImageNameW, ResetEvent, STARTUPINFOW, SetPriorityClass, SetProcessInformation,
-    WaitForMultipleObjects, WaitForSingleObject,
+    WaitForMultipleObjects,
 };
 use windows::Win32::UI::TextServices::{CLSID_TF_InputProcessorProfiles, ITfInputProcessorProfiles};
 use windows::core::{GUID, PCWSTR, PWSTR};
@@ -389,10 +389,12 @@ pub fn run(launch: Launch, force_debug_trace: bool) -> ! {
 
     let t_svc = Instant::now();
     let asset_mode = assets.mode();
+    let profile_mode = initial.profile_mode;
     let service = Arc::new(
         InputService::new_with_tracer(
             assets,
             Arc::clone(&store),
+            initial,
             learning_dir,
             Some(launch_cb),
             Some(sp_loader),
@@ -417,7 +419,7 @@ pub fn run(launch: Launch, force_debug_trace: bool) -> ! {
     }));
 
     trim_process_working_set();
-    spawn_prefetch_models(dir, initial.profile_mode);
+    spawn_prefetch_models(dir, profile_mode);
     run_memory_trim_loop(&service, asset_mode);
 }
 
@@ -735,15 +737,16 @@ fn accept(p: &Pipe) -> bool {
     let mut ov = OVERLAPPED { hEvent: p.event(), ..Default::default() };
     // SAFETY: `ov` stays alive until the connect completes.
     unsafe {
-        let _ = ResetEvent(p.event());
+        if ResetEvent(p.event()).is_err() {
+            return false;
+        }
         match ConnectNamedPipe(p.handle(), Some(&mut ov)) {
             Ok(()) => true,
             Err(e) => match pipeio::win32(&e) {
                 c if c == ERROR_PIPE_CONNECTED.0 => true,
                 c if c == ERROR_IO_PENDING.0 => {
-                    let _ = WaitForSingleObject(p.event(), INFINITE);
                     let mut n = 0u32;
-                    GetOverlappedResult(p.handle(), &ov, &mut n, false).is_ok()
+                    GetOverlappedResult(p.handle(), &ov, &mut n, true).is_ok()
                 }
                 _ => false,
             },
@@ -854,11 +857,12 @@ fn check_client(p: &Pipe, me: &Facts, pid: Option<u32>, hello_identity: AppIdent
     let medium_or_higher = token::is_medium_or_higher_non_restricted(&facts);
     let queried_exe = query_pid_exe_basename(pid);
     let password_manager = queried_exe.as_deref().is_some_and(crate::startup::is_password_manager_exe);
+    let learning = !proto::ids::BENCH_BUILD || std::env::var_os("BOPOMOLA_BENCH_NO_LEARNING").is_none();
     let (exe_basename, may_toggle_app_chat, verified_identity) =
         resolve_client_app_chat(plain_medium, queried_exe, hello_identity);
     let auth = ConnAuth {
-        may_learn_read: medium_or_higher,
-        may_learn_write: plain_medium && !password_manager,
+        may_learn_read: learning && medium_or_higher,
+        may_learn_write: learning && plain_medium && !password_manager,
         may_clear_learning: medium_or_higher,
         may_menu_action: medium_or_higher,
         may_toggle_app_chat,
@@ -870,10 +874,17 @@ fn check_client(p: &Pipe, me: &Facts, pid: Option<u32>, hello_identity: AppIdent
     Some(Client { who, low_trust: !medium_or_higher, auth })
 }
 
+fn accept_frame(session: &mut HostSession, mut frame: Vec<u8>) -> Accept {
+    let accepted = session.accept(&frame);
+    frame.fill(0);
+    std::hint::black_box(&frame);
+    accepted
+}
+
 fn serve(p: &Pipe, conn: u64, ctx: &Arc<ServerCtx>, pid: Option<u32>, pending: PendingGuard) {
     let Ok(first) = p.read_frame(soon(HELLO)) else { return };
     let mut session = HostSession::default();
-    let (seq, app_id) = match session.accept(&first) {
+    let (seq, app_id) = match accept_frame(&mut session, first) {
         Accept::Msg(seq, ClientMsg::Hello { app_id, .. }) => (seq, app_id),
         Accept::VersionMismatch(seq) => return last_word(p, seq, &ServerMsg::Refuse { reason: proto::REFUSE_PROTO }),
         _ => return,
@@ -910,7 +921,7 @@ fn serve(p: &Pipe, conn: u64, ctx: &Arc<ServerCtx>, pid: Option<u32>, pending: P
             Err((code, 0)) if code == pipeio::ERR_TIMEOUT && ctx.service.owns_active_composition(conn) => continue,
             Err(_) => return,
         };
-        let Accept::Msg(seq, msg) = session.accept(&f) else { return };
+        let Accept::Msg(seq, msg) = accept_frame(&mut session, f) else { return };
         let expects_reply = !matches!(msg, ClientMsg::Release { .. } | ClientMsg::Reset { .. });
         match ctx.service.handle(conn, msg, &client.auth) {
             Some(reply) => {

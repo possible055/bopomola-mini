@@ -80,6 +80,7 @@ function Assert-Installed([switch]$CheckRerank) {
     }
     foreach ($unexpected in @(
             'opencc\SHA256SUMS',
+            'opencc\TWVariants.txt',
             'lexicon\tw-conv.tsv',
             'lexicon\chewing-symbols.dat',
             'lexicon\mcbpmf-data.txt',

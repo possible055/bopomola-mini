@@ -1,5 +1,5 @@
 use super::keys::Mods;
-use super::leftctx::is_han;
+use super::leftctx::{is_han, is_terminal};
 
 /// Memory-only classification of the character immediately before the caret.
 /// Holds no character values (R2).
@@ -111,18 +111,7 @@ pub fn passthrough_next_kind(vk: u32, mods: Mods) -> LastCharKind {
     LastCharKind::Unknown
 }
 
-const EXCLUDED_EXES: &[&str] = &[
-    // Terminals
-    "windowsterminal.exe",
-    "wt.exe",
-    "cmd.exe",
-    "powershell.exe",
-    "pwsh.exe",
-    "mintty.exe",
-    "alacritty.exe",
-    "wezterm-gui.exe",
-    "kitty.exe",
-    // Code editors
+const CODE_EDITORS: &[&str] = &[
     "code.exe",
     "code - insiders.exe",
     "cursor.exe",
@@ -143,7 +132,7 @@ pub fn is_excluded_path(path: &str) -> bool {
         return true;
     }
     let lower = leaf.to_ascii_lowercase();
-    EXCLUDED_EXES.contains(&lower.as_str()) || super::privacy_gate::is_password_manager(&lower)
+    is_terminal(&lower) || CODE_EDITORS.contains(&lower.as_str()) || super::privacy_gate::is_password_manager(&lower)
 }
 
 pub fn host_excluded() -> bool {
@@ -262,7 +251,7 @@ mod tests {
 
     #[test]
     fn exclusion_list_and_fail_closed_behavior() {
-        for exe in EXCLUDED_EXES {
+        for exe in CODE_EDITORS.iter().chain(&super::super::leftctx::TERMINALS) {
             assert!(is_excluded_path(&format!(r"C:\Apps\{exe}")), "{exe}");
             assert!(is_excluded_path(&format!(r"C:\Apps\{}", exe.to_ascii_uppercase())), "upper {exe}");
         }

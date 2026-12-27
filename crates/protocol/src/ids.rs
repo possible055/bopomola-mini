@@ -44,7 +44,7 @@ pub struct Ids {
     pub display_attr_active: u128,
     /// The `ITfCandidateListUIElement` GUID for UILess mode.
     pub ui_element_cand: u128,
-    /// The profile's name in the language bar, settings window, and COM class key.
+    /// The profile's name in the Windows input-method list, language bar, and COM class key.
     pub profile_name: &'static str,
     /// The start of the pipe name, up to the user SID: `\\.\pipe\<prefix><user SID>-<session id>`.
     pub pipe_prefix: &'static str,
@@ -70,7 +70,7 @@ pub const IDS: Ids = Ids {
     display_attr: 0x09c75422_7f0f_45a7_aaba_e3226c6f895d,
     display_attr_active: 0x5daccff3_ce91_4e01_b98f_caa6dd9fd11f,
     ui_element_cand: 0x57921c2c_6a54_4335_8cf4_e6e41533e230,
-    profile_name: "善解 Mini",
+    profile_name: "善解 Mini 輸入法",
     pipe_prefix: if BENCH_BUILD { "bopomola-bench-" } else { "bopomola-mini-" },
     settings_key: if BENCH_BUILD { r"Software\BopoMolaMiniBench" } else { r"Software\BopoMolaMini" },
     data_dir: if BENCH_BUILD { "BopoMolaMiniBench" } else { "BopoMolaMini" },

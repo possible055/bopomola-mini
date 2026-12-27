@@ -75,12 +75,14 @@ Summary of modifications (per Apache-2.0 Section 4(b)):
 ================================================================================
 
 Source:  https://github.com/BYVoid/OpenCC (release ver.1.4.2)
-Files:   `data/opencc/TSCharacters.txt`, `data/opencc/TSPhrases.txt`
-         (repo-only verification digests in `data/opencc/SHA256SUMS`)
+Files:   data/opencc/TSCharacters.txt, TSPhrases.txt, CJK_Compatibility_Ideographs.txt,
+         TWVariantsRevPhrases.txt, TWPhrasesRev.txt, TWVariantsRev.txt,
+         STCharacters.txt, TWVariants.txt (source only)
 License: Apache-2.0 (see root `LICENSE`)
 
-The Traditional-to-Simplified Chinese dictionary tables from OpenCC `ver.1.4.2`
-are redistributed unmodified. Attribution: OpenCC contributors.
+Attribution: OpenCC contributors. BopoMola Mini generated TWVariantsRev.txt
+by reversing TWVariants.txt using the OpenCC reverse preferences. All other
+listed OpenCC dictionaries are unmodified.
 
 ================================================================================
 4. McBopomofo

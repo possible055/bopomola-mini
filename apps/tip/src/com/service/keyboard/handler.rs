@@ -509,10 +509,11 @@ impl TextService_Impl {
                 }
             };
             o2.set(Outcome { ran: true, ..Default::default() });
-            if out.took_over {
+            if out.took_over || out.core_error {
                 svc.end_stale_comp(ec, &ctx2, tid);
             }
             if out.core_error {
+                o2.set(Outcome { ran: true, eaten: composing_before, ..Default::default() });
                 return Ok(());
             }
             let mut kind = svc.last_char_kind.get();

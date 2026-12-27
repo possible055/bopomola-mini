@@ -16,7 +16,7 @@ use crate::link::poll::{self, RowAction};
 use crate::tsf::{com_identity_key, same_com_identity};
 use crate::ui::candidate as cand;
 use crate::ui::candidate::layout::Rect;
-use crate::ui::langbar::LangBarButton;
+use crate::ui::langbar::{LangBarButton, LearningPause};
 use bopomola_protocol::ClientConfig;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -252,7 +252,7 @@ fn langbar_onclick_toggles_ascii_mode_and_notifies_sink() {
 fn password_and_pin_blocks_anchor_cache_gui_caret_layout_retry_and_async_read() {
     let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let dim: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
-    let ctx_obj = ComObject::new(MockContext::new(dim));
+    let ctx_obj = ComObject::new(MockContext::new(dim.clone()));
     let ctx: ITfContext = ctx_obj.to_interface();
     let range: ITfRange = ComObject::new(MockRange { ctx: ctx.clone() }).to_interface();
     let comp: ITfComposition = ComObject::new(MockComposition { range }).to_interface();
@@ -327,6 +327,10 @@ fn password_and_pin_blocks_anchor_cache_gui_caret_layout_retry_and_async_read() 
     );
     let due = svc.presentation.borrow_mut().take_due();
     assert!(matches!(due, Some(RowAction::Hide)), "ASYNC_READ privacy block must schedule RowAction::Hide");
+
+    ctx_obj.grant_sync_write.set(true);
+    svc.toggle_doc_english_mode(&dim, Some(&ctx));
+    assert_eq!(svc.sample_learning_pause_for_menu(), LearningPause::SecureInput);
 
     svc.deactivate().unwrap();
     cand::destroy();

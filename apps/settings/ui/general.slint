@@ -40,6 +40,9 @@ export component GeneralPage inherits PageScroll {
     in-out property <int> shift-side-idx: 0;
     in-out property <bool> cjk-spacing: false;
     in-out property <bool> simplified-output: false;
+    in-out property <bool> simplified-phrases: false;
+    in-out property <bool> simplified-context: false;
+    in property <bool> rerank: true;
     in-out property <int> asset-mode-idx: 1;
     in-out property <int> inference-backend-idx: 0;
     in-out property <int> rerank-thread-mode-idx: 0;
@@ -359,6 +362,34 @@ export component GeneralPage inherits PageScroll {
             M3Switch {
                 checked <=> root.simplified-output;
                 toggled => { root.set-bool("simplified_output", root.simplified-output); }
+            }
+        }
+
+        SubGroup {
+            SettingRow {
+                title: "同時轉換中國大陸慣用詞";
+                subtitle: "只轉換同一次送出的完整詞組，例如記憶體 → 内存。可能改變專名或原意。";
+                enabled: root.simplified-output;
+
+                M3Switch {
+                    enabled: root.simplified-output;
+                    checked <=> root.simplified-phrases;
+                    toggled => { root.set-bool("simplified_phrases", root.simplified-phrases); }
+                }
+            }
+
+            RowDivider {}
+
+            SettingRow {
+                title: "簡體前文正規化";
+                subtitle: root.rerank ? "讓 TinyLM 辨認前文中的簡體字，協助連續輸入時選字。" : "需先開啟「降低敏感詞排序」和「會意重排」。";
+                enabled: root.simplified-output && root.rerank;
+
+                M3Switch {
+                    enabled: root.simplified-output && root.rerank;
+                    checked <=> root.simplified-context;
+                    toggled => { root.set-bool("simplified_context", root.simplified-context); }
+                }
             }
         }
     }

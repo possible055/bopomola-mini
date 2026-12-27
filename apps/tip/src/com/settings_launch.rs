@@ -66,14 +66,15 @@ pub(crate) fn token_allows_settings(f: &token::Facts) -> bool {
     !token::is_service_account(&f.user) && f.session != 0 && token::is_plain_medium_user(f)
 }
 
-/// Cached per-process token check used to hide/disable the candidate window settings gear button (W8-01).
+/// Cached per-process token check used to hide/disable the candidate window settings gear button (W8-01)
+/// and to route the language-bar menu's Settings item.
 /// `launch_settings()` still re-enforces `token_allows_settings()` unconditionally on every call.
 pub(crate) fn can_launch_settings() -> bool {
     static ALLOWED: OnceLock<bool> = OnceLock::new();
     *ALLOWED.get_or_init(|| token::process_facts().is_some_and(|f| token_allows_settings(&f)))
 }
 
-/// 2-second rate limiter shared by `ITfFnConfigure::Show` and the candidate window gear button (W8-01).
+/// 2-second rate limiter shared by every `launch_settings()` caller (W8-01).
 fn rate_limit_allow(last: &mut Option<Instant>, now: Instant) -> bool {
     if last.is_some_and(|t| now.saturating_duration_since(t) < SHOW_RATE_LIMIT) {
         return false;
@@ -83,7 +84,7 @@ fn rate_limit_allow(last: &mut Option<Instant>, now: Instant) -> bool {
 }
 
 /// Launches sibling `shanjie-settings.exe` safely (WIN-W1 §1.5, W1-01, WIN-W8 §1.2, W8-01).
-/// Shared single entry point for BOTH `ITfFnConfigure::Show` AND the candidate window settings gear button.
+/// Shared single entry point for `ITfFnConfigure::Show`, the candidate window settings gear button, and the language-bar menu.
 pub(crate) fn launch_settings() -> Result<()> {
     // 1. Strict caller token gate (unconditionally enforced even on spoofed clicks).
     let Some(f) = token::process_facts() else {

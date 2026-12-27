@@ -168,5 +168,20 @@ mod tests {
 
         assert_eq!(type_all(&mut e)[2], "她爸媽");
         assert_eq!(e.key(Key::new(KeyKind::Enter)).unwrap().commit, "他爸媽");
+
+        assert_eq!(type_all(&mut e)[2], "她爸媽");
+        let pending = e.key(Key::ch(Layout::Standard.key_of_symbol('ㄊ').unwrap(), 0)).unwrap();
+        let preview = e.key(Key::new(KeyKind::Tab)).unwrap();
+        assert_eq!(preview.selected, Some(0));
+        let late = same(&e);
+        assert!(e.apply_rerank(same(&e)).unwrap().is_none());
+        let decodes = e.decodes();
+        e.invalidate_rerank();
+        assert!(e.take_rerank_job().is_none());
+        assert!(e.key(Key::new(KeyKind::Down)).unwrap() == preview);
+        assert!(e.key(Key::new(KeyKind::Esc)).unwrap() == pending);
+        assert!(e.apply_rerank(late).unwrap().is_none());
+        assert_eq!(e.decodes(), decodes);
+        assert_eq!(e.key(Key::new(KeyKind::Enter)).unwrap().commit, "他爸媽ㄊ");
     }
 }

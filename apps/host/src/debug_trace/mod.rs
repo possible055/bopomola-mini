@@ -5,7 +5,7 @@ mod writer;
 use self::json::JsonObj;
 use self::sysinfo::{ProcessResources, current_tid, sample_process_resources, wall_time_ms};
 use self::writer::{TraceTarget, spawn_writer};
-use bopomola_config::Settings;
+use bopomola_config::{Settings, SimplifiedContextMode};
 use bopomola_engine::api::{
     Assets, PredTrace, RerankTrace, StretchTrace, TinyLmTraceStats, set_debug_trace_enabled, tinylm_kernel_name,
 };
@@ -139,6 +139,7 @@ pub struct DebugTracer {
     active_conns: Arc<AtomicU64>,
     dropped: Arc<AtomicU64>,
     next_job_id: AtomicU64,
+    mapped_jobs: AtomicU64,
     tx: RwLock<Option<SyncSender<String>>>,
     lifecycle: Mutex<Option<ActiveSession>>,
 }
@@ -162,6 +163,7 @@ impl DebugTracer {
             active_conns,
             dropped: Arc::new(AtomicU64::new(0)),
             next_job_id: AtomicU64::new(1),
+            mapped_jobs: AtomicU64::new(0),
             tx: RwLock::new(None),
             lifecycle: Mutex::new(None),
         }
@@ -225,6 +227,9 @@ impl DebugTracer {
                 *tx_slot = Some(handle.tx);
             }
             *life = Some(ActiveSession { join: handle.join });
+            if bopomola_protocol::ids::BENCH_BUILD {
+                self.mapped_jobs.store(0, Ordering::Relaxed);
+            }
             self.enabled.store(true, Ordering::Release);
             set_debug_trace_enabled(true);
         } else {
@@ -243,6 +248,9 @@ impl DebugTracer {
             o.u64("wall_ms", wall_time_ms());
             o.str("reason", reason);
             o.u64("dropped_events", self.dropped.load(Ordering::Relaxed));
+            if bopomola_protocol::ids::BENCH_BUILD {
+                o.u64("context_mapped_jobs", self.mapped_jobs.load(Ordering::Relaxed));
+            }
             o.obj("res", |r| write_resources(r, &res));
             let _ = tx.try_send(o.finish());
             drop(tx);
@@ -267,6 +275,32 @@ impl DebugTracer {
         o.u64("tid", u64::from(current_tid()));
         o.str("thread", thread);
         o
+    }
+
+    pub fn count_mapped_job(&self) {
+        if self.is_enabled() {
+            self.mapped_jobs.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub fn record_bench_output(&self, simplified: bool, regional: bool, mode: SimplifiedContextMode, entries: usize) {
+        if !self.is_enabled() {
+            return;
+        }
+        let mut o = self.base_event("bench_output", self.now_us(), "host");
+        o.bool("simplified", simplified);
+        o.bool("regional", regional);
+        o.str(
+            "context_mode",
+            match mode {
+                SimplifiedContextMode::Off => "off",
+                SimplifiedContextMode::Unique => "C",
+                SimplifiedContextMode::Bidirectional => "D",
+                SimplifiedContextMode::Variants => "E",
+            },
+        );
+        o.u64("context_entries", entries as u64);
+        self.emit(o.finish());
     }
 
     pub fn record_startup(

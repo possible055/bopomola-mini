@@ -21,6 +21,7 @@ use crate::guard;
 use crate::ui::gfx::{self, DpiScope};
 use layout::{FooterSpec, Metrics, Mode, Rect};
 use render::{DrawRequest, draw_mode};
+use std::cell::Cell;
 use std::rc::Rc;
 use window::{
     HoverSnap, STATE, announce, clear_d2d_state_and_zero_now, destroy_window, ensure_window, hide_d2d_only,
@@ -34,6 +35,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_IME_CHANGE, EVENT_OBJECT_IME_SHOW, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_SHOWWINDOW, SetWindowPos,
 };
+
+thread_local! {
+    /// The side the popup last took for the open composition: `true` above the text.
+    static ABOVE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The composition ended: the next popup chooses its side anew.
+pub fn forget_side() {
+    ABOVE.set(false);
+}
 
 /// One update of the popup window / UILess element, built inside an edit session (`capture`) and presented outside it.
 /// Intentionally omits `Debug` and zeroes candidate buffers on `Drop` (R2 / W8-04).
@@ -169,10 +180,11 @@ fn show_inner(v: &Show, on_action: Option<ActionCb>) -> bool {
         return false;
     };
     let comp = Rect { left: v_rect.left, top: v_rect.top, right: v_rect.right, bottom: v_rect.bottom };
-    let (x, y) = layout::place(comp, frame.w, frame.h, work);
+    let (x, y, above) = layout::place(comp, frame.w, frame.h, work, ABOVE.get());
     if !gfx::present(hwnd, &frame, x, y) {
         return false;
     }
+    ABOVE.set(above);
     let passive = matches!(v.mode, Mode::VerticalPred | Mode::HorizontalPred) && v.selected.is_none();
     let multi_page = v.mode.is_candidate_window() && footer.multi_page;
     let hover_snap = HoverSnap {

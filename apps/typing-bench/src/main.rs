@@ -1,15 +1,21 @@
+mod continuous;
 mod driver;
 mod plan;
 mod session;
+#[allow(dead_code)]
+#[path = "../../host/src/simplified.rs"]
+mod simplified;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("run") => session::run(&args[1..]),
+        Some("continuous") => session::continuous(&args[1..]),
         Some("drive") => driver::drive(&args[1..]),
         _ => Err(concat!(
             "usage: typing-bench run --dataset FILE --out DIR [--a SPEC] [--b SPEC]... [--sentences N] [--rounds N]\n",
             "         [--interval-ms N] [--seed N] [--profile chat|formal]\n",
+            "       typing-bench continuous standard|eten|pinyin|shuangpin chat|formal traditional|simplified|regional INTERVAL_MS [off|C|D|E]\n",
             "  SPEC is a comma-separated list of backend=onednn|rust|int8, threads=1|2, asset=speed|memory and kit=DIR.\n",
             "  Anything left out keeps the product default, and kit defaults to this program's folder.\n",
             "  A kit from scripts/upstream-bench.ps1 runs upstream, which takes only asset=.\n",

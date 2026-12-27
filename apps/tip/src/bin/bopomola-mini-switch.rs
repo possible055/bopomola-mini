@@ -2,7 +2,7 @@
 
 use bopomola_protocol::ids::IDS;
 use bopomola_winutil::{fs::OwnedHandle, guard, token};
-use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::Security::{
     DuplicateTokenEx, SecurityImpersonation, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY,
     TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary,
@@ -13,7 +13,7 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories};
 use windows::Win32::System::Threading::{
     CreateProcessWithTokenW, GetExitCodeProcess, OpenProcess, OpenProcessToken, PROCESS_INFORMATION,
-    PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW, WaitForSingleObject,
+    PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
 };
 use windows::Win32::UI::TextServices::{
     CLSID_TF_InputProcessorProfiles, CLSID_TF_ThreadMgr, GUID_TFCAT_TIP_KEYBOARD, ITfInputProcessorProfileMgr,
@@ -99,15 +99,10 @@ fn switch_from_mini() -> Result<u32> {
         if !is_mini(&active(&manager)?) {
             return Ok(0);
         }
-        if activate(&manager, &next).is_err() {
-            continue;
-        }
+        let activated = activate(&manager, &next).is_ok();
         let now = active(&manager)?;
-        if same_profile(&now, &next) {
-            return Ok(SWITCHED);
-        }
         if !is_mini(&now) {
-            return Err(guard::fail());
+            return Ok(if activated && same_profile(&now, &next) { SWITCHED } else { 0 });
         }
     }
     Err(guard::fail())
@@ -201,8 +196,15 @@ fn run_as_desktop_user(session: u32) -> Result<u32> {
         )?;
         let process = OwnedHandle(child.hProcess);
         let _thread = OwnedHandle(child.hThread);
-        if WaitForSingleObject(process.0, 10000) != WAIT_OBJECT_0 {
-            return Err(guard::fail());
+        match WaitForSingleObject(process.0, 10000) {
+            WAIT_OBJECT_0 => {}
+            WAIT_TIMEOUT => {
+                if TerminateProcess(process.0, SWITCH_FAILED).is_ok() {
+                    let _ = WaitForSingleObject(process.0, 1000);
+                }
+                return Ok(SWITCH_FAILED);
+            }
+            _ => return Ok(SWITCH_FAILED),
         }
         let mut code = 0;
         GetExitCodeProcess(process.0, &mut code)?;

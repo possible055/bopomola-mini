@@ -238,8 +238,9 @@ fn call(link: &mut Link, ctx: u64, k: Key, allow_learning: bool, left_context: &
 }
 
 /// Mouse pick of candidate/prediction index `index` for `ctx`; never reconnects on pipe failure.
-pub fn pick(ctx: u64, index: u32) -> Option<Out> {
-    call_action(ClientMsg::Pick { ctx, index, allow_learning: true })
+pub fn pick(ctx: u64, index: u32, allow_learning: bool) -> Option<Out> {
+    let allow_learning = allow_learning && allow_learning_process();
+    call_action(ClientMsg::Pick { ctx, index, allow_learning })
 }
 
 /// Candidate page turn (`delta` in {-1, +1}) for `ctx`; rejects out-of-range deltas locally.
@@ -347,8 +348,9 @@ pub fn transfer_pending_to_late() {
 }
 
 /// Switches engine ASCII mode (`T_SET_ASCII`) for an open composition in `ctx`; never reconnects on write failure.
-pub fn set_ascii(ctx: u64, on: bool) -> Option<Out> {
-    call_action(ClientMsg::SetAscii { ctx, on, allow_learning: true })
+pub fn set_ascii(ctx: u64, on: bool, allow_learning: bool) -> Option<Out> {
+    let allow_learning = allow_learning && allow_learning_process();
+    call_action(ClientMsg::SetAscii { ctx, on, allow_learning })
 }
 
 /// Refreshes this thread's cached `ClientConfig` from the host if already connected (WIN-W1 §1.2, W1-05).

@@ -31,8 +31,8 @@ pub fn parse_cli_mode(args: &[String]) -> Option<CliMode> {
     }
 }
 
-pub fn window_title() -> String {
-    format!("{} 設定", IDS.profile_name)
+pub const fn window_title() -> &'static str {
+    "善解 Mini 設定"
 }
 
 pub fn memory_status(host_cfg: Option<ClientConfig>) -> (&'static str, bool) {

@@ -175,7 +175,7 @@ pub fn alloc_cookie(next: &mut u32, is_used: impl Fn(u32) -> bool) -> Option<u32
     None
 }
 
-/// Static tooltip text (compile-time literals only, using `IDS.profile_name` identity).
+/// Static tooltip text (compile-time literals only).
 pub const fn tooltip_text(ascii: bool, simplified: bool) -> &'static str {
     if ascii {
         "善解 Mini（英文）"

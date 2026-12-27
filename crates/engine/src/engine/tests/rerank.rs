@@ -3,9 +3,9 @@ use crate::engine::jobs::{Choice, JobWord, Stretch, pool_lists};
 use crate::engine::*;
 use crate::learn::SENTINEL;
 use crate::lm::{CappedLexicon, RecurGrams, SinitLayer};
-use crate::tinylm::tests::fixtures::{Store, random_file_with_vocab};
+use crate::tinylm::tests::fixtures::{Store, random_file_v6, random_file_with_vocab};
 use crate::tinylm::{RerankLevel, TinyLm, manual_mask};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 #[cfg(test)]
@@ -95,6 +95,7 @@ mod pool_recur_tests {
             level: RerankLevel::Standard,
             eps_sinit: 1.0,
             left: String::new(),
+            external_left_bytes: 0,
             stretches: vec![s],
         }
     }
@@ -155,6 +156,7 @@ mod pool_recur_tests {
             level: RerankLevel::Standard,
             eps_sinit: 1.0,
             left: String::new(),
+            external_left_bytes: 0,
             stretches: vec![s],
         };
         assert!(model.rerank_pending(), "pending before first run");
@@ -343,7 +345,19 @@ mod pool_recur_tests {
     #[test]
     fn a_job_holds_no_recurrence_set() {
         fn job_fields(j: RerankJob) {
-            let RerankJob { generation, model, params, colloquial, level, eps_sinit, left, stretches, pending } = j;
+            let RerankJob {
+                generation,
+                model,
+                params,
+                colloquial,
+                level,
+                eps_sinit,
+                left,
+                external_left_bytes,
+                stretches,
+                pending,
+            } = j;
+            let _: usize = external_left_bytes;
             let _: (
                 u64,
                 Arc<TinyLm>,
@@ -512,6 +526,74 @@ mod async_rerank_tests {
             TinyLm::parse(&random_file_with_vocab(Store::Int8, 1, 2, 16, 32, &['你', '好', '匿', '號', '霓', '嗎'], 1))
                 .unwrap(),
         )
+    }
+
+    fn context_engine(layout: Layout, model: Arc<TinyLm>) -> Engine {
+        let lex = Arc::new(Lexicon::parse("ㄋㄧˇ 你 -1.0\nㄋㄧˇ 妳 -1.2\nㄏㄠˇ 好 -1.0\n").unwrap());
+        let bytes = crate::lm::tests::lm_bytes(&["<s>", "</s>", "x"], &[0, 1, 1], &[]);
+        let lm = Arc::new(Lm::parse(&bytes).unwrap());
+        let capped = Arc::new(CappedLexicon::with_packs(lex.clone(), "", "", &lm, None).unwrap());
+        let mut e = Engine::with_lexicon(lex, layout);
+        e.set_lm(lm, capped);
+        e.set_tinylm(Some(model));
+        e.set_rerank(true).unwrap();
+        e
+    }
+
+    fn type_keys(e: &mut Engine, keys: &str) -> Output {
+        let mut out = None;
+        for ch in keys.chars() {
+            out = Some(e.key(Key::ch(ch, 0)).unwrap());
+        }
+        out.unwrap()
+    }
+
+    fn check_context(e: &mut Engine, map: &HashMap<char, char>, expected: &str) {
+        let mut job = e.take_rerank_job().unwrap();
+        let candidates = job.candidates();
+        job.normalize_external_context(map);
+        assert_eq!(job.run().keys(), [expected]);
+        assert_eq!(job.candidates(), candidates);
+    }
+
+    #[test]
+    fn rerank_normalizes_only_document_text_after_partial_picks_and_backspace() {
+        let map = HashMap::from([('𠀀', '號'), ('妳', '你')]);
+        for layout in [Layout::Pinyin, Layout::Flypy] {
+            let mut e = context_engine(layout, toy_tinylm());
+            e.set_left_context("前𠀀");
+            let mut out = type_keys(&mut e, "nininini");
+            for expected in ["號妳", "妳妳"] {
+                let i = out.candidates.iter().position(|w| w == "妳").unwrap();
+                out = e.pick(i).unwrap().unwrap();
+                check_context(&mut e, &map, expected);
+            }
+            for _ in 0..5 {
+                e.key(Key::new(KeyKind::Backspace)).unwrap();
+            }
+            type_keys(&mut e, "nini");
+            check_context(&mut e, &map, "號妳");
+        }
+    }
+
+    #[test]
+    fn rerank_excludes_auto_commits_as_the_document_prefix_shrinks() {
+        let model = TinyLm::parse(&random_file_v6(Store::Int8, 1, 2, 16, 64, 12, 4, 1)).unwrap();
+        let mut e = context_engine(Layout::Standard, Arc::new(model));
+        let vocabulary = e.rerank_vocabulary().unwrap();
+        assert!(vocabulary.contains('\0') && vocabulary.contains('一') && !vocabulary.contains('好'));
+        e.set_key_scheme(1).unwrap().unwrap();
+        e.set_left_context("前𠀀好好");
+        type_keys(&mut e, &"cl3".repeat(MS_MAX_SYLLABLES));
+        let map = HashMap::from([('𠀀', '一'), ('好', '丁')]);
+        for expected in ["一丁丁好", "丁丁好好"] {
+            assert_eq!(type_keys(&mut e, "su3").commit, "好");
+            check_context(&mut e, &map, expected);
+        }
+        e.reset(ResetMode::Discard);
+        e.set_left_context("𠀀好");
+        type_keys(&mut e, "su3su3");
+        check_context(&mut e, &map, "一丁");
     }
 
     #[test]

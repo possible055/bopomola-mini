@@ -1,7 +1,7 @@
+use super::output::{OutputUpdate, SimplifiedOutput};
 use super::{EngineMeta, EngineSlot, InputService, PendingEngine};
 use crate::config::{self, profile};
 use crate::debug_trace::{SessionMeta, SettingsReloadTrace, sample_cpu};
-use crate::simplified::SimplifiedConverter;
 use bopomola_config::Settings;
 use bopomola_engine::api::LiveConfig;
 use bopomola_engine::engine::{Engine, Layout, ResetMode};
@@ -35,10 +35,10 @@ impl InputService {
         }
         let mut rebuilt_engine = false;
         let mut rebuild_us = 0u64;
-        let mut installed_immediately = false;
-        let (old_live, old_settings) = {
+        let installed_immediately;
+        let (old_live, old_settings, simplified_active) = {
             let g = self.config.read().unwrap_or_else(PoisonError::into_inner);
-            (g.live.clone(), g.settings.clone())
+            (g.live.clone(), g.settings.clone(), g.client_config.simplified_output)
         };
         let shuangpin = if old_settings.affects_shuangpin(&next) {
             resolve_shuangpin(&next, self.shuangpin_loader.as_deref())
@@ -49,22 +49,12 @@ impl InputService {
             config::map_settings(&next, shuangpin, old_live.profile, 0, 0, LEARNING_STATUS_UNAVAILABLE);
 
         let need_live = old_live != new_live;
-        let simplified_changed = old_settings.simplified_output != next.simplified_output;
-        let mut new_simplified = if simplified_changed {
-            next.simplified_output.then(|| load_simplified(self.assets.install_dir())).flatten()
-        } else {
-            None
-        };
-        if simplified_changed {
-            next.simplified_output = new_simplified.is_some();
-            next_client.simplified_output = next.simplified_output;
-        }
+        let mut output_update = OutputUpdate::prepare(self, &old_settings, &next, simplified_active);
         let new_hashed = profile::build_hashed_profiles(&next.app_profiles);
 
         let mut rebuild_failed = false;
         let meta = {
             let mut cancelled_pending = None;
-            let mut displaced_simp = None;
             let rebuild_profile = {
                 let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
                 if slot.build == new_build && slot.pending.is_some() {
@@ -72,16 +62,14 @@ impl InputService {
                 }
                 let target_build = slot.pending.as_ref().map_or(slot.build, |p| p.build);
                 if target_build == new_build {
+                    next_client.simplified_output = output_update.swap(&mut slot, &self.rerank_worker);
                     if need_live {
                         self.apply_live_changes_locked(&mut slot, &old_live, &new_live, true);
                     }
-                    if simplified_changed {
-                        displaced_simp = std::mem::replace(&mut slot.simplified, new_simplified.take());
-                    }
-                    slot.simplified_on = next.simplified_output;
                     self.apply_forced_profile(&mut slot, next.profile_mode);
+                    let displaced = self.install_if_idle(&mut slot);
                     self.sync_rerank(&mut slot);
-                    Ok(slot.meta())
+                    Ok((displaced, slot.meta()))
                 } else {
                     let prof = match next.profile_mode {
                         1 => Profile::Chat,
@@ -91,10 +79,14 @@ impl InputService {
                     Err(prof)
                 }
             };
-            drop((cancelled_pending, displaced_simp));
+            drop(cancelled_pending);
 
             match rebuild_profile {
-                Ok(meta) => meta,
+                Ok((displaced, meta)) => {
+                    installed_immediately = displaced.is_some();
+                    drop(displaced);
+                    meta
+                }
                 Err(cur_profile) => {
                     rebuilt_engine = true;
                     let mut build_live = new_live.clone();
@@ -102,16 +94,11 @@ impl InputService {
                     let t_rb = Instant::now();
                     let built = Engine::from_assets(&self.assets, &new_build, &build_live);
                     rebuild_us = t_rb.elapsed().as_micros() as u64;
-                    let (displaced_eng, displaced_pend, displaced_simp2, meta) = {
+                    let (displaced_eng, displaced_pend, meta) = {
                         let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
-                        let simp = if simplified_changed {
-                            std::mem::replace(&mut slot.simplified, new_simplified.take())
-                        } else {
-                            None
-                        };
-                        slot.simplified_on = next.simplified_output;
+                        next_client.simplified_output = output_update.swap(&mut slot, &self.rerank_worker);
                         self.apply_forced_profile(&mut slot, next.profile_mode);
-                        let result = match built {
+                        let old_pending = match built {
                             Ok(new_eng) => {
                                 let levels_mask = (new_eng.rerank_levels() & 0x07) as u8;
                                 let pending = PendingEngine {
@@ -119,36 +106,34 @@ impl InputService {
                                     build: new_build,
                                     rerank_levels_mask: levels_mask,
                                 };
-                                if slot.owner.is_none() || !slot.composing {
-                                    installed_immediately = true;
-                                    let old_pending = slot.pending.take();
-                                    let old_eng = install_engine(&mut slot, pending);
-                                    self.clear_comp_state(&mut slot);
-                                    (Some(old_eng), old_pending, simp, slot.meta())
-                                } else {
-                                    if need_live {
-                                        self.apply_live_changes_locked(&mut slot, &old_live, &new_live, false);
-                                    }
-                                    let old_pending = slot.pending.replace(pending);
-                                    (None, old_pending, simp, slot.meta())
+                                if slot.composing && need_live {
+                                    self.apply_live_changes_locked(&mut slot, &old_live, &new_live, false);
                                 }
+                                slot.pending.replace(pending)
                             }
                             Err(_) => {
                                 rebuild_failed = true;
                                 if need_live {
                                     self.apply_live_changes_locked(&mut slot, &old_live, &new_live, true);
                                 }
-                                (None, None, simp, slot.meta())
+                                None
                             }
                         };
+                        let displaced = self.install_if_idle(&mut slot);
+                        installed_immediately = displaced.is_some();
                         self.sync_rerank(&mut slot);
-                        result
+                        (displaced, old_pending, slot.meta())
                     };
-                    drop((displaced_eng, displaced_pend, displaced_simp2));
+                    drop((displaced_eng, displaced_pend));
                     meta
                 }
             }
         };
+        drop(output_update);
+        if bopomola_protocol::ids::BENCH_BUILD && self.tracer.is_enabled() {
+            let slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+            SimplifiedOutput::trace_config(&self.tracer, slot.simplified.as_deref(), &next);
+        }
 
         if rebuild_failed {
             next.layout = old_settings.layout;
@@ -204,9 +189,13 @@ impl InputService {
             2 => Profile::Formal,
             _ => return,
         };
-        if slot.engine.profile() != profile && slot.engine.set_profile(profile).is_err() {
-            self.reset_slot_and_owner(slot);
-            crate::startup::report_failure(6, "SettingsReload", "ProfileFailed");
+        if slot.engine.profile() != profile {
+            if slot.engine.set_profile(profile).is_err() {
+                self.reset_slot_and_owner(slot);
+                crate::startup::report_failure(6, "SettingsReload", "ProfileFailed");
+            } else {
+                self.pred_worker.discard();
+            }
         }
         slot.active_profile = slot.engine.profile();
     }
@@ -239,12 +228,19 @@ impl InputService {
         }
     }
 
+    fn install_if_idle(&self, slot: &mut EngineSlot) -> Option<Engine> {
+        if slot.composing {
+            return None;
+        }
+        let pending = slot.pending.take()?;
+        self.clear_comp_state(slot);
+        Some(install_engine(slot, pending))
+    }
+
     pub(super) fn promote_pending_locked(&self, slot: &mut EngineSlot) -> (Option<Engine>, Option<EngineMeta>) {
-        let Some(pending) = slot.pending.take() else {
-            return (None, None);
-        };
-        let old = install_engine(slot, pending);
-        (Some(old), Some(slot.meta()))
+        let old = self.install_if_idle(slot);
+        let meta = old.as_ref().map(|_| slot.meta());
+        (old, meta)
     }
 
     pub(super) fn publish_engine_meta(&self, meta: EngineMeta) -> u64 {
@@ -292,18 +288,4 @@ pub(super) fn resolve_shuangpin(
         return Arc::new(custom);
     }
     ShuangpinScheme::builtin(s.shuangpin_builtin()).unwrap_or_else(|_| ShuangpinScheme::builtin_microsoft())
-}
-
-pub(super) fn load_simplified(data_dir: &std::path::Path) -> Option<Arc<SimplifiedConverter>> {
-    match SimplifiedConverter::load_from_install_dir(data_dir) {
-        Ok(table) => Some(Arc::new(table)),
-        Err(e) => {
-            let kind = match e {
-                crate::simplified::LoadError::Io => "Io",
-                crate::simplified::LoadError::InvalidTable => "InvalidTable",
-            };
-            crate::startup::report_failure(6, "SimplifiedOutput", kind);
-            None
-        }
-    }
 }

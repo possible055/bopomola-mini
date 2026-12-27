@@ -133,20 +133,12 @@ pub(crate) fn apply_key_out_port<S, P: PendingKeySessionPort<S>>(
     meta: PendingKeyMeta,
     out: &Out,
 ) -> std::result::Result<KeyApplied<S>, ()> {
-    if out.took_over {
+    if out.took_over || out.core_error {
         port.reset_last_char_kind();
         port.end_stale_comp();
     }
     if out.core_error {
-        return Ok(KeyApplied {
-            ran: true,
-            eaten: false,
-            page_keys_open: false,
-            sel_open: false,
-            action: RowAction::Hide,
-            pending: false,
-            pred_pending: false,
-        });
+        return Err(());
     }
     if port.doc_apply(out).is_err() {
         port.reset_last_char_kind();
@@ -306,7 +298,7 @@ pub(crate) fn process_next_key_during_pending<S, P: PendingKeySessionPort<S>>(
             let meta_k1 = PendingKeyMeta { vk, mods: mods_to_bits(mods), composing_before: k1_claimed_composing };
             match apply_key_out_port(port, meta_k1, &out_k1) {
                 Ok(applied_k1) => NextKeyOutcome::Applied(applied_k1),
-                Err(()) => NextKeyOutcome::Aborted { eaten: false },
+                Err(()) => NextKeyOutcome::Aborted { eaten: out_k1.core_error && k1_claimed_composing },
             }
         }
         Reply::Pending => {

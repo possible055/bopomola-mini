@@ -5,6 +5,11 @@ fn r(left: i32, top: i32, right: i32, bottom: i32) -> Rect {
     Rect { left, top, right, bottom }
 }
 
+fn place(comp: Rect, w: i32, h: i32, work: Rect) -> (i32, i32) {
+    let (x, y, _) = super::place(comp, w, h, work, false);
+    (x, y)
+}
+
 #[test]
 fn the_sizes_at_100_and_150_percent_are_the_measured_ones() {
     let m = Metrics::new(96);
@@ -89,6 +94,15 @@ fn the_window_goes_above_when_it_does_not_fit_below() {
     assert!(place(r(100, 100, 160, 124), 142, 2000, work) == (100, 0));
     let work = r(-1920, -1080, 0, 0);
     assert!(place(r(-500, -30, -440, -6), 142, 294, work) == (-500, -30 - 294));
+}
+
+#[test]
+fn the_window_stays_above_while_it_fits_there() {
+    let work = r(0, 0, 1920, 1080);
+    let comp = r(100, 800, 160, 824);
+    assert!(super::place(comp, 142, 70, work, false) == (100, 824, false));
+    assert!(super::place(comp, 142, 70, work, true) == (100, 800 - 70, true));
+    assert!(super::place(r(100, 60, 160, 84), 142, 70, work, true) == (100, 84, false), "no room above");
 }
 
 #[test]

@@ -57,7 +57,7 @@ repos:
           - "-i"
           - "--"
           - '(^|/)(\.env(\..+)?|.*\.(pfx|p12|pem|key|jks|keystore|kdbx|snk|cer|der)|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?)$'
-          - '\.sj(lm|kn|t3|tl|c|lx|pi|li)$'
+          - '\.sj(lm|kn|t3|tl|tp|c|lx|pi|li|ea)$'
         exclude: '(^|/)\.env\.(example|sample|template)$'
         stages: [pre-commit]
         groups: [hygiene]
@@ -111,7 +111,7 @@ repos:
         name: "[rust] clippy (x64)"
         language: system
         entry: cargo clippy --workspace --all-targets --locked -- -D warnings
-        files: &rust_inputs (\.(rs|slint)|(^|/)Cargo\.toml|^Cargo\.lock|^\.cargo/config\.toml|^assets/shanjie\.ico)$
+        files: &rust_inputs (\.(rs|slint)|(^|/)Cargo\.toml|^Cargo\.lock|^\.cargo/config\.toml|^assets/(profile|shanjie)\.ico)$
         pass_filenames: false
         groups: [rust]
         priority: 30
@@ -128,7 +128,7 @@ repos:
       - id: cargo-clippy-typing-bench
         name: "[rust] clippy (typing bench)"
         language: system
-        entry: cargo clippy --locked -p bopomola-typing-bench --features bench-identity -- -D warnings
+        entry: cargo clippy --locked -p bopomola-typing-bench --all-targets --all-features -- -D warnings
         files: *rust_inputs
         pass_filenames: false
         groups: [rust]
@@ -147,7 +147,7 @@ repos:
         name: "[rust] test (engine smoke & index)"
         language: system
         entry: cargo test --locked -p bopomola-engine --test smoke --test index_build
-        files: ^(crates/(engine|shuangpin)/.*|data/(lexicon|packs)/.*|Cargo\.(toml|lock))$
+        files: ^(crates/(engine|shuangpin)/.*|data/(lexicon|packs)/.*|Cargo\.(toml|lock)|\.cargo/config\.toml)$
         pass_filenames: false
         groups: [rust]
         priority: 41
@@ -160,6 +160,15 @@ repos:
         pass_filenames: false
         groups: [rust]
         priority: 42
+
+      - id: cargo-test-shanjie-bench
+        name: "[rust] test (shanjie-bench)"
+        language: system
+        entry: cargo test --locked -p bopomola-engine --bin shanjie-bench --features bench-isa
+        files: *engine_inputs
+        pass_filenames: false
+        groups: [rust]
+        priority: 43
 
       # --- pre-push: 32-bit WOW64 target and host integration tests ---
       - id: cargo-clippy-i686

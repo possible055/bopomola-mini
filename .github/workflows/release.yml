@@ -24,16 +24,26 @@ jobs:
       ci_passed: ${{ steps.query.outputs.ci_passed }}
       security_passed: ${{ steps.query.outputs.security_passed }}
     steps:
-      - name: Query completed workflow runs for commit
+      - name: Check latest workflow runs for commit
         id: query
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$GITHUB_SHA&status=completed&per_page=100")
-          ci_ok=$(jq -r '[.workflow_runs[] | select(.path == ".github/workflows/ci.yml" and .conclusion == "success")] | length > 0' <<<"$runs")
-          sec_ok=$(jq -r '[.workflow_runs[] | select(.path == ".github/workflows/security.yml" and .conclusion == "success")] | length > 0' <<<"$runs")
-          echo "ci_passed=$ci_ok" >> "$GITHUB_OUTPUT"
-          echo "security_passed=$sec_ok" >> "$GITHUB_OUTPUT"
+          for gate in ci security; do
+            gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/$gate.yml/runs?head_sha=$GITHUB_SHA&per_page=100" |
+              jq -r --arg gate "$gate" '
+                .[0].total_count as $count |
+                [.[].workflow_runs[]] |
+                ($count < 1000 and length == $count) as $complete |
+                map(select(.event == "push" or .event == "workflow_dispatch")) |
+                max_by(.run_number) as $latest |
+                # A rerun keeps its original run number.
+                ($complete and $latest.head_branch == "main" and $latest.conclusion == "success" and
+                  all(.status == "completed" and (.conclusion == "success" or .updated_at < $latest.run_started_at))) |
+                "\($gate)_passed=\(.)"
+              ' >> "$GITHUB_OUTPUT"
+          done
 
   ci:
     needs: [check-status]
@@ -51,9 +61,15 @@ jobs:
       pull-requests: read
 
   build:
-    if: github.event.created && !github.event.deleted
+    needs: [check-status, ci, security]
+    if: >-
+      needs.check-status.result == 'success' && !cancelled() &&
+      (needs.ci.result == 'success' || (needs.ci.result == 'skipped' && needs.check-status.outputs.ci_passed == 'true')) &&
+      (needs.security.result == 'success' || (needs.security.result == 'skipped' && needs.check-status.outputs.security_passed == 'true'))
     runs-on: windows-2025
     timeout-minutes: 60
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
     permissions:
       contents: read
       security-events: write
@@ -118,13 +134,8 @@ jobs:
           retention-days: 7
 
   publish:
-    needs: [check-status, ci, security, build]
-    if: >-
-      always() &&
-      needs.check-status.result == 'success' &&
-      needs.build.result == 'success' &&
-      (needs.ci.result == 'success' || needs.ci.result == 'skipped') &&
-      (needs.security.result == 'success' || needs.security.result == 'skipped')
+    needs: build
+    if: needs.build.result == 'success' && !cancelled()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

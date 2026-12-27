@@ -8,7 +8,7 @@ mod shuangpin_store;
 
 use bopomola_config::{
     FUZZY_ALL_MASK, HALF_PUNCT_ALL_MASK, HALF_PUNCT_ITEMS, RegistryStore, SettingKey, Settings, SettingsStore,
-    StoreError,
+    SimplifiedContextMode, StoreError,
 };
 use bopomola_protocol::ids::IDS;
 use bopomola_winutil::fs::OwnedHandle;
@@ -423,48 +423,60 @@ fn run_gui() -> Result<(), slint::PlatformError> {
     let w_bool = win.as_weak();
     let t_bool = Rc::clone(&status_timer);
     win.on_set_bool(move |key, val| {
-        let sk = match key.as_str() {
-            "ctrl_punct" => Some(SettingKey::CtrlPunct),
-            "half_punct" => Some(SettingKey::HalfPunct),
-            "english" => Some(SettingKey::English),
-            "english_raw_preedit" => Some(SettingKey::EnglishRawPreedit),
-            "english_reversal_guard" => Some(SettingKey::EnglishReversalGuard),
-            "english_key_order" => Some(SettingKey::EnglishKeyOrder),
-            "english_overwrite" => Some(SettingKey::EnglishOverwrite),
-            "shift_toggle" => Some(SettingKey::ShiftToggle),
-            "cjk_spacing" => Some(SettingKey::CjkSpacing),
-            "simplified_output" => Some(SettingKey::SimplifiedOutput),
-            "prediction" => Some(SettingKey::Prediction),
-            "browser_first_syllable" => Some(SettingKey::BrowserFirstSyllable),
-            "abbreviation" => Some(SettingKey::Abbreviation),
-            "demote_sensitive" => Some(SettingKey::DemoteSensitive),
-            "rerank" => Some(SettingKey::Rerank),
-            "tone3_sandhi" => Some(SettingKey::Tone3Sandhi),
-            "pack_acg" => Some(SettingKey::PackAcg),
-            "pack_quotes" => Some(SettingKey::PackQuotes),
-            "pack_it" => Some(SettingKey::PackIt),
-            "pack_meme" => Some(SettingKey::PackMeme),
-            "pack_beauty" => Some(SettingKey::PackBeauty),
-            "pack_medical" => Some(SettingKey::PackMedical),
-            "pack_legal" => Some(SettingKey::PackLegal),
-            "pack_astro" => Some(SettingKey::PackAstro),
-            "pack_acgmeme" => Some(SettingKey::PackAcgmeme),
-            "candidate_vertical" => Some(SettingKey::CandidateVertical),
-            "candidate_forward" => Some(SettingKey::CandidateForward),
-            "mode_hint" => Some(SettingKey::ModeHint),
-            "debug_trace" => Some(SettingKey::DebugTrace),
-            _ => None,
+        let (sk, set_checked): (SettingKey, fn(&SettingsWindow, bool)) = match key.as_str() {
+            "ctrl_punct" => (SettingKey::CtrlPunct, SettingsWindow::set_ctrl_punct),
+            "half_punct" => (SettingKey::HalfPunct, SettingsWindow::set_half_punct),
+            "english" => (SettingKey::English, SettingsWindow::set_english),
+            "english_raw_preedit" => (SettingKey::EnglishRawPreedit, SettingsWindow::set_english_raw_preedit),
+            "english_reversal_guard" => (SettingKey::EnglishReversalGuard, SettingsWindow::set_english_reversal_guard),
+            "english_key_order" => (SettingKey::EnglishKeyOrder, SettingsWindow::set_english_key_order),
+            "english_overwrite" => (SettingKey::EnglishOverwrite, SettingsWindow::set_english_overwrite),
+            "shift_toggle" => (SettingKey::ShiftToggle, SettingsWindow::set_shift_toggle),
+            "cjk_spacing" => (SettingKey::CjkSpacing, SettingsWindow::set_cjk_spacing),
+            "simplified_output" => (SettingKey::SimplifiedOutput, SettingsWindow::set_simplified_output),
+            "simplified_phrases" => (SettingKey::SimplifiedPhrases, SettingsWindow::set_simplified_phrases),
+            "simplified_context" => (SettingKey::SimplifiedContextMode, SettingsWindow::set_simplified_context),
+            "prediction" => (SettingKey::Prediction, SettingsWindow::set_prediction),
+            "browser_first_syllable" => (SettingKey::BrowserFirstSyllable, SettingsWindow::set_browser_first_syllable),
+            "abbreviation" => (SettingKey::Abbreviation, SettingsWindow::set_abbreviation),
+            "demote_sensitive" => (SettingKey::DemoteSensitive, SettingsWindow::set_demote_sensitive),
+            "rerank" => (SettingKey::Rerank, SettingsWindow::set_rerank),
+            "tone3_sandhi" => (SettingKey::Tone3Sandhi, SettingsWindow::set_tone3_sandhi),
+            "pack_acg" => (SettingKey::PackAcg, SettingsWindow::set_pack_acg),
+            "pack_quotes" => (SettingKey::PackQuotes, SettingsWindow::set_pack_quotes),
+            "pack_it" => (SettingKey::PackIt, SettingsWindow::set_pack_it),
+            "pack_meme" => (SettingKey::PackMeme, SettingsWindow::set_pack_meme),
+            "pack_beauty" => (SettingKey::PackBeauty, SettingsWindow::set_pack_beauty),
+            "pack_medical" => (SettingKey::PackMedical, SettingsWindow::set_pack_medical),
+            "pack_legal" => (SettingKey::PackLegal, SettingsWindow::set_pack_legal),
+            "pack_astro" => (SettingKey::PackAstro, SettingsWindow::set_pack_astro),
+            "pack_acgmeme" => (SettingKey::PackAcgmeme, SettingsWindow::set_pack_acgmeme),
+            "candidate_vertical" => (SettingKey::CandidateVertical, SettingsWindow::set_candidate_vertical),
+            "candidate_forward" => (SettingKey::CandidateForward, SettingsWindow::set_candidate_forward),
+            "mode_hint" => (SettingKey::ModeHint, SettingsWindow::set_mode_hint),
+            "debug_trace" => (SettingKey::DebugTrace, SettingsWindow::set_debug_trace),
+            _ => return,
         };
-        if let Some(sk) = sk {
-            match s_bool.write(sk, u32::from(val)) {
-                Ok(()) => show_status(&w_bool, &t_bool, "已儲存設定。", false),
-                Err(e) => {
-                    if let Some(w) = w_bool.upgrade()
-                        && let Ok(cur) = s_bool.load()
-                    {
+        let value = if sk == SettingKey::SimplifiedContextMode {
+            let mode = if val { SimplifiedContextMode::Variants } else { SimplifiedContextMode::Off };
+            mode as u32
+        } else {
+            u32::from(val)
+        };
+        match s_bool.write(sk, value) {
+            Ok(()) => show_status(&w_bool, &t_bool, "已儲存設定。", false),
+            Err(e) => {
+                let Some(w) = w_bool.upgrade() else { return };
+                match s_bool.load() {
+                    Ok(cur) => {
                         apply_settings_to_ui(&w, &cur);
+                        show_status(&w_bool, &t_bool, write_error_msg(&e), true);
                     }
-                    show_status(&w_bool, &t_bool, write_error_msg(&e), true);
+                    Err(read_error) => {
+                        set_checked(&w, !val);
+                        let msg = format!("{}{}", write_error_msg(&e), read_error_msg(&read_error));
+                        show_status(&w_bool, &t_bool, msg, true);
+                    }
                 }
             }
         }
@@ -676,6 +688,8 @@ fn apply_settings_to_ui(win: &SettingsWindow, s: &Settings) {
     win.set_shift_side_idx(i32::from(s.shift_side));
     win.set_cjk_spacing(s.cjk_spacing);
     win.set_simplified_output(s.simplified_output);
+    win.set_simplified_phrases(s.simplified_phrases);
+    win.set_simplified_context(s.simplified_context_mode != SimplifiedContextMode::Off);
     win.set_rerank_thread_mode_idx(i32::from(s.rerank_thread_mode));
     win.set_inference_backend_idx(i32::from(s.inference_backend));
     win.set_asset_mode_idx(i32::from(s.asset_mode));

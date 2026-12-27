@@ -132,6 +132,13 @@ pub fn encode_client(seq: u64, m: &ClientMsg) -> Option<Vec<u8>> {
     e.finish()
 }
 
+pub fn out_fits_frame(o: &Out) -> bool {
+    // T_OUT: config_gen, six flags, two layout bytes, ten u32 fields and three counts.
+    const FIXED: usize = HEADER_LEN + 8 + 6 + 2 + (10 + 3) * 4;
+    let candidates = o.candidates.iter().map(|text| 4 + 2 * text.len()).sum::<usize>();
+    FIXED + 2 * (o.commit.len() + o.preedit.len()) + candidates <= MAX_LEN
+}
+
 fn enc_out(e: &mut Enc, o: &Out) {
     e.u64(o.config_gen);
     e.flag(o.ran);

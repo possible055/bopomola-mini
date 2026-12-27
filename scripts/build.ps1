@@ -24,6 +24,7 @@ Push-Location $root
 try {
     $x64Packages = @('-p', 'bopomola-host', '-p', 'bopomola-tip', '-p', 'bopomola-settings')
     if (-not $BinariesOnly) {
+        Invoke-Checked 'pwsh' @('-NoProfile', '-NonInteractive', '-File', (Join-Path $PSScriptRoot 'verify-checksums.ps1'))
         $x64Packages += @('-p', 'bopomola-engine')
     }
     Invoke-Checked 'cargo' (@('build', '--locked', '--release') + $x64Packages)
@@ -158,7 +159,11 @@ try {
     $openccSrc = Join-Path $root 'data\opencc'
     $distOpencc = Join-Path $distData 'opencc'
     New-Item -ItemType Directory -Path $distOpencc -Force | Out-Null
-    foreach ($name in @('TSCharacters.txt', 'TSPhrases.txt')) {
+    $openccFiles = @(
+        'CJK_Compatibility_Ideographs.txt', 'TWVariantsRevPhrases.txt', 'TWVariantsRev.txt',
+        'TSPhrases.txt', 'TSCharacters.txt', 'TWPhrasesRev.txt', 'STCharacters.txt'
+    )
+    foreach ($name in $openccFiles) {
         $src = Join-Path $openccSrc $name
         if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
             throw "Missing required OpenCC table: $src"

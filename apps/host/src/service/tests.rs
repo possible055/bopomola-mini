@@ -1,3 +1,5 @@
+mod simplified;
+
 use super::rerank::Owner;
 use super::{BackgroundWorker, ConnAuth, InputService, run_job};
 use crate::config;
@@ -104,7 +106,7 @@ fn owner_isolation_and_drop_connection() {
 
 #[test]
 fn live_settings_change_updates_gen_and_simplified_output() {
-    let (svc, store) = make_service(Settings::default());
+    let (svc, store) = make_service(Settings { prediction: false, rerank: false, ..Settings::default() });
     let gen0 = svc.client_config().config_gen;
     store.write(SettingKey::ModeHint, 0).unwrap();
     svc.on_settings_changed();
@@ -117,6 +119,33 @@ fn live_settings_change_updates_gen_and_simplified_output() {
     let cfg2 = svc.client_config();
     assert!(cfg2.config_gen > cfg1.config_gen);
     assert!(cfg2.simplified_output);
+
+    let auth = ConnAuth::default();
+    let compose = || {
+        for c in "ru4u4wu".chars() {
+            send_key(&svc, 1, 1, ch(c), &auth);
+        }
+        let out = send_key(&svc, 1, 1, ch('3'), &auth);
+        assert!(utf16_to_string(&out.preedit) == "記憶體");
+    };
+    let commit = || utf16_to_string(&send_key(&svc, 1, 1, key_enter(), &auth).commit);
+    compose();
+    assert!(commit() == "记忆体");
+    compose();
+    store.write(SettingKey::SimplifiedPhrases, 1).unwrap();
+    svc.on_settings_changed();
+    assert!(svc.client_config() == cfg2);
+    assert!(commit() == "内存");
+    compose();
+    svc.handle_menu_action(MenuAction::ToggleSimplifiedOutput, &auth);
+    assert!(commit() == "記憶體");
+    assert!(store.load().unwrap().simplified_phrases);
+    assert!(svc.trim_memory(true));
+    store.write(SettingKey::SimplifiedOutput, 1).unwrap();
+    assert!(!svc.client_config().simplified_output);
+    svc.handle_menu_action(MenuAction::ToggleSimplifiedOutput, &auth);
+    compose();
+    assert!(commit() == "内存");
 }
 
 #[test]
@@ -235,7 +264,7 @@ fn poll_dispatches_prediction_after_rerank_and_replays_until_ack() {
     let (build, live, _) =
         config::map_settings(&settings, ShuangpinScheme::builtin_microsoft(), Profile::Formal, 0, 0, 0);
     let mut reference = Engine::from_assets(&shared_assets(), &build, &live).unwrap();
-    let (mut svc, _) = make_service(settings);
+    let (mut svc, store) = make_service(settings);
     let wait = Duration::from_secs(30);
     let (resume, paused) = mpsc::channel();
     svc.rerank_worker = BackgroundWorker::spawn("test-rerank", Arc::clone(svc.tracer()), move |job| {
@@ -266,8 +295,12 @@ fn poll_dispatches_prediction_after_rerank_and_replays_until_ack() {
     assert!(out.candidates.is_empty());
     assert!(utf16_to_string(&out.preedit) == changed.preedit);
     assert!(!svc.pred_worker.wait_until_ready(me, wait));
+    store.write(SettingKey::SimplifiedOutput, 1).unwrap();
+    svc.on_settings_changed();
     let replay = svc.handle_poll(me, 0);
-    assert!(matches!(replay.what, PollResult::Snapshot { snap: id, out } if id == snap && out.pred_pending));
+    assert!(matches!(replay.what, PollResult::Snapshot { snap: id, out: repeated } if id == snap && repeated == out));
+    store.write(SettingKey::SimplifiedOutput, 0).unwrap();
+    svc.on_settings_changed();
     let next = svc.handle_poll(me, snap);
     let PollResult::Snapshot { snap: id, out } = next.what else { panic!("missing prediction snapshot") };
     assert_ne!(id, snap);
@@ -734,7 +767,9 @@ fn debug_trace_records_timeline_jobs_without_input_or_application_names() {
     let _ = std::fs::remove_dir_all(&dir);
     let store = Arc::new(MemoryStore::new(Settings { debug_trace: true, ..Settings::default() }));
     let tracer = Arc::new(DebugTracer::new(Some(dir.clone()), false));
-    let svc = InputService::new_with_tracer(shared_assets(), store.clone(), None, None, None, tracer.clone()).unwrap();
+    let settings = store.load().unwrap();
+    let svc = InputService::new_with_tracer(shared_assets(), store.clone(), settings, None, None, None, tracer.clone())
+        .unwrap();
 
     let auth = ConnAuth { exe_basename: Some("notepad.exe".to_owned()), ..ConnAuth::default() };
     // Type "你好" (ㄋㄧˇ ㄏㄠˇ -> s u 3 c l 3), wait for background rerank & pred jobs to finish, then Enter.
@@ -876,17 +911,21 @@ fn unrelated_settings_reload_does_not_reload_custom_shuangpin_or_clear_compositi
     let before = send_key(&svc, 1, 1, ch('n'), &auth);
     assert!(!before.preedit.is_empty());
 
-    // Changing an unrelated setting must NOT re-read shuangpin-custom.dat or wipe composition.
     store.write(SettingKey::ModeHint, 0).unwrap();
     svc.on_settings_changed();
     assert_eq!(loads.load(Ordering::SeqCst), 1, "unrelated reload must reuse cached custom scheme");
     let after = send_key(&svc, 1, 1, ch('i'), &auth);
     assert!(!after.took_over && !after.preedit.is_empty(), "active composition must stay intact");
 
-    // Bumping ShuangpinCustomGen MUST reload the custom scheme.
     store.write(SettingKey::ShuangpinCustomGen, 2).unwrap();
     svc.on_settings_changed();
     assert_eq!(loads.load(Ordering::SeqCst), 2, "custom gen bump must reload scheme");
+
+    assert!(!send_key(&svc, 1, 1, ch('n'), &auth).preedit.is_empty());
+    store.write(SettingKey::ShuangpinScheme, 1).unwrap();
+    store.write(SettingKey::Layout, 3).unwrap();
+    svc.on_settings_changed();
+    assert_eq!(svc.client_config().layout, 3, "a scheme reset must immediately install the rebuilt engine");
 }
 
 #[test]
