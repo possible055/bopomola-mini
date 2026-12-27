@@ -94,6 +94,8 @@ pub(crate) struct Core {
     /// The digit table's `Head` computed once during `CoreView::validate` (`digits::check`), cached so `DigitTable::of_core` needs no
     /// second scan of `SEC_W`/`SEC_P_INNER` on the sealed mapping.
     pub(crate) digits_head: Option<digits::Head>,
+    /// Built only for a core read through `BlockCache`.
+    pub(crate) digits_fences: Option<digits::DigitFences>,
     /// The image's header fields that are not tables (docs/spec/lexicon-binary.md §2).
     pub(crate) meta: lexbin::Meta,
     /// Content SHA-256 captured from the `lexicon-core.sjlx` header during `lexbin::open`; `None` for in-memory (`CoreBytes::Owned`) cores.

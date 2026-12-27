@@ -5,6 +5,7 @@ use super::mask::{
 };
 use super::weights::{Demote, WORD_BOOST, WordBoost};
 use crate::Lexicon;
+use crate::learn::is_han;
 use crate::lm::Lm;
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
@@ -403,7 +404,7 @@ impl CappedLexicon {
     }
 
     /// The legal tails of the digits layer (docs/spec/english-mixed.md §7.1) over this lexicon's readings: the core's part is built once per capped
-    /// core and shared, the layer's readings are added over it.
+    /// core and shared, the layer's readings that hold a syllable without a Han entry in the core are added over it.
     pub fn legal(&self, lm: &Lm) -> crate::digits::Legal {
         let core = self.core.legal.get_or_init(|| {
             let cv = self.base.core_view();
@@ -418,9 +419,30 @@ impl CappedLexicon {
                         .collect(),
                 )
             };
-            Arc::new(crate::digits::Legal::new((0..lv.n_readings()).map(strs)))
+            // A reading adds nothing once each of its syllables has a Han entry, so most lists are never built.
+            let mut han = vec![false; cv.syl_names().len()];
+            let readings = (0..lv.n_readings()).filter_map(|r| {
+                let key = lv.key_of(r);
+                if key.iter().all(|i| han[i as usize]) {
+                    return None;
+                }
+                let reading = strs(r);
+                if reading.1.iter().any(|(w, _)| w.chars().any(is_han)) {
+                    key.iter().for_each(|i| han[i as usize] = true);
+                }
+                Some(reading)
+            });
+            Arc::new(crate::digits::Legal::new(readings))
         });
-        crate::digits::Legal::over(core.clone(), self.layer_readings(lm))
+        let lv = self.base.startup_view();
+        let ce_tmp = self.core.ents.temp_map();
+        let han: Vec<bool> = self.base.syl_names().iter().map(|s| core.has_han_syllable(s)).collect();
+        let layer = self
+            .base
+            .layer_readings()
+            .filter(|&r| !lv.key_of(r).iter().all(|i| han[i as usize]))
+            .map(|r| self.reading_strs_view(&lv, ce_tmp.as_ref(), r, lm));
+        crate::digits::Legal::over(core.clone(), layer)
     }
 
     /// The capped core, for an engine that shares it (`layered`).
@@ -507,16 +529,6 @@ impl CappedLexicon {
         let lv = self.base.startup_view();
         let ce_tmp = self.core.ents.temp_map();
         (0..self.base.n_readings()).map(move |r| self.reading_strs_view(&lv, ce_tmp.as_ref(), r, lm))
-    }
-
-    /// The readings whose entries are the layer's, as `readings` gives them.
-    pub fn layer_readings<'s, 'm>(
-        &'s self,
-        lm: &'m Lm,
-    ) -> impl Iterator<Item = (Vec<&'s str>, Vec<(crate::WordBuf<'s>, f64)>)> + use<'s, 'm> {
-        let lv = self.base.startup_view();
-        let ce_tmp = self.core.ents.temp_map();
-        self.base.layer_readings().map(move |r| self.reading_strs_view(&lv, ce_tmp.as_ref(), r, lm))
     }
 
     fn reading_strs_view(

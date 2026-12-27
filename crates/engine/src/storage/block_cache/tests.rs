@@ -1,4 +1,5 @@
 use super::*;
+use crate::storage::backing::MappedBytes;
 use crate::storage::mmap::open_regular_file;
 use crate::storage::sha256::{Sha256, sha256_hex};
 use std::cmp::Ordering;
@@ -180,7 +181,7 @@ fn binary_search_u24_u32_u64_straddling_4096_boundaries() {
 
     // u24: choose base_off so element `hi - 1` straddles 4095..4097 and interior elements straddle too.
     for base_off in [4090usize, 4091, 4092, 4093, 4094, 4095, 0] {
-        for n in [0usize, 1, 2, 3, 4, 17, 1500] {
+        for n in [0usize, 1, 2, 3, 4, 17, 1500, 3000] {
             let mut data = vec![0xCCu8; base_off];
             let vals: Vec<u32> = (0..n).map(|i| (i as u32) * 3 + 10).collect();
             for &v in &vals {
@@ -197,6 +198,22 @@ fn binary_search_u24_u32_u64_straddling_4096_boundaries() {
             }
             assert_eq!(bf.binary_search_u24_le(base_off, n, 0), Err(0));
             assert_eq!(bf.binary_search_u24_le(base_off, n, 0x00FF_FFFF), Err(n));
+
+            let fence = Fence::new(base_off, 3, n, |i| vals[i]);
+            let keys: Vec<[u8; 4]> = vals.iter().map(|v| v.to_be_bytes()).collect();
+            let rows = keys.iter().enumerate().map(|(i, k)| (i as u32, base_off + 3 * i, &k[..]));
+            let str_fence = StrFence::new(rows);
+            let raw = MappedBytes::Cached(bf);
+            for run in [0..n, n / 3..n, 0..n / 2, n / 3..n / 2, n / 2..n / 2] {
+                for (i, &v) in vals.iter().enumerate() {
+                    let want = run.contains(&i).then_some(i);
+                    assert_eq!(raw.find_u24(base_off, run.clone(), v, Some(&fence)), want);
+                    assert_eq!(raw.find_u24(base_off, run.clone(), v + 1, Some(&fence)), None);
+                    let page = str_fence.narrow(run.clone(), &v.to_be_bytes());
+                    assert_eq!(page.contains(&i).then_some(i), want);
+                    assert!(page.start >= run.start && page.end <= run.end && 3 * page.len() <= BLOCK_SIZE + 2);
+                }
+            }
         }
     }
 

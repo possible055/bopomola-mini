@@ -1,10 +1,10 @@
-use crate::storage::block_cache::{BlockFile, IO_PANIC_MSG};
+use crate::storage::block_cache::{BlockFile, Fence, IO_PANIC_MSG};
 pub(crate) use crate::storage::mmap::{MapError, TempMapped};
 use crate::storage::mmap::{StagedMapped, open_regular_file};
 use crate::storage::sha256::sha256_hex;
 use std::cmp::Ordering;
 use std::fs::File;
-use std::ops::Deref;
+use std::ops::{Deref, Range};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -298,6 +298,32 @@ impl MappedBytes {
             MappedBytes::Cached(bf) => bf.binary_search_u64_le(base_off, n, target),
             MappedBytes::Mem(_) => unreachable!(),
         }
+    }
+
+    /// The row among the ascending `rows` of the `u32` table at `base_off` that holds `target`, through the table's `fence` when it has one.
+    #[inline]
+    pub(crate) fn find_u32(
+        &self,
+        base_off: usize,
+        rows: Range<usize>,
+        target: u32,
+        fence: Option<&Fence>,
+    ) -> Option<usize> {
+        let rows = fence.map_or(rows.clone(), |f| f.narrow(rows, target));
+        self.binary_search_u32_le(base_off + 4 * rows.start, rows.len(), target).ok().map(|i| rows.start + i)
+    }
+
+    /// `find_u32` for a table of 24-bit integers.
+    #[inline]
+    pub(crate) fn find_u24(
+        &self,
+        base_off: usize,
+        rows: Range<usize>,
+        target: u32,
+        fence: Option<&Fence>,
+    ) -> Option<usize> {
+        let rows = fence.map_or(rows.clone(), |f| f.narrow(rows, target));
+        self.binary_search_u24_le(base_off + 3 * rows.start, rows.len(), target).ok().map(|i| rows.start + i)
     }
 
     pub(crate) fn stream_sha256_hex(&self) -> String {

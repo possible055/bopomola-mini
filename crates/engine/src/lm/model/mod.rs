@@ -9,6 +9,7 @@ pub(crate) mod trigram;
 use crate::lm::Profile;
 use crate::lmidx;
 use crate::storage::backing::{AssetMode, MappedBytes};
+use crate::storage::block_cache::{Fence, StrFence};
 #[cfg(test)]
 use crate::storage::sha256::sha256;
 use std::sync::{Arc, OnceLock};
@@ -211,6 +212,14 @@ pub(in crate::lm) struct LmLayout {
     pub(in crate::lm) cnt_off: usize,
     /// The back-off weight of each context row.
     pub(in crate::lm) ctx_back: IdxTab<f64>,
+    /// Built only for a model read through `BlockCache`.
+    pub(in crate::lm) fences: Option<LmFences>,
+}
+
+pub(in crate::lm) struct LmFences {
+    pub(in crate::lm) vocab: StrFence,
+    pub(in crate::lm) ctx_id: Fence,
+    pub(in crate::lm) nxt: Fence,
 }
 
 /// Bigram model (`SJLM0001`).

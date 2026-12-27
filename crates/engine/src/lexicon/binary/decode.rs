@@ -99,6 +99,7 @@ fn decode_with_bytes(b: &[u8], bytes: CoreBytes) -> R<Core> {
         pred_excl,
         base_mass,
         digits_head: None,
+        digits_fences: None,
         meta,
         image_hash: None,
         first_syl_off: Box::new([]),
@@ -378,6 +379,7 @@ pub(crate) fn open(
     // unmaps before closing `file` (`SEC-3A-02`).
     let temp = unsafe { crate::mmap::TempMapped::from_open_file(&file, len) }.map_err(map_err)?;
     let mut core = check_mapped(&temp, data_dir, names, neutral_delta, verify_hashes)?;
+    core.digits_fences = Some(digits::DigitFences::new(&temp, &core.digits));
     drop(temp);
     core.bytes = CoreBytes::Cached(crate::block_cache::BlockFile::from_open_file(std::sync::Arc::new(file), len));
     Ok(core)

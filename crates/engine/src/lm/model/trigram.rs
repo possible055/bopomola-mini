@@ -20,6 +20,7 @@
 
 use crate::lm::LmError;
 use crate::storage::backing::{MappedBytes, StagedBytes};
+use crate::storage::block_cache::Fence;
 use std::sync::OnceLock;
 
 const MAGIC_V1: &[u8; 8] = b"SJT30001";
@@ -67,12 +68,61 @@ enum TriLayout {
     },
 }
 
+struct TriFences {
+    u_id: Option<Fence>,
+    v: Fence,
+    tot_ov: Fence,
+    deg_ov: Fence,
+    nxt: Fence,
+    cnt_ov: Fence,
+    hi_idx: Fence,
+}
+
+impl TriFences {
+    /// `None` for `SJT30001`, which no shipped table uses.
+    fn new(r: &[u8], c: usize, layout: &TriLayout) -> Option<TriFences> {
+        let &TriLayout::V2 {
+            dense_u,
+            u_len,
+            u_id,
+            v_u24,
+            tot_ov_idx,
+            n_ov_tot,
+            deg_ov_idx,
+            n_ov_deg,
+            nxt_u24,
+            cnt_low,
+            cnt_ov_idx,
+            n_ov_cnt,
+            hi_idx,
+            n_hi_back,
+            ..
+        } = layout
+        else {
+            return None;
+        };
+        let u24 = |at: usize, n: usize| Fence::new(at, 3, n, |i| read_u24_at(r, at + 3 * i));
+        let u32 = |at: usize, n: usize| Fence::new(at, 4, n, |i| read_u32_at(r, at + 4 * i));
+        Some(TriFences {
+            u_id: (!dense_u).then(|| u32(u_id, u_len)),
+            v: u24(v_u24, c),
+            tot_ov: u32(tot_ov_idx, n_ov_tot),
+            deg_ov: u32(deg_ov_idx, n_ov_deg),
+            nxt: u24(nxt_u24, (cnt_low - nxt_u24) / 3),
+            cnt_ov: u32(cnt_ov_idx, n_ov_cnt),
+            hi_idx: u32(hi_idx, n_hi_back),
+        })
+    }
+}
+
 pub(crate) struct Tri {
     v: u64,
     d: f64,
     c: usize,
     raw: MappedBytes,
     layout: TriLayout,
+    /// Built only for a table read through `BlockCache`.
+    fences: Option<TriFences>,
     /// `+tri:<sha8 of the file>` (the summary-line tag), hashed on first use.
     tag: OnceLock<String>,
 }
@@ -115,7 +165,11 @@ impl Tri {
     /// Validates every invariant on `&raw` before calling `raw.into_cached()` so the temporary mapping is dropped immediately.
     pub(crate) fn parse_staged(raw: StagedBytes, v: usize, model_sha: &str) -> Result<Tri, LmError> {
         let (v_u64, d, c, layout) = Self::parse_layout(&raw, v, model_sha)?;
-        Ok(Tri { v: v_u64, d, c, raw: raw.into_cached(), layout, tag: OnceLock::new() })
+        let fences = match &raw {
+            StagedBytes::Staged { map, .. } => TriFences::new(map, c, &layout),
+            _ => None,
+        };
+        Ok(Tri { v: v_u64, d, c, raw: raw.into_cached(), layout, fences, tag: OnceLock::new() })
     }
 
     fn parse_layout(r: &[u8], v: usize, model_sha: &str) -> Result<(u64, f64, usize, TriLayout), LmError> {
@@ -529,11 +583,15 @@ impl Tri {
                 n_hi_back,
                 ..
             } => {
-                let row = if *dense_u { u as usize } else { self.raw.binary_search_u32_le(*u_id, *u_len, u).ok()? };
+                let fences = self.fences.as_ref();
+                let row = if *dense_u {
+                    u as usize
+                } else {
+                    self.raw.find_u32(*u_id, 0..*u_len, u, fences.and_then(|f| f.u_id.as_ref()))?
+                };
                 let c_lo = self.raw.read_u32_le(*u_off + 4 * row) as usize;
                 let c_hi = self.raw.read_u32_le(*u_off + 4 * (row + 1)) as usize;
-                let rel = self.raw.binary_search_u24_le(*v_u24 + 3 * c_lo, c_hi - c_lo, v).ok()?;
-                let idx = c_lo + rel;
+                let idx = self.raw.find_u24(*v_u24, c_lo..c_hi, v, fences.map(|f| &f.v))?;
 
                 let blk = idx / BLOCK_SIZE;
                 let blk_base = blk * BLOCK_SIZE;
@@ -545,7 +603,8 @@ impl Tri {
                     if dl < 255 {
                         dl as usize
                     } else {
-                        let pos = self.raw.binary_search_u32_le(*deg_ov_idx, *n_ov_deg, ci as u32).unwrap();
+                        let pos =
+                            self.raw.find_u32(*deg_ov_idx, 0..*n_ov_deg, ci as u32, fences.map(|f| &f.deg_ov)).unwrap();
                         self.raw.read_u32_le(*deg_ov_val + 4 * pos) as usize
                     }
                 };
@@ -559,12 +618,13 @@ impl Tri {
                 let tot = if tl < 255 {
                     tl as f64
                 } else {
-                    let pos = self.raw.binary_search_u32_le(*tot_ov_idx, *n_ov_tot, idx as u32).unwrap();
+                    let pos =
+                        self.raw.find_u32(*tot_ov_idx, 0..*n_ov_tot, idx as u32, fences.map(|f| &f.tot_ov)).unwrap();
                     self.raw.read_u64_le(*tot_ov_val + 8 * pos) as f64
                 };
 
                 let back = if deg >= HIGH_DEG_THR as usize {
-                    let pos = self.raw.binary_search_u32_le(*hi_idx, *n_hi_back, idx as u32).unwrap();
+                    let pos = self.raw.find_u32(*hi_idx, 0..*n_hi_back, idx as u32, fences.map(|f| &f.hi_idx)).unwrap();
                     self.raw.read_f64_le(*hi_back + 8 * pos)
                 } else {
                     let mut cls = [0u8; HIGH_DEG_THR as usize];
@@ -575,7 +635,10 @@ impl Tri {
                             cl as u32
                         } else {
                             let j = e_lo + offset;
-                            let pos = self.raw.binary_search_u32_le(*cnt_ov_idx, *n_ov_cnt, j as u32).unwrap();
+                            let pos = self
+                                .raw
+                                .find_u32(*cnt_ov_idx, 0..*n_ov_cnt, j as u32, fences.map(|f| &f.cnt_ov))
+                                .unwrap();
                             self.raw.read_u32_le(*cnt_ov_val + 4 * pos)
                         };
                         kept += cnt as f64 - self.d;
@@ -597,13 +660,14 @@ impl Tri {
                 .ok()
                 .map(|rel| self.v1_count(ctx.lo + rel)),
             TriLayout::V2 { nxt_u24, cnt_low, cnt_ov_idx, cnt_ov_val, n_ov_cnt, .. } => {
-                let rel = self.raw.binary_search_u24_le(*nxt_u24 + 3 * ctx.lo, ctx.hi - ctx.lo, w).ok()?;
-                let mid = ctx.lo + rel;
+                let fences = self.fences.as_ref();
+                let mid = self.raw.find_u24(*nxt_u24, ctx.lo..ctx.hi, w, fences.map(|f| &f.nxt))?;
                 let cl = self.raw.read_u8(*cnt_low + mid);
                 let cnt = if cl < 255 {
                     cl as u32
                 } else {
-                    let pos = self.raw.binary_search_u32_le(*cnt_ov_idx, *n_ov_cnt, mid as u32).unwrap();
+                    let pos =
+                        self.raw.find_u32(*cnt_ov_idx, 0..*n_ov_cnt, mid as u32, fences.map(|f| &f.cnt_ov)).unwrap();
                     self.raw.read_u32_le(*cnt_ov_val + 4 * pos)
                 };
                 Some(cnt)

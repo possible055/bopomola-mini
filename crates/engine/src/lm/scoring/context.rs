@@ -137,7 +137,7 @@ impl PredCtx {
         }
         match &self.succ {
             Some(s) => s.binary_search(&w).ok(),
-            None => lm.raw.binary_search_u32_le(lm.layout.nxt_off + 4 * self.ctx.lo, self.ctx.hi - self.ctx.lo, w).ok(),
+            None => lm.find_successor(self.ctx, w).map(|row| row - self.ctx.lo),
         }
     }
 

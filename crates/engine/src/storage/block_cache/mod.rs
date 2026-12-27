@@ -11,10 +11,12 @@
 //! - `purge_all()` locks shards `0..SHARDS` one at a time.
 //! - Runtime I/O errors fail closed without publishing partial/zero-filled blocks.
 
+mod fence;
 mod file;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use fence::{Fence, StrFence};
 pub(crate) use file::{BlockFile, LocalBlocks};
 
 use crate::storage::mmap::AnonBuf;

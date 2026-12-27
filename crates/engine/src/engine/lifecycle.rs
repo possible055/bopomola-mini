@@ -693,7 +693,11 @@ impl Engine {
         self.digit_cache = None;
         self.en_words = None;
         self.en_cache();
-        self.digit_env(); // built now, not at the first digit key (a table loaded and a model: the legal tails and the word readings)
+        // Built now, not at the first digit key (a table loaded and a model: the legal tails and the word readings). An engine without `shared` is
+        // there to share its parts (`Assets`) and is dropped with its own copy, so it builds them only if a digit key asks.
+        if shared.is_some() {
+            self.digit_env();
+        }
         match self.layout {
             Layout::Flypy => {
                 let _ = self.lex.toneless();

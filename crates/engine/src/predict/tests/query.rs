@@ -180,6 +180,22 @@ fn digit_words_shared_sharded_matches_hashset_and_shares_cache() {
     assert_eq!(ws.rows(), wh.rows());
 }
 
+/// `CappedLexicon::legal` skips the readings whose syllables all have a Han entry already: a reading without one must not count its syllables
+/// as done, and a layer reading is kept for the one syllable the core has no Han entry for.
+#[test]
+fn legal_skips_only_readings_that_add_nothing() {
+    let lm = lm();
+    let core = Arc::new(Lexicon::parse("ㄅ ㄅ -1\nㄅ-ㄅ 八八 -2\nㄆ ㄆ -1\nㄇㄚ 媽 -3\n").unwrap());
+    let han = |lex: Arc<Lexicon>, pack: &str| {
+        let cap = CappedLexicon::with_packs(lex, pack, "", &lm, None).unwrap();
+        let legal = cap.legal(&lm);
+        ["ㄅ", "ㄆ", "ㄇㄚ"].map(|s| legal.has_han_syllable(s))
+    };
+    assert_eq!(han(core.clone(), ""), [true, false, true]);
+    let pack = "ㄅ-ㄆ\t八爬\t-4\tacg\n";
+    assert_eq!(han(Arc::new(core.with_layer(pack).unwrap()), pack), [true, true, true]);
+}
+
 #[test]
 fn index_core_words_scans_unlocked_and_recovers_from_poison() {
     let lm = lm();

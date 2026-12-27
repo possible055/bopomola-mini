@@ -290,11 +290,11 @@ impl Index {
     pub(in crate::predict) fn digit_words_shared_with<'a>(
         &self,
         len: usize,
-        iter: impl Iterator<Item = &'a str>,
+        iter: impl Iterator<Item = &'a str> + Clone,
         contains: impl Fn(&str) -> bool,
     ) -> DigitWords {
         use std::hash::Hasher;
-        let mix = iter.fold((0u64, 0u64), |(x, sum), w| {
+        let mix = iter.clone().fold((0u64, 0u64), |(x, sum), w| {
             let mut h = std::collections::hash_map::DefaultHasher::new();
             w.hash(&mut h);
             let v = h.finish();
@@ -320,7 +320,6 @@ impl Index {
             match hit {
                 Some(m) => m,
                 None => {
-                    let mut seen_wix: HashSet<u32> = HashSet::new();
                     let mut word_arena = String::new();
                     let mut syl_pool: Vec<u32> = Vec::new();
                     let mut entries: Vec<CompactDigitRow> = Vec::new();
@@ -328,13 +327,17 @@ impl Index {
                     let clv = cpart.base.startup_view();
                     let rd_view = cpart.rd_to_lex.startup_view();
                     let names = cpart.base.syl_names();
+                    // One bit per core word still looked for: the first entry of a word is its best, so a hit clears the bit.
+                    let mut wanted = vec![0u64; cpart.base.core_word_count().div_ceil(64)];
+                    for i in iter.filter_map(|w| clv.find_wix(w)) {
+                        wanted[i as usize / 64] |= 1 << (i % 64);
+                    }
                     for e in cpart.ents.iter() {
-                        if seen_wix.contains(&e.wix) {
-                            continue;
-                        }
-                        let w = clv.word_by_wix(e.wix);
-                        if contains(&w) {
-                            seen_wix.insert(e.wix);
+                        let (at, mask) = (e.wix as usize / 64, 1 << (e.wix % 64));
+                        if wanted[at] & mask != 0 {
+                            wanted[at] &= !mask;
+                            let w = clv.word_by_wix(e.wix);
+                            debug_assert!(contains(&w), "a wanted word is found by its number");
                             let syl_ids = clv.reading_syl_ids(rd_view.get(e.rd as usize) as usize);
                             let syl_cnt = syl_ids.len();
                             let rk = (e.rd as u64) << 32 | u32::MAX as u64;

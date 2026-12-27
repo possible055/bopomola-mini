@@ -1,6 +1,7 @@
 use super::LexbinError;
 pub(crate) use super::sharded_words::ShardedWords;
 use crate::lexicon::{Core, CoreBytes, WordBuf, le32, le64, read_word_buf_from_block_file};
+use crate::storage::block_cache::{Fence, StrFence};
 use std::borrow::Cow;
 use std::collections::HashSet;
 
@@ -275,6 +276,24 @@ pub(crate) fn check(b: &[u8], secs: &Secs) -> Result<Option<Head>, LexbinError> 
     v.head().map(Some)
 }
 
+pub(crate) struct DigitFences {
+    /// `SEC_D..=SEC_P_INNER`.
+    keys: [StrFence; SEC_C - SEC_D],
+    c: Fence,
+}
+
+impl DigitFences {
+    /// For sections `check` accepted.
+    pub(crate) fn new(b: &[u8], secs: &Secs) -> DigitFences {
+        let v = View::new(b, secs);
+        let rows = |sec: usize| (0..v.n(sec)).map(move |row| (row as u32, v.at(sec, row), v.key(sec, row)));
+        DigitFences {
+            keys: std::array::from_fn(|i| StrFence::new(rows(SEC_D + i))),
+            c: Fence::new(secs[SEC_C].0, ELEM[SEC_C], v.n(SEC_C), |row| v.c(row).0),
+        }
+    }
+}
+
 impl DigitTable {
     pub fn parse(text: &str) -> Option<DigitTable> {
         let (mut t, mut nd, mut l) = (0u64, 0u64, [0u64; LONG + 1]);
@@ -472,7 +491,11 @@ impl DigitTable {
 
     #[inline]
     pub(crate) fn v(&self) -> DigitView<'_> {
-        DigitView { backing: self.backing(), secs: &self.secs }
+        let fences = match &self.img {
+            Img::Core(c) => c.digits_fences.as_ref(),
+            Img::Owned(_) => None,
+        };
+        DigitView { backing: self.backing(), secs: &self.secs, fences }
     }
 
     /// Reads the UTF-8 key arena directly without touching `BlockCache` (`SEC-3A-08`).
@@ -622,7 +645,8 @@ impl DigitTable {
 
     pub fn p_ch(&self, ch: char) -> f64 {
         let (v, want) = (self.v(), u32::from(ch));
-        let (mut lo, mut hi, mut n) = (0, v.n(SEC_C), 0);
+        let rows = v.fences.map_or(0..v.n(SEC_C), |f| f.c.narrow(0..v.n(SEC_C), want));
+        let (mut lo, mut hi, mut n) = (rows.start, rows.end, 0);
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
             let (c, k) = v.c(mid);
@@ -708,6 +732,7 @@ pub(crate) enum DigitBacking<'a> {
 pub(crate) struct DigitView<'a> {
     backing: DigitBacking<'a>,
     secs: &'a Secs,
+    fences: Option<&'a DigitFences>,
 }
 
 impl<'a> DigitView<'a> {
@@ -834,6 +859,7 @@ impl<'a> DigitView<'a> {
             }
             return None;
         }
+        let rows = self.fences.map_or(rows.clone(), |f| f.keys[sec - SEC_D].narrow(rows, key));
         let (mut lo, mut hi) = (rows.start, rows.end);
         while lo < hi {
             let mid = lo + (hi - lo) / 2;

@@ -109,7 +109,7 @@ impl ShardedWords {
         self.spans.len()
     }
 
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &str> + '_ {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &str> + Clone + '_ {
         self.spans.iter().map(|&(off, len)| &self.arena[off as usize..off as usize + len as usize])
     }
 }

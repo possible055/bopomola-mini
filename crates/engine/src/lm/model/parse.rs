@@ -1,7 +1,8 @@
-use super::{IdxTab, Lm, LmLayout, MAGIC_V1, TriSlot};
+use super::{IdxTab, Lm, LmFences, LmLayout, MAGIC_V1, TriSlot};
 use crate::lm::{LmError, le_u32, le_u64};
 use crate::lmidx::{self, LmIdxError};
 use crate::storage::backing::StagedBytes;
+use crate::storage::block_cache::{Fence, StrFence};
 use crate::storage::sha256::{sha256, sha256_hex};
 use std::sync::Arc;
 
@@ -78,6 +79,7 @@ impl Lm {
             built_back,
             back_at,
             sha,
+            fences,
         ) = {
             let b: &[u8] = &raw;
             let idx_b: Option<&[u8]> = idx.as_deref();
@@ -197,6 +199,11 @@ impl Lm {
                 Some(h) => h.iter().map(|byte| format!("{byte:02x}")).collect(),
                 None => sha256_hex(b),
             };
+            let fences = matches!(raw, StagedBytes::Staged { .. }).then(|| LmFences {
+                vocab: StrFence::new((2..v).map(|i| (i as u32, voff_at_i(i) as usize, word(i)))),
+                ctx_id: Fence::new(ctx_id_off, 4, c, ctx_id_at),
+                nxt: Fence::new(nxt_off, 4, e, nxt_at),
+            });
             (
                 v,
                 n,
@@ -215,6 +222,7 @@ impl Lm {
                 built_back,
                 back_at,
                 sha,
+                fences,
             )
         };
         let cached_idx = idx.map(|x| Arc::new(x.into_cached()));
@@ -234,7 +242,7 @@ impl Lm {
             v,
             c,
             e,
-            layout: LmLayout { voff, uni_off, ctx_id_off, ctx_tot_off, off_off, nxt_off, cnt_off, ctx_back },
+            layout: LmLayout { voff, uni_off, ctx_id_off, ctx_tot_off, off_off, nxt_off, cnt_off, ctx_back, fences },
             classes: None,
             sha,
             kn: None,

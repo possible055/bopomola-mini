@@ -3,6 +3,7 @@ use super::{
     MAX_OVERLAY_EXTRA, MAX_SYL_BYTES, MAX_VARIANTS, NAMES_AT, NSEG, R, REQUIRED_SOURCES, SEG_MAIN_ENTS, SEGS_AT,
     SOURCES, SOURCES_AT, SRC_DIGITS, SRC_PRESENT_AT, SRC_PRESENT_MASK, TOOL_AT, TOOL_MAX, VERSION, derived, digits,
 };
+use crate::lexicon::layer::bit;
 use crate::lexicon::{Core, Ent, KeyIds, Reading, key_at, le32, le64, reading_at, search};
 use crate::storage::sha256::sha256_zeroed;
 
@@ -331,11 +332,16 @@ impl<'a> CoreView<'a> {
         {
             return Err(E::ByWordOrder);
         }
-        for p in 0..core.main_ents {
+        // The words are strictly ascending, so an entry by_word lists is its own word's winner; only the others are searched for.
+        let mut listed = vec![0u64; core.main_ents.div_ceil(64)];
+        for p in (0..w).map(|i| self.by_word_at(i) as usize) {
+            listed[p / 64] |= 1 << (p % 64);
+        }
+        for p in (0..core.main_ents).filter(|&p| !bit(&listed, p)) {
             let Ok(i) = self.word_index(self.word(p)) else { return Err(E::ByWordMissing) };
             // The winner: the highest score of the word, a tie going to the row first in the file (the smallest pool offset).
-            let (q, e, x) = (self.by_word_at(i) as usize, self.ent(p), self.ent(self.by_word_at(i) as usize));
-            if q != p && (e.score > x.score || (e.score == x.score && e.off < x.off)) {
+            let (e, x) = (self.ent(p), self.ent(self.by_word_at(i) as usize));
+            if e.score > x.score || (e.score == x.score && e.off < x.off) {
                 return Err(E::ByWordWinner);
             }
         }

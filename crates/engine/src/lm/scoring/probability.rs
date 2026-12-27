@@ -1,8 +1,9 @@
 use super::context::{Ctx, PlainCtx, PredCtx};
 #[cfg(test)]
 use crate::lm::model::WordIds;
-use crate::lm::model::{Lm, LmLayout, NO_CLASS, Successors};
+use crate::lm::model::{IdxTab, Lm, LmLayout, NO_CLASS, Successors};
 use crate::lm::{Profile, Scoring, pow10, word_term};
+use crate::storage::block_cache::BLOCK_SIZE;
 use crate::trigram::{TriCtx, TriMemo};
 
 #[cfg(test)]
@@ -36,6 +37,13 @@ impl Lm {
         }
         let wb = w.as_bytes();
         let (mut lo, mut hi) = (2usize, self.v);
+        if let Some(fences) = &self.layout.fences {
+            let rows = fences.vocab.narrow(lo..hi, wb);
+            if let Some(found) = self.word_id_on_page(rows.clone(), wb) {
+                return found;
+            }
+            (lo, hi) = (rows.start, rows.end);
+        }
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
             let (v0, v1) = self.layout.voff.get_pair(mid);
@@ -48,6 +56,40 @@ impl Lm {
             }
         }
         None
+    }
+
+    /// `word_id` among the words `rows` of one page, on copies of the page and its word offsets, so no step takes a `BlockCache` lock.
+    /// `None` when the offsets are not in a file or a long last word makes the copies too large: the caller then searches in place.
+    fn word_id_on_page(&self, rows: std::ops::Range<usize>, wb: &[u8]) -> Option<Option<u32>> {
+        /// A word's record is at least a two-byte length and one byte.
+        const MAX_WORDS: usize = BLOCK_SIZE / 3 + 1;
+        let IdxTab::Mapped { img, off } = &self.layout.voff else { return None };
+        let mut offs = [0u8; 4 * (MAX_WORDS + 1)];
+        let offs = offs.get_mut(..4 * (rows.len() + 1))?;
+        img.read_exact_at(off + 4 * rows.start, offs);
+        let offs = offs.as_chunks::<4>().0;
+        let start = u32::from_le_bytes(offs[0]) as usize;
+        let at = |i: usize| u32::from_le_bytes(offs[i]) as usize - start;
+        let mut words = [0u8; BLOCK_SIZE + 256];
+        let words = words.get_mut(..at(rows.len()))?;
+        self.raw.read_exact_at(start, words);
+        let (mut lo, mut hi) = (0, rows.len());
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            match words[at(mid) + 2..at(mid + 1)].cmp(wb) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => return Some(Some((rows.start + mid) as u32)),
+            }
+        }
+        Some(None)
+    }
+
+    /// The row of `w` among the successors of `ctx`.
+    #[inline]
+    pub(in crate::lm) fn find_successor(&self, ctx: Ctx, w: u32) -> Option<usize> {
+        let LmLayout { nxt_off, fences, .. } = &self.layout;
+        self.raw.find_u32(*nxt_off, ctx.lo..ctx.hi, w, fences.as_ref().map(|f| &f.nxt))
     }
 
     /// `word_id` of each of `words` (`u32::MAX`: not in the model), in their order. Words that come ascending by their bytes (a lexicon's
@@ -74,8 +116,9 @@ impl Lm {
             (Some(c), Some(v)) => c.cls(v as usize),
             _ => NO_CLASS,
         };
-        let LmLayout { ctx_id_off, ctx_tot_off, off_off, ctx_back, .. } = &self.layout;
-        let idx = id.and_then(|id| self.raw.binary_search_u32_le(*ctx_id_off, self.c, id).ok());
+        let LmLayout { ctx_id_off, ctx_tot_off, off_off, ctx_back, fences, .. } = &self.layout;
+        let fence = fences.as_ref().map(|f| &f.ctx_id);
+        let idx = id.and_then(|id| self.raw.find_u32(*ctx_id_off, 0..self.c, id, fence));
         let (lo, hi, tot, back_bits) = match idx {
             Some(i) => {
                 let pair = self.raw.read_u64_le(*off_off + 4 * i);
@@ -96,10 +139,7 @@ impl Lm {
         if ctx.lo >= ctx.hi {
             return false;
         }
-        let LmLayout { nxt_off, cnt_off, .. } = &self.layout;
-        self.raw
-            .binary_search_u32_le(*nxt_off + 4 * ctx.lo, ctx.hi - ctx.lo, w)
-            .is_ok_and(|j| self.raw.read_u32_le(*cnt_off + 4 * (ctx.lo + j)) != 0)
+        self.find_successor(ctx, w).is_some_and(|j| self.raw.read_u32_le(self.layout.cnt_off + 4 * j) != 0)
     }
 
     /// P(w | context) with the backoff distribution value `pb` (lm.py `prob`): the one probability function every
@@ -138,14 +178,12 @@ impl Lm {
         let mut seen = false;
         if ctx.lo < ctx.hi
             && let Some(w) = w
+            && let Some(j) = self.find_successor(ctx, w)
         {
-            let LmLayout { nxt_off, cnt_off, .. } = &self.layout;
-            if let Ok(j) = self.raw.binary_search_u32_le(*nxt_off + 4 * ctx.lo, ctx.hi - ctx.lo, w) {
-                seen = true;
-                let k = self.raw.read_u32_le(*cnt_off + 4 * (ctx.lo + j));
-                if k != 0 {
-                    return (true, (k as f64 - self.d) / (ctx.tot as f64) + back * pb);
-                }
+            seen = true;
+            let k = self.raw.read_u32_le(self.layout.cnt_off + 4 * j);
+            if k != 0 {
+                return (true, (k as f64 - self.d) / (ctx.tot as f64) + back * pb);
             }
         }
         if ctx.cv != NO_CLASS
