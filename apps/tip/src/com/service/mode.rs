@@ -12,7 +12,7 @@ use crate::input::appinfo;
 use crate::input::cjk_spacing::{self, LastCharKind};
 use crate::input::keys::{self, Mods};
 use crate::link::client;
-use crate::tsf::same_com_identity;
+use crate::tsf::{com_identity_key, same_com_identity};
 use crate::ui::candidate as cand;
 use crate::ui::langbar::{self, LangBarButton, LearningPause};
 use crate::ui::modehint;
@@ -60,35 +60,39 @@ impl TextService_Impl {
     }
 
     pub(in crate::com::service) fn is_seen_dim(&self, dim: &ITfDocumentMgr) -> bool {
-        self.seen_dims.borrow().iter().any(|x| same_com_identity(x, dim))
+        let key = com_identity_key(dim);
+        self.seen_dims.borrow().iter().any(|(k, _)| *k == key)
     }
 
     fn toggle_ascii_dim(&self, dim: &ITfDocumentMgr) -> bool {
-        let mut dims = self.ascii_dims.borrow_mut();
-        if let Some(pos) = dims.iter().position(|x| same_com_identity(x, dim)) {
-            dims.remove(pos);
-            false
-        } else {
-            dims.push(dim.clone());
-            true
-        }
+        let key = com_identity_key(dim);
+        let removed = {
+            let mut dims = self.ascii_dims.borrow_mut();
+            if let Some(pos) = dims.iter().position(|(k, _)| *k == key) {
+                Some(dims.remove(pos))
+            } else {
+                dims.push((key, dim.clone()));
+                None
+            }
+        };
+        removed.is_none()
     }
 
     pub(in crate::com::service) fn add_ascii_dim(&self, dim: &ITfDocumentMgr) {
+        let key = com_identity_key(dim);
         let mut dims = self.ascii_dims.borrow_mut();
-        if !dims.iter().any(|x| same_com_identity(x, dim)) {
-            dims.push(dim.clone());
+        if !dims.iter().any(|(k, _)| *k == key) {
+            dims.push((key, dim.clone()));
         }
     }
 
     pub(in crate::com::service) fn remove_ascii_dim(&self, dim: &ITfDocumentMgr) -> bool {
-        let mut dims = self.ascii_dims.borrow_mut();
-        if let Some(pos) = dims.iter().position(|x| same_com_identity(x, dim)) {
-            dims.remove(pos);
-            true
-        } else {
-            false
-        }
+        let key = com_identity_key(dim);
+        let removed = {
+            let mut dims = self.ascii_dims.borrow_mut();
+            dims.iter().position(|(k, _)| *k == key).map(|pos| dims.remove(pos))
+        };
+        removed.is_some()
     }
 
     fn current_ascii_mode(&self) -> bool {

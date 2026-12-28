@@ -5,8 +5,8 @@ pub use crate::engine::{PredTrace, RerankOutcome, RerankTrace, StretchTrace};
 use crate::flypy::ShuangpinScheme;
 use crate::lm::Profile;
 pub use crate::tinylm::trace::{
-    TinyLmTraceStats, is_enabled as is_debug_trace_enabled, selected_kernel_name as tinylm_kernel_name,
-    set_enabled as set_debug_trace_enabled,
+    TinyLmTraceStats, acquire as acquire_debug_trace, is_enabled as is_debug_trace_enabled,
+    release as release_debug_trace, selected_kernel_name as tinylm_kernel_name, set_enabled as set_debug_trace_enabled,
 };
 use crate::tinylm::{ActiveBackend, Backend, BackendFallback, InferenceBackend, RerankLevel, RerankThreads};
 #[cfg(feature = "bench-isa")]

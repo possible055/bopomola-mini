@@ -241,7 +241,7 @@ impl BlockFile {
     }
 
     /// Lock-releasing copy-out of up to the remainder of the current 4 KiB block (for sequential iterators).
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn read_chunk(&self, off: usize, dst: &mut [u8]) -> usize {
         if off > self.len {
             panic!("{IO_PANIC_MSG}");

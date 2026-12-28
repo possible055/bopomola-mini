@@ -12,8 +12,10 @@ all-features = true
 feature-depth = 1
 
 [advisories]
-# Vulnerability advisories are always denied. Also block yanked crates and
-# fail on unmaintained/unsound dependencies in the resolved graph.
+# Vulnerability advisories are always denied. Also block yanked or unsound
+# crates anywhere in the graph and unmaintained direct workspace dependencies.
+unmaintained = "workspace"
+unsound = "all"
 yanked = "deny"
 ignore = []
 

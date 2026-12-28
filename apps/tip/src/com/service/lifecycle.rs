@@ -10,7 +10,7 @@ use crate::guard;
 use crate::guids::{DISPLAY_ATTR_ACTIVE, DISPLAY_ATTR_COMPOSING};
 use crate::input::cjk_spacing::LastCharKind;
 use crate::link::client;
-use crate::tsf::same_com_identity;
+use crate::tsf::com_identity_key;
 use crate::ui::candidate as cand;
 use crate::ui::modehint;
 use bopomola_protocol::ids::BENCH_BUILD;
@@ -44,8 +44,9 @@ impl TextService_Impl {
             self.active.set(true);
             // SAFETY: live interface.
             if let Ok(d) = unsafe { mgr.GetFocus() } {
+                let key = com_identity_key(&d);
                 *self.last_focus_dim.borrow_mut() = Some(d.clone());
-                self.seen_dims.borrow_mut().push(d);
+                self.seen_dims.borrow_mut().push((key, d));
             }
             self.register_langbar(&mgr);
             Ok(())
@@ -169,10 +170,11 @@ impl TextService_Impl {
             None => unsafe { m.GetFocus() }.ok(),
         };
         let Some(d) = focus else { return };
-        let new = !self.seen_dims.borrow().iter().any(|x| same_com_identity(x, &d));
+        let key = com_identity_key(&d);
+        let new = !self.seen_dims.borrow().iter().any(|(k, _)| *k == key);
         if new {
             let _ = self.remove_ascii_dim(&d);
-            self.seen_dims.borrow_mut().push(d);
+            self.seen_dims.borrow_mut().push((key, d));
             self.set_open_val(&m, self.tid.get(), true);
         } else if sync_existing_doc {
             let want_open = !self.is_ascii_dim(&d);
@@ -279,10 +281,11 @@ impl TextService_Impl {
             modehint::destroy();
             self.unadvise();
             client::close();
-            self.seen_dims.borrow_mut().clear();
-            self.ascii_dims.borrow_mut().clear();
-            *self.last_focus_dim.borrow_mut() = None;
-            *self.thread_mgr.borrow_mut() = None;
+            let old_seen = std::mem::take(&mut *self.seen_dims.borrow_mut());
+            let old_ascii = std::mem::take(&mut *self.ascii_dims.borrow_mut());
+            let old_last = self.last_focus_dim.borrow_mut().take();
+            let old_mgr = self.thread_mgr.borrow_mut().take();
+            drop((old_seen, old_ascii, old_last, old_mgr));
             self.last_openclose.set(true);
             self.active.set(false);
             Ok(())

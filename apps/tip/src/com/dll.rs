@@ -239,7 +239,7 @@ fn register() -> Result<()> {
         register_tsf(icon)
     });
     if created && result.is_err() {
-        unregister_all()?;
+        let _ = unregister_all();
     }
     result
 }

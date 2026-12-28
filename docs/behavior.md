@@ -52,7 +52,7 @@ If a semantic rerank is pending for the current composition, the following keys 
 
 | Keyboard layout | Keys that wait |
 |---|---|
-| Standard (Daqian), Eten | `Enter` with the candidate window closed. Unmodified `Space` also waits when set to “句末送出並加空白”, the window is closed, the caret is at the end of a nonempty composition, and no syllable is unfinished. |
+| Standard (Daqian), Eten | `Enter` with the candidate window closed; unmodified `Tab` with the candidate window closed while a prediction job is pending; and unmodified `Space` when set to “句末送出並加空白”, the window is closed, the caret is at the end of a nonempty composition, and no syllable is unfinished. |
 | Shuangpin, Pinyin | Unmodified `Space` when the first candidate on the first page is selected and the candidate list is not expanded. |
 
 The host does not use `ShiftEnterCommitOnly`. Settings no longer exposes the switch; existing registry values are preserved.
@@ -78,6 +78,12 @@ A fixed global profile takes precedence over application-specific settings. In a
 
 - `AssetMode` (`SpeedFirst`, `MemoryFirst`) and `RerankThreadMode` (`Single`, `Dual`) do not change candidate scores or selection; single- and dual-thread reranking are bit-identical for each backend.
 - `InferenceBackend` options differ in speed and rounding. `Rust` (`Backend::Plain`) is bit-identical to upstream's portable kernel. `OneDnn` (default) has small FP32 rounding differences, which did not change candidate selections in the benchmark suites. `Int8` dynamically quantizes activations and may sometimes change candidate choices compared to the FP32 backends.
+
+## Simplified Chinese output
+
+- `SimplifiedOutput` (toggled in Settings, from the language-bar menu, or via `Ctrl+Alt+G`) converts committed text from Traditional to Simplified Chinese while keeping preedit and candidates in Traditional.
+- `SimplifiedPhrases` (enabled by default while Simplified output is on) applies Taiwan-to-Mainland regional phrase conversion (`TWPhrasesRev.txt`) before phrase/character simplification.
+- `SimplifiedContextMode` (`Off`, `Unique`, `Bidirectional`, `Variants`; `Unique` by default) maps unambiguous Simplified characters in surrounding left context and learning inputs back to Traditional before engine scoring when `SimplifiedOutput` is active, without rewriting `learning.tsv` on disk.
 
 ## Visual hints
 

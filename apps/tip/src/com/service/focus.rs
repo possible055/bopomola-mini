@@ -128,20 +128,19 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
             let mut matches_layout_doc_mgr = false;
             let mut matches_last_focus = false;
             if let Ok(d) = pdim.ok() {
-                matches_layout_doc_mgr = self.layout_doc_mgr_key.get() == Some(com_identity_key(d));
-                self.seen_dims.borrow_mut().retain(|x| !same_com_identity(x, d));
-                {
-                    let mut dims = self.ascii_dims.borrow_mut();
-                    let before = dims.len();
-                    dims.retain(|x| !same_com_identity(x, d));
-                    removed_ascii = dims.len() != before;
-                }
-                {
-                    let mut last = self.last_focus_dim.borrow_mut();
-                    if last.as_ref().is_some_and(|x| same_com_identity(x, d)) {
-                        *last = None;
-                        matches_last_focus = true;
-                    }
+                let key = com_identity_key(d);
+                matches_layout_doc_mgr = self.layout_doc_mgr_key.get() == Some(key);
+                let removed_seen: Vec<_> = self.seen_dims.borrow_mut().extract_if(.., |(k, _)| *k == key).collect();
+                drop(removed_seen);
+                let removed_ascii_items: Vec<_> =
+                    self.ascii_dims.borrow_mut().extract_if(.., |(k, _)| *k == key).collect();
+                removed_ascii = !removed_ascii_items.is_empty();
+                drop(removed_ascii_items);
+                let last_snapshot = self.last_focus_dim.borrow().clone();
+                if last_snapshot.as_ref().is_some_and(|x| com_identity_key(x) == key) {
+                    let old_last = self.last_focus_dim.borrow_mut().take();
+                    drop(old_last);
+                    matches_last_focus = true;
                 }
             }
             if matches_last_focus {

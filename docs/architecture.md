@@ -45,7 +45,7 @@ If a key was sent but no reply bytes arrive within 500 ms, the TIP keeps the con
 Semantic reranking and prediction each run on a dedicated worker thread. Most keystrokes do not wait for these jobs.
 
 1. After handling a keystroke, the host dispatches pending background work and flags in its response that asynchronous results are in flight.
-2. The TIP sends `Poll` every 30 ms for up to 600 ms. When both results are ready, reranking takes precedence. If applying the rerank schedules a new prediction, the host dispatches it before returning the snapshot. The snapshot and poll response both report the outstanding work.
+2. The TIP sends `Poll` every 15 ms for up to 600 ms. When both results are ready, reranking takes precedence. If applying the rerank schedules a new prediction, the host dispatches it before returning the snapshot. The snapshot and poll response both report the outstanding work.
 3. If the composition changes while a job is in flight, stale results are discarded and in-flight work is cancelled cooperatively:
    - Rerank jobs (`RerankJob::run_cancellable`) check a shared atomic `live_token` across layers, tiles, and helper-thread joins (`tinylm/cancel.rs`), aborting when a newer job is queued, when the composition invalidates without queuing a new rerank (`discard_if_stale`), when composition ends, or on worker shutdown.
    - Prediction jobs (`PredJob`) poll a shared generation counter (`PredJob::live`) every 512 entries during index scans and skip model scoring when stale.
@@ -63,9 +63,9 @@ For the keys that wait for an in-flight rerank and the timeout behavior, see [Co
 
 - At logon, the `HKLM` `Run` entry launches the host (`--resident --logon`, exiting with code 8 if the profile is not enabled). If the host is not running, a TIP inside a standard-privilege process starts it on demand; elevated, sandboxed, and packaged (MSIX) processes never launch it.
 - On startup, the host normalizes its process and memory priority (disabling EcoQoS/power throttling), excludes itself from Windows Error Reporting (`WerAddExcludedApplication`), trims its working set once after opening the pipe, and prefetches core models and indexes on a background thread via `PrefetchVirtualMemory`.
-- The trim loop checks every 30 seconds and waits on `LowMemoryResourceNotification`:
-  - After 60 seconds without input (while not composing), it releases rebuildable transient engine caches (`BlockCache`, prediction `SeenStamp` pool, TinyLM `Scratch`/`WeightScratch`, and layout caches) without trimming the process working set.
-  - Under system memory pressure, it waits until more than 5 seconds have passed without input and nothing is being composed, retrying every second even if memory recovers. It then releases the same caches (also dropping the cached Simplified conversion table if Simplified output is disabled), trims the process working set, and cools down for 10 seconds.
+- The trim loop waits on `LowMemoryResourceNotification` and input-activity notifications:
+  - After 60 seconds without input (while not composing), it releases rebuildable transient engine caches (`BlockCache`, prediction `SeenStamp` pool, TinyLM `Scratch`/`WeightScratch`, and layout caches), trims the process working set when `AssetMode` is `MemoryFirst` (leaving it untouched under `SpeedFirst`), and then parks indefinitely until the next input activity or low-memory notification.
+  - Under system memory pressure, it waits until more than 5 seconds have passed without input and nothing is being composed, retrying every second even if memory recovers. It then releases the same caches, trims the process working set, and cools down for 10 seconds. (Simplified conversion tables are dropped immediately when `SimplifiedOutput` is disabled rather than during `trim_memory`.)
 
 ## 3. Crate Layout
 
@@ -78,7 +78,7 @@ For the keys that wait for an in-flight rerank and the timeout behavior, see [Co
 | `crates/winutil` | Shared pipe, token, and file-security helpers |
 | `crates/winres` | Executable version resources and icons (build-time only) |
 | `apps/host` | Resident input service (`bopomola-mini-host.exe`) |
-| `apps/tip` | TSF DLL built for both 64-bit (`x86_64`) and 32-bit (`i686`) |
+| `apps/tip` | TSF DLL built for both 64-bit (`x86_64`) and 32-bit (`i686`), plus `bopomola-mini-switch.exe` |
 | `apps/settings` | Slint-based Settings application (`bopomola-mini-settings.exe`) |
 
 ```mermaid
@@ -137,7 +137,7 @@ The host uses `crates/engine/src/api.rs` for construction, configuration, and re
 - **Selectable backends (`tinylm/compute/backend.rs`):** Selected once at `Assets::load_with_options` via `InferenceBackend` and reported via `Assets::backend_status()`:
   - **`Backend::Plain` (`InferenceBackend::Rust`, default for `Assets::load`, `shanjie-eval`, and tests):** Restores Q8 weights to FP32 in 128-row chunks into a reusable 1 MiB `WeightScratch` tile (plus a 1 MiB `q_buf` under `MemoryFirst` streaming; both reclaimed by `trim_memory`). Uses runtime CPU dispatch across AVX-512F, AVX2, and scalar tiled Rust kernels without FMA and scalar `f32::tanh` for GELU; all three are bit-identical. Do not enable FMA in `Backend::Plain` kernels or compile with `target-cpu=x86-64-v3`.
   - **`Backend::OneDnn` (`InferenceBackend::OneDnn`, host default):** On Windows x64, loads `<install_dir>\dnnl.dll` (sequential AVX2 `oneDNN` v3.14.2 with static CRT, depending only on `KERNEL32.dll`) via `LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)` and runs a 1×1×1 self-test. On AVX2+FMA CPUs, executes 128-row chunked `dnnl_sgemm` using the reusable FP32 tile and an AVX2+FMA `tanh` approximation (≤ 3 ULP) for GELU. Missing/invalid DLLs (`OneDnnUnavailable`) or CPUs without AVX2+FMA (`UnsupportedCpu`) fall back permanently to `Backend::Plain`.
-  - **`Backend::Int8` (`InferenceBackend::Int8`, x64 opt-in):** Requires AVX2 and a paired Q8 model with `d == 512`. Selects runtime ISA in order `AvxVnni` → `Avx512Vnni` (`avx512vnni + avx512vl`) → `Avx2`. Reads pre-packed 128×16 weight packets from `%LOCALAPPDATA%\BopoMolaMini\cache\tinylm.sjtp` (`SJTP0001`, kept mapped read-only) instead of `WeightScratch`. VNNI paths use 2-pass residual activation quantization (128-wide blocks); plain `Avx2` uses 1-pass 32-wide activation groups for prefix-tree reranking and 2-pass for prediction-row scoring. Uses the AVX2+FMA `tanh` approximation when FMA is present. Failures (`UnsupportedCpu`, `UnsupportedModel`, `CacheUnavailable`) record the reason and fall through to `OneDnn`, then `Plain`.
+  - **`Backend::Int8` (`InferenceBackend::Int8`, x64 opt-in):** Requires AVX2 and a paired Q8 model with `d == 512`. Selects runtime ISA in order `AvxVnni` → `Avx512Vnni` (`avx512vnni + avx512vl`) → `Avx2`. Reads pre-packed 128×16 weight packets from `%LOCALAPPDATA%\BopoMolaMini\cache\tinylm.sjtp` (`SJTP0001`, kept mapped read-only under `SpeedFirst` and read via `BlockCache` under `MemoryFirst`) instead of `WeightScratch`. VNNI paths use 2-pass residual activation quantization (128-wide blocks); plain `Avx2` uses 1-pass 32-wide activation groups for prefix-tree reranking and 2-pass for prediction-row scoring. Uses the AVX2+FMA `tanh` approximation when FMA is present. Failures (`UnsupportedCpu`, `UnsupportedModel`, `CacheUnavailable`) record the reason and fall through to `OneDnn`, then `Plain`.
 - **Dual-thread reranking (`tinylm/inference/dual.rs`):** Configured once via `RerankThreads` (`Single` [default] or `Dual`). `Dual` spawns one reusable panic-safe helper thread (`rerank-2t`), borrowed non-blockingly by `prefix_tree_ll` when `rows >= 8` (prediction scoring stays single-threaded). `Plain` and `OneDnn` split output columns and logits vocab chunks; `Int8` splits 4-row-aligned output rows. All three backends produce bit-identical scores between `Single` and `Dual`, and the helper inherits the caller's `tinylm/cancel.rs` token.
 
 ### 4.4 Benchmarking (`bench-isa`)
@@ -201,7 +201,7 @@ See [Data and Models](data.md) for the [source files](data.md#source-and-runtime
 
 - The release workflow verifies CI and security checks on the tagged commit (reusing passing runs when present), builds the oneDNN DLL, runs Defender and BinSkim PE scans, packages `dist\` with [Inno Setup](../scripts/setup.iss), and checks installation, upgrade, and removal (including an installed oneDNN rerank check) before attesting provenance and publishing the offline installer. Optional learning import runs as the original user.
 - `scripts/build-onednn.ps1` downloads and SHA-256-verifies the `oneDNN` v3.14.2 source tarball, compiles the sequential AVX2 static-CRT `data\onednn\dnnl.dll` (verifying `KERNEL32.dll`-only dependencies via `dumpbin`), and writes `dnnl.dll.sha256` and `dnnl.dll.provenance.json`.
-- `scripts/build.ps1` builds x64 binaries and the 32-bit WOW64 TIP, generates the three precompiled indexes, generates `THIRD-PARTY-RUST-NOTICES.txt`, and stages everything into `dist\`. If `data\onednn\dnnl.dll` is present, it verifies both SHA-256 and provenance (refusing experimental `-LocalDll` builds in release or without `-AllowExperimentalOneDnn`) and copies `dist\dnnl.dll`; otherwise the host falls back to `Backend::Plain`. `scripts/setup.iss` requires a full `dist\` including `dnnl.dll` and all three indexes. Follow the [rebuild rules](data.md#updating-and-rebuilding) when changing data or models.
+- `scripts/build.ps1` builds the five Rust PE binaries (x64 host, settings, switch helper, x64 TIP, and 32-bit WOW64 TIP), generates the four precompiled indexes (`.sjlx`, `.sjea`, `.sjpi`, `.sjli`), generates `THIRD-PARTY-RUST-NOTICES.txt`, and stages everything into `dist\`. If `data\onednn\dnnl.dll` is present, it verifies both SHA-256 and provenance (refusing experimental `-LocalDll` builds in release or without `-AllowExperimentalOneDnn`) and copies `dist\dnnl.dll`; otherwise the host falls back to `Backend::Plain`. `scripts/setup.iss` requires a full `dist\` including `dnnl.dll` and all four indexes. Follow the [rebuild rules](data.md#updating-and-rebuilding) when changing data or models.
 - `scripts/install.ps1` installs into `C:\Program Files\BopoMola Mini`, uses rename-then-copy for locked binaries (including `dnnl.dll`, or removes a stale `dnnl.dll` if omitted from `dist\`), replaces `data\` and `LICENSES\` whole, and registers both TIP DLLs via `System32\regsvr32.exe` and `SysWOW64\regsvr32.exe`.
 - Start `install.ps1 -CopyUpstreamLearning` unelevated. It elevates only the machine installation and copies the file as the invoking user after successful setup. It refuses to import from an already elevated shell.
 - The C runtime is statically linked because the TIP DLL must load on machines without the Visual C++ Redistributable installed.
@@ -213,10 +213,10 @@ All identifiers are distinct from upstream BopoMola so both IMEs can be installe
 
 | Item | Value |
 |---|---|
-| Display name | `善解 Mini` |
+| Profile / product name | `善解 Mini 輸入法` (`IDS.profile_name`; Settings/product title: `善解 Mini`) |
 | Registry key | `HKCU\Software\BopoMolaMini` |
 | User data directory | `%LOCALAPPDATA%\BopoMolaMini` |
-| Executables | `bopomola-mini-host.exe`, `bopomola-mini-settings.exe` |
+| Executables | `bopomola-mini-host.exe`, `bopomola-mini-settings.exe`, `bopomola-mini-switch.exe` |
 | TIP DLLs | `bopomola_mini_tip.dll`, `bopomola_mini_tip32.dll` |
 
 - User learning is stored separately from upstream. Passing `-CopyUpstreamLearning` during installation makes a one-time copy; the two stores are independent afterward.

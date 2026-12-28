@@ -55,8 +55,8 @@ fn on_key_down_passthrough_updates_last_char_kind_identically_to_test_key_down()
     let svc_key = ComObject::new(TextService::new());
     svc_test.active.set(true);
     svc_key.active.set(true);
-    svc_test.ascii_dims.borrow_mut().push(dim.clone());
-    svc_key.ascii_dims.borrow_mut().push(dim);
+    svc_test.add_ascii_dim(&dim);
+    svc_key.add_ascii_dim(&dim);
 
     for (vk, expected) in [
         (0x41usize, LastCharKind::Ascii),

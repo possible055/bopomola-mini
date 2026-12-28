@@ -378,6 +378,7 @@ pub fn schedule_hide_later(d2d_hide: fn()) {
         // SAFETY: HWND-independent thread timer (`SetTimer(None, ...)`); procedure is wrapped in `guard::run`.
         let id = unsafe { SetTimer(None, existing, USER_TIMER_MINIMUM, Some(hide_later_timer_proc)) };
         if id != 0 {
+            crate::com::timers::mark_touched();
             h.pending = Some((id, generation, d2d_hide));
         }
     });
@@ -516,6 +517,7 @@ pub fn update_or_begin(
     }
 
     let host_hides_d2d = !bshow.as_bool();
+    crate::com::timers::mark_touched();
     let _ = ACTIVE.try_with(|cell| {
         if let Ok(mut g) = cell.try_borrow_mut() {
             *g = Some(Active { mgr: mgr.clone(), elem, elem_id, host_hides_d2d });

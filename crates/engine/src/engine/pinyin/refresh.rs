@@ -79,7 +79,7 @@ impl Engine {
                 today: self.today(),
                 eps_global_bits: self.eps_global.to_bits(),
                 learning_read: self.learning_read,
-                learner_empty: self.learner.is_empty(),
+                learn_gen: self.learner.generation(),
             };
             let cached = st
                 .prefix_cache

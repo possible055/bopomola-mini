@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 bopomola-protocol = { path = "../../crates/protocol" }
 bopomola-winutil = { path = "../../crates/winutil" }
 windows-core = "0.62"
+windows-numerics = "0.3"
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Globalization",
@@ -25,7 +26,6 @@ windows = { workspace = true, features = [
     "Win32_Storage_FileSystem",
     "Win32_Storage_Packaging_Appx",
     "Win32_System_Com",
-    "Win32_System_Diagnostics_Debug",
     "Win32_System_Environment",
     "Win32_System_IO",
     "Win32_System_LibraryLoader",

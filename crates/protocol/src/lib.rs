@@ -33,8 +33,6 @@ pub fn sanitize_app_profile_name(raw: &str) -> Option<String> {
     Some(raw.to_ascii_lowercase())
 }
 
-include!(concat!(env!("OUT_DIR"), "/version.rs"));
-
 /// Bump on any wire-format change.
 pub const PROTO: u16 = 20;
 /// The most candidates one `Out` may carry (expanded grid up to 5 x 9 = 45; fits well inside `MAX_LEN`).

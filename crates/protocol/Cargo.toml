@@ -10,6 +10,3 @@ publish = false
 [features]
 # Enabled only by scripts/typing-bench.ps1, which builds into its own target directory.
 bench-identity = []
-
-[build-dependencies]
-bopomola-winres = { path = "../winres" }

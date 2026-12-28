@@ -95,7 +95,7 @@ pub(in crate::engine) struct PrefixCacheTag {
     pub(in crate::engine) today: i64,
     pub(in crate::engine) eps_global_bits: u64,
     pub(in crate::engine) learning_read: bool,
-    pub(in crate::engine) learner_empty: bool,
+    pub(in crate::engine) learn_gen: u64,
 }
 
 /// The pinyin composition (`Layout::Pinyin`). Holds input text: no `Debug`.

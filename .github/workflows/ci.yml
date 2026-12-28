@@ -29,6 +29,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
         shell: pwsh
@@ -59,7 +61,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: checks
+          shared-key: win-x64
 
       - name: Clippy (x64)
         shell: pwsh
@@ -81,7 +83,10 @@ jobs:
 
       - name: Test workspace crates
         shell: pwsh
-        run: cargo test --locked -p bopomola-shuangpin -p bopomola-protocol -p bopomola-config -p bopomola-winutil -p bopomola-winres -p bopomola-host -p bopomola-settings -p bopomola-tip -- --test-threads=1
+        run: |
+          cargo test --locked -p bopomola-shuangpin -p bopomola-protocol -p bopomola-config -p bopomola-winutil -p bopomola-winres -p bopomola-host -p bopomola-settings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p bopomola-tip -- --test-threads=1
 
       - name: Test engine smoke & index build
         shell: pwsh
@@ -94,6 +99,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
         shell: pwsh
@@ -108,7 +115,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: engine-tests
+          shared-key: win-x64
 
       - name: Fetch and verify models
         shell: pwsh
@@ -131,6 +138,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
         shell: pwsh

@@ -10,7 +10,7 @@ This document covers the Windows host and the standard build. See [learning stor
 |---|---|---|
 | `data/lexicon/` | Core lexicon, overlays, reading and scoring tables | Runtime tables and generated indexes copied to `dist/data/lexicon/`; raw core text sources (`mcbpmf-data.txt`, `overlay-add.tsv`, `sandhi-add.tsv`, `names-add.tsv`, `digits.tsv`) are compiled into `lexicon-core.sjlx` and omitted from standard builds (copied only with `-SkipIndexes`) |
 | `data/packs/` | Optional word packs and their supplementary tables | Copied to `dist/data/packs/` (`*-add.tsv`, `*-boost.tsv`, `*-protect.tsv`); selected at engine construction |
-| `data/opencc/` | Traditional-to-Simplified conversion tables and `SHA256SUMS` | `TSCharacters.txt` and `TSPhrases.txt` are required and copied to `dist/data/opencc/` (`SHA256SUMS` is omitted from `dist/`) |
+| `data/opencc/` | Traditional–Simplified conversion tables and `SHA256SUMS` | Seven runtime tables (`CJK_Compatibility_Ideographs.txt`, `TWVariantsRevPhrases.txt`, `TWVariantsRev.txt`, `TSPhrases.txt`, `TSCharacters.txt`, `TWPhrasesRev.txt`, `STCharacters.txt`) are required by `build.ps1` and copied to `dist/data/opencc/` (`SHA256SUMS` and `TWVariants.txt` stay in the repository) |
 | [`data/models.tsv`](../data/models.tsv) | Model release identifiers, attribution file, and checksums | Input to download and verification scripts, not runtime configuration |
 | `data/lm/` | Downloaded model binaries and `colloquial-attribution.tsv` | Models copied to `dist/data/lm/`; `colloquial-attribution.tsv` copied to `dist/LICENSES/`; not tracked in Git |
 | `data/onednn/` | Locally built `dnnl.dll`, `.sha256`, and `.provenance.json` | Optional in `build.ps1` (verified and copied to `dist/dnnl.dll` when present); required by `setup.iss`; not tracked in Git |
@@ -32,12 +32,12 @@ The [engine constructor](../crates/engine/src/engine/lifecycle.rs) and [table lo
 | `std-exempt.tsv` | Required exemptions for reading scores, even when that scoring option is off. |
 | `word-boost.tsv` | Optional word boosts. An absent table contributes nothing; a present but invalid or unreadable table fails the load. |
 | `digits.tsv` | Optional digit/phonetic disambiguation. On the text path, a missing or unparseable file yields no digit table. A binary core embeds the table and does not require `digits.tsv` at runtime when present at build time; if `digits.tsv` is present on disk, its byte length must match the header (and a file appearing when marked absent fails loading). |
-| `english.tsv`, `mixed-words.tsv` | Optional English detection and mixed-word tables. If a table cannot be loaded, its contribution is unavailable. |
+| `english.tsv`, `mixed-words.tsv` | Optional English detection and mixed-word tables. Standard builds also compile `english.tsv` into `english-auto.sjea` while keeping `english.tsv` in `dist/data/lexicon/` for source verification. If a text table is absent and no valid `.sjea` exists, its contribution is unavailable. |
 | `english-next.tsv` | Optional next-word table. Absence is allowed; a read or parse error in a present file fails the load. |
 
 The [English spelling table](../crates/engine/src/engine/english/index.rs) embeds `data/english-extra.txt` and `data/lexicon/names-english.txt` at compile time. Replacing just the installed text files does not update it.
 
-The host uses [OpenCC](../apps/host/src/simplified.rs) only for committed text when Simplified output is enabled. It needs both `TSPhrases.txt` and `TSCharacters.txt`. If the converter cannot load, the host sends the original commit. It does not convert the preedit or candidate list.
+When `SimplifiedOutput` is enabled, the host uses [OpenCC](../apps/host/src/simplified.rs) to convert committed text through compatibility ideographs (`CJK_Compatibility_Ideographs.txt`), Taiwan variant reversal (`TWVariantsRevPhrases.txt`, `TWVariantsRev.txt`), optional regional phrases (`TWPhrasesRev.txt` when `SimplifiedPhrases` is enabled), and Traditional-to-Simplified conversion (`TSPhrases.txt`, `TSCharacters.txt`), verifying loaded tables against the embedded `SHA256SUMS`. When `SimplifiedContextMode` is active alongside `SimplifiedOutput`, `STCharacters.txt` normalizes unambiguous Simplified characters in surrounding left context and learning inputs back to Traditional before engine scoring without modifying `learning.tsv` on disk. Preedit and candidates remain Traditional; if tables cannot load (logged as event 6) or a converted commit exceeds the IPC frame limit (`FrameTooLarge`), the host falls back cleanly without failing the keystroke.
 
 ### Pack composition
 
@@ -81,11 +81,12 @@ The [colloquial scoring term](../crates/engine/src/tinylm/rerank/colloquial.rs) 
 
 ## Precompiled indexes
 
-The [build script](../scripts/build.ps1) runs `shanjie-eval` to produce three derived files in `dist/data/`. Do not commit these files. The following absence rules apply to normal host lookup, not to an explicitly requested index path.
+The [build script](../scripts/build.ps1) runs `shanjie-eval` to produce four derived files in `dist/data/`. Do not commit these files. The following absence rules apply to normal host lookup, not to an explicitly requested index path.
 
 | Generated file | Inputs and contents | If absent |
 |---|---|---|
 | [`lexicon/lexicon-core.sjlx`](../crates/engine/src/lexicon/binary/mod.rs) | Five required core sources and optional `digits.tsv`; stores lookup tables, digit table, curated bits, refill prediction exclusions, base character masses, and source metadata | Build the core from text if the raw sources are present; otherwise startup fails. A remaining `.sjpi` cannot bind to a text-built core. |
+| [`lexicon/english-auto.sjea`](../crates/engine/src/language/english/auto/binary.rs) | `english.tsv` (`SJEA0001`); stores arena strings, context spans, word entries, and character bigrams/trigrams | Parse `english.tsv` directly if present; otherwise English auto-detection is disabled. |
 | [`lexicon/predidx-core.sjpi`](../crates/engine/src/predict/index/binary.rs) | Binary lexicon core, bigram model and capping rules; stores capped entries, overlay bits and prediction lookup tables | Stream the capping inputs and build the index in memory if `overlay-add.tsv` and `names-add.tsv` are present; otherwise startup fails. |
 | [`lm/bigram.sjli`](../crates/engine/src/lm/model/index.rs) | Word offsets and context back-off weights for `SJLM0001` | Build the two tables on the heap. |
 
@@ -97,6 +98,7 @@ Keep the prediction index in release builds even when the [prediction row](behav
 
 - **Missing and invalid files:** An index the loader tries to use must open and pass its checks. A dangling link, malformed image, or incompatible binding is an error, not a missing file, and does not trigger a rebuild.
 - **Lexicon:** The [binary loader](../crates/engine/src/lexicon/binary/decode.rs) requires `.sjlx` version 3 (`SJLX0001`), checks the image, layout, settings, derived sections (`CURATED_BITS` required on disk), and any present source file's byte length. Normal host startup allows built-in source files to be absent (for shipped installs without raw text), while refusing an optional source (`digits.tsv`) that appears after being marked absent, a present source whose size changed, or any non-`NotFound` I/O error. Explicit hash verification (`--lexicon-bin` and `predidx build`) requires every present-at-build source file to exist and match its SHA-256. Rebuild after a source edit even if the byte length is unchanged.
+- **English auto-detection:** The `.sjea` loader checks `SJEA0001` version 1, section bounds, and the image SHA-256, and verifies any neighboring `english.tsv` against the recorded byte length and SHA-256.
 - **Prediction:** The loader checks structure, content, the lexicon/model bindings and the derivation version. Increment `DERIVE_VERSION` when a change to ordering, numbering, capping, or other rules changes the derived tables for the same inputs.
 - **Model:** The `.sjli` loader checks the model identity and compares offsets and back-off values directly against the model. `SJLM0002` ignores a neighboring `.sjli` and rejects an explicitly supplied one. The standard build invokes `lmidx build`, which does not support that model format.
 
@@ -104,8 +106,8 @@ Keep the prediction index in release builds even when the [prediction row](behav
 
 [`AssetMode`](../crates/engine/src/storage/backing.rs) is fixed when the host creates shared assets via `Assets::load_with_options`. Switching modes requires a host restart. Both modes give identical scores.
 
-- **`SpeedFirst` (`1`, host default in [`schema.rs`](../crates/config/src/schema.rs)):** Validate and keep read-only whole-file mappings for all ten large model and index files for the lifetime of the loaded assets instead of reading through `BlockCache`.
-- **`MemoryFirst` (`0`, engine enum default for CLI/tests):** Validate large files through temporary mappings, then read the nine non-TinyLM files via `BlockCache` and stream `tinylm.sjtl` via positioned direct reads (`read_direct_exact_at`, bypassing `BlockCache`) into reusable `WeightScratch` buffers.
+- **`SpeedFirst` (`1`, host default in [`schema.rs`](../crates/config/src/schema.rs)):** Validate and keep read-only whole-file mappings for all large model and index files (including `english-auto.sjea` when present) for the lifetime of the loaded assets instead of reading through `BlockCache`.
+- **`MemoryFirst` (`0`, engine enum default for CLI/tests):** Validate large files through temporary mappings, then read the non-TinyLM model and index files via `BlockCache` and stream `tinylm.sjtl` via positioned direct reads (`read_direct_exact_at`, bypassing `BlockCache`) into reusable `WeightScratch` buffers.
 
 Do not truncate or rewrite an asset in place while the host can read it. Build a complete replacement set separately and restart the host when installing it. An engine rebuild for a layout or pack change reuses shared assets; it does not reload the model directory.
 
@@ -115,13 +117,14 @@ When `InferenceBackend::Int8` is selected, the [INT8 cache](../crates/engine/src
 
 - Requires a paired Q8 `tinylm.sjtl` with `d == 512` (otherwise falls back with `UnsupportedModel`). The cache header embeds `tinylm.sjtl`'s 64-byte hex SHA-256 and section layout.
 - On startup, an existing file is checked for reparse points, exact byte length, header match, and packet-by-packet equivalence against `tinylm.sjtl`. Missing, stale (after a TinyLM update), or corrupt files are rebuilt atomically via a unique `.tmp` file hashed while writing, renamed into place, and verified by SHA-256 before sealing.
-- `tinylm.sjtp` stays whole-file mapped read-only for the lifetime of `TinyLm` regardless of `AssetMode` (under `MemoryFirst`, `tinylm.sjtl` is temporarily mapped only during cache verification or publication). Cache failures fall back to `OneDnn` (then `Plain`) with `CacheUnavailable`.
+- `tinylm.sjtp` stays whole-file mapped read-only under `SpeedFirst` and is read via `BlockCache` after temporary validation mapping under `MemoryFirst` (under `MemoryFirst`, `tinylm.sjtl` is temporarily mapped only during cache verification or publication). Cache failures fall back to `OneDnn` (then `Plain`) with `CacheUnavailable`.
 
 ## Updating and rebuilding
 
 | Change | Required action |
 |---|---|
 | Core source, variant order, or digit table | Regenerate `.sjlx` and then `.sjpi`. Keep `variant-order.tsv` in `dist/`; the other five raw sources stay in the repository. |
+| `english.tsv` | Regenerate `english-auto.sjea` (`engauto build`) and keep `english.tsv` updated alongside it in `dist/data/lexicon/`. |
 | Bigram model | Obtain compatible side tables and TinyLM. Regenerate `.sjli` and `.sjpi`. |
 | KN side file or TinyLM | Check the model pairing and the Chat scoring condition. Neither change alone alters the core lexicon index. If the INT8 backend is enabled, `tinylm.sjtp` rebuilds automatically on the next host restart. |
 | Word packs, runtime-only text tables, or OpenCC | Refresh the distributed files. These changes alone do not require new core indexes. |
@@ -132,6 +135,6 @@ From the repository root, run the steps relevant to the change:
 1. [`pwsh scripts/fetch-models.ps1`](../scripts/fetch-models.ps1) checks local model bytes against the manifest and retrieves missing or mismatched files. Use `-LocalDir` for a local source.
 2. [`pwsh scripts/verify-checksums.ps1`](../scripts/verify-checksums.ps1) checks OpenCC files against `data/opencc/SHA256SUMS` and validates `data/models.tsv`. It does not verify the downloaded model binaries.
 3. [`pwsh scripts/build-onednn.ps1`](../scripts/build-onednn.ps1) (optional for local builds, required for release packaging with `scripts/setup.iss`) builds and verifies `data/onednn/dnnl.dll` plus its `.sha256` and `.provenance.json`.
-4. [`pwsh scripts/build.ps1`](../scripts/build.ps1) recreates `dist/`, copies the runtime data directories and verified `dnnl.dll` (when present), generates Rust third-party notices, and builds the indexes (omitting the five compiled raw text sources from `dist/data/lexicon/`). `-SkipIndexes` skips index generation and copies those five raw text sources so `dist/` can still boot on the text path (any existing precompiled indexes in `data/lexicon/` are still copied). `-BinariesOnly` stages only the four Rust binaries.
+4. [`pwsh scripts/build.ps1`](../scripts/build.ps1) recreates `dist/`, copies the runtime data directories and verified `dnnl.dll` (when present), generates Rust third-party notices, and builds the four indexes (omitting the five compiled raw core text sources from `dist/data/lexicon/`). `-SkipIndexes` skips index generation and copies those five raw text sources so `dist/` can still boot on the text path (any existing precompiled indexes in `data/lexicon/` and `data/lm/` are still copied). `-BinariesOnly` stages only the five Rust PE binaries.
 
 A required asset failure during startup stops the host before it opens the pipe. If a settings change instead fails to [rebuild the engine](../apps/host/src/service/reload.rs), the host keeps the previous build settings and engine. Independent live settings can still take effect.

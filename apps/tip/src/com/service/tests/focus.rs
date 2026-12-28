@@ -197,7 +197,7 @@ fn test_key_down_passthrough_fires_idle_hint_once_without_key_down_double_fire()
     let ctx_ascii: ITfContext = ctx_ascii_obj.to_interface();
     let svc_ascii = ComObject::new(TextService::new());
     svc_ascii.active.set(true);
-    svc_ascii.ascii_dims.borrow_mut().push(dim.clone());
+    svc_ascii.add_ascii_dim(&dim);
     assert!(svc_ascii.keyboard_open());
     assert_eq!(svc_ascii.idle_hint.borrow().last_typing_ms(), None);
 
@@ -213,7 +213,7 @@ fn test_key_down_passthrough_fires_idle_hint_once_without_key_down_double_fire()
     let ctx_off: ITfContext = ctx_off_obj.to_interface();
     let svc_off = ComObject::new(TextService::new());
     svc_off.active.set(true);
-    svc_off.ascii_dims.borrow_mut().push(dim);
+    svc_off.add_ascii_dim(&dim);
     assert_eq!(svc_off.OnTestKeyDown(Ref::from(&ctx_off), WPARAM(0x41), LPARAM(0)).unwrap(), FALSE);
     assert_eq!(ctx_off_obj.sync_read_requests.get(), 0, "shift_toggle == false must not fire idle_hint");
     assert!(svc_off.idle_hint.borrow().last_typing_ms().is_some());

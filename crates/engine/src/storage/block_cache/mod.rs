@@ -295,7 +295,6 @@ fn lock_shard(m: &Mutex<Shard>) -> MutexGuard<'_, Shard> {
 }
 
 /// Drops all cached blocks and releases all shard data slabs, locking shards `0..SHARDS` one at a time.
-#[allow(dead_code)]
 pub(crate) fn purge_all() {
     if let Some(cache) = CACHE.get() {
         for shard in &cache.shards {

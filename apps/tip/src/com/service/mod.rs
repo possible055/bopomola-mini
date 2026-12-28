@@ -17,7 +17,7 @@ use crate::input::keys::Mods;
 use crate::input::shift_tap::{IdleModeHintTracker, ShiftTap};
 use crate::link::client;
 use crate::link::poll::{Poller, Presentation};
-use crate::tsf::same_com_identity;
+use crate::tsf::{com_identity_key, same_com_identity};
 use crate::ui::candidate as cand;
 use crate::ui::langbar::LangBarButton;
 use crate::ui::modehint;
@@ -91,10 +91,10 @@ pub struct TextService {
     pub(in crate::com::service) page_keys_open: Cell<bool>,
     /// `candidate_selected >= 0`: passed to `poller.tick` and `may_eat`.
     pub(in crate::com::service) sel_open: Cell<bool>,
-    /// Document managers this thread has already focused.
-    pub(in crate::com::service) seen_dims: RefCell<Vec<ITfDocumentMgr>>,
-    /// Document managers currently in per-document ASCII mode.
-    pub(in crate::com::service) ascii_dims: RefCell<Vec<ITfDocumentMgr>>,
+    /// Document managers this thread has already focused, paired with their `IUnknown` identity keys.
+    pub(in crate::com::service) seen_dims: RefCell<Vec<(usize, ITfDocumentMgr)>>,
+    /// Document managers currently in per-document ASCII mode, paired with their `IUnknown` identity keys.
+    pub(in crate::com::service) ascii_dims: RefCell<Vec<(usize, ITfDocumentMgr)>>,
     /// Most recently focused document manager on this thread.
     pub(in crate::com::service) last_focus_dim: RefCell<Option<ITfDocumentMgr>>,
     /// Cached per-field privacy verdict from the latest key in the current focus.
@@ -305,7 +305,8 @@ impl TextService {
     }
 
     pub(in crate::com::service) fn is_ascii_dim(&self, dim: &ITfDocumentMgr) -> bool {
-        self.ascii_dims.borrow().iter().any(|x| same_com_identity(x, dim))
+        let key = com_identity_key(dim);
+        self.ascii_dims.borrow().iter().any(|(k, _)| *k == key)
     }
 
     /// Per-document English mode toggled via the taskbar button.

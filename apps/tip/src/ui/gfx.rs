@@ -46,11 +46,8 @@ pub fn rounded(r: Rect, radius: i32) -> D2D1_ROUNDED_RECT {
     D2D1_ROUNDED_RECT { rect: rect_f(r), radiusX: radius.max(0) as f32, radiusY: radius.max(0) as f32 }
 }
 
-/// Constructs `windows_numerics::Vector2` (`[f32; 2]`) without adding a new crate dependency to `Cargo.lock`.
-pub fn origin<T>(x: f32, y: f32) -> T {
-    const { assert!(std::mem::size_of::<T>() == 8) };
-    // SAFETY: `T` is `windows_numerics::Vector2` (two `f32`, `repr(C)`, X then Y) at every call site.
-    unsafe { std::mem::transmute_copy(&[x, y]) }
+pub const fn origin(x: f32, y: f32) -> windows_numerics::Vector2 {
+    windows_numerics::Vector2 { X: x, Y: y }
 }
 
 pub fn render_target_props() -> D2D1_RENDER_TARGET_PROPERTIES {

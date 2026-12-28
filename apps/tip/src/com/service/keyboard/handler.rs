@@ -472,6 +472,7 @@ impl TextService_Impl {
             svc.last_field_sensitive.set(!privacy.allow_learning);
             let allow_learning = svc.active.get() && privacy.allow_learning;
             let left_context = if svc.active.get()
+                && privacy.allow_learning
                 && !composing
                 && !svc.sel_open.get()
                 && leftctx::should_read_for_key(k)

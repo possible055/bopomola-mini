@@ -43,7 +43,8 @@ impl Engine {
         let is_single_lex = self.flypy.decoded.len() == 1;
         let single_reading = if is_single_lex { self.flypy.decoded[0].reading.clone() } else { Vec::new() };
         let top_is_mixed = is_single_lex && self.flypy.decoded[0].is_mixed;
-        let top_is_new = is_single_lex
+        let top_is_new = self.learning_read
+            && is_single_lex
             && !top_is_mixed
             && !single_reading.is_empty()
             && !self.in_lexicon(&single_reading, decoded_text)

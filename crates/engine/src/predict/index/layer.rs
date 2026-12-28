@@ -376,44 +376,41 @@ impl<'i> Merge<'i> {
         if self.use_stream {
             let n = self.a.len();
             let m = self.b.len();
-            #[allow(clippy::never_loop)]
-            loop {
-                while self.ai < n {
-                    let i = self.stream.as_mut().unwrap().pos_buf.at(&self.a, self.ai, true);
-                    if l.dead_ents[i / 64] >> (i % 64) & 1 == 0 {
-                        break;
-                    }
-                    self.ai += 1;
-                }
-                if self.ai >= n {
-                    if self.bi < m {
-                        let yi = self.b.at(self.bi);
-                        self.bi += 1;
-                        return Some(Pos(yi as u32, true));
-                    }
-                    return None;
-                }
+            while self.ai < n {
                 let i = self.stream.as_mut().unwrap().pos_buf.at(&self.a, self.ai, true);
-                if self.bi >= m {
-                    self.ai += 1;
-                    return Some(Pos(i as u32, false));
+                if l.dead_ents[i / 64] >> (i % 64) & 1 == 0 {
+                    break;
                 }
-                let yi = self.b.at(self.bi);
-                let y = l.ents[yi];
-                let x = self.hit_scan(Pos(i as u32, false)).0;
-                let core_before =
-                    y.lp.partial_cmp(&x.lp)
-                        .unwrap_or(Ordering::Equal)
-                        .then(x.wlen.cmp(&y.wlen))
-                        .then(if x.rd < l.ins[y.rd as usize] { Ordering::Less } else { Ordering::Greater })
-                        == Ordering::Less;
-                if core_before {
-                    self.ai += 1;
-                    return Some(Pos(i as u32, false));
-                }
-                self.bi += 1;
-                return Some(Pos(yi as u32, true));
+                self.ai += 1;
             }
+            if self.ai >= n {
+                if self.bi < m {
+                    let yi = self.b.at(self.bi);
+                    self.bi += 1;
+                    return Some(Pos(yi as u32, true));
+                }
+                return None;
+            }
+            let i = self.stream.as_mut().unwrap().pos_buf.at(&self.a, self.ai, true);
+            if self.bi >= m {
+                self.ai += 1;
+                return Some(Pos(i as u32, false));
+            }
+            let yi = self.b.at(self.bi);
+            let y = l.ents[yi];
+            let x = self.hit_scan(Pos(i as u32, false)).0;
+            let core_before =
+                y.lp.partial_cmp(&x.lp)
+                    .unwrap_or(Ordering::Equal)
+                    .then(x.wlen.cmp(&y.wlen))
+                    .then(if x.rd < l.ins[y.rd as usize] { Ordering::Less } else { Ordering::Greater })
+                    == Ordering::Less;
+            if core_before {
+                self.ai += 1;
+                return Some(Pos(i as u32, false));
+            }
+            self.bi += 1;
+            return Some(Pos(yi as u32, true));
         }
         loop {
             if self.run == 0 {

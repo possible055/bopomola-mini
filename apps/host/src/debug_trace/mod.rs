@@ -7,7 +7,8 @@ use self::sysinfo::{ProcessResources, current_tid, sample_process_resources, wal
 use self::writer::{TraceTarget, spawn_writer};
 use bopomola_config::{Settings, SimplifiedContextMode};
 use bopomola_engine::api::{
-    Assets, PredTrace, RerankTrace, StretchTrace, TinyLmTraceStats, set_debug_trace_enabled, tinylm_kernel_name,
+    Assets, PredTrace, RerankTrace, StretchTrace, TinyLmTraceStats, acquire_debug_trace, release_debug_trace,
+    tinylm_kernel_name,
 };
 use bopomola_engine::engine::AssetMode;
 use bopomola_engine::tinylm::RerankThreads;
@@ -231,7 +232,7 @@ impl DebugTracer {
                 self.mapped_jobs.store(0, Ordering::Relaxed);
             }
             self.enabled.store(true, Ordering::Release);
-            set_debug_trace_enabled(true);
+            acquire_debug_trace();
         } else {
             self.stop_locked(&mut life, meta.reason);
         }
@@ -239,9 +240,11 @@ impl DebugTracer {
 
     fn stop_locked(&self, life: &mut Option<ActiveSession>, reason: &str) {
         self.enabled.store(false, Ordering::Release);
-        set_debug_trace_enabled(false);
         let tx = { self.tx.write().unwrap_or_else(PoisonError::into_inner).take() };
         let session = life.take();
+        if session.is_some() {
+            release_debug_trace();
+        }
         if let Some(tx) = tx {
             let res = sample_process_resources();
             let mut o = self.base_event("session_end", self.now_us(), "host");

@@ -98,9 +98,11 @@ struct PatternCacheTag {
     lam_bits: u64,
     profile: Option<Profile>,
     demote: bool,
-    boost_bits: Option<u64>,
+    boost: Option<(usize, usize, u64)>,
     reading_active: bool,
     learn_present: bool,
+    learn_ptr: usize,
+    learn_gen: u64,
     today: i64,
     eps_global_bits: u64,
     start: String,
@@ -171,7 +173,9 @@ pub(crate) fn decode_segment_pattern_cached<'a>(
     if n == 0 || !index.matches_lexicon(&lex.base) {
         return Err(Error::NoPath { len: n });
     }
-    debug_assert!(learn.is_none_or(|l| l.sinit == Sinit::Off), "cached pattern decode assumes Sinit::Off");
+    if learn.is_some_and(|l| l.sinit != Sinit::Off) {
+        return decode_segment_pattern_flagged(lex, index, units, lm, scoring, start, End::Eos, beam, learn, demote);
+    }
     let cfg: Scoring = scoring.into();
     let lam = cfg.lam;
     let tri_on = lm.tri_table(cfg).is_some();
@@ -190,9 +194,11 @@ pub(crate) fn decode_segment_pattern_cached<'a>(
         lam_bits: lam.to_bits(),
         profile: cfg.profile,
         demote,
-        boost_bits: boost.map(|(_, v)| v.to_bits()),
+        boost: boost.map(|(s, v)| (s.as_ptr() as usize, s.len(), v.to_bits())),
         reading_active,
         learn_present: learn.is_some(),
+        learn_ptr: learn.map_or(0, |l| (l.learner as *const _) as usize),
+        learn_gen: learn.map_or(0, |l| l.learner.generation()),
         today: learn.map_or(0, |l| l.today),
         eps_global_bits: learn.map_or(0, |l| l.eps_global.to_bits()),
         start: start.to_string(),

@@ -344,7 +344,8 @@ fn binary_indexes_mmap_matches_text_build() {
         if p.is_file() {
             let name = p.file_name().unwrap();
             if name != "lexicon-core.sjlx" && name != "predidx-core.sjpi" {
-                fs::copy(&p, copy_lex.join(name)).unwrap();
+                let dst = copy_lex.join(name);
+                fs::hard_link(&p, &dst).or_else(|_| fs::copy(&p, &dst).map(|_| ())).unwrap();
             }
         }
     }
@@ -353,7 +354,8 @@ fn binary_indexes_mmap_matches_text_build() {
         if p.is_file() {
             let name = p.file_name().unwrap();
             if name != "bigram.sjli" {
-                fs::copy(&p, copy_lm.join(name)).unwrap();
+                let dst = copy_lm.join(name);
+                fs::hard_link(&p, &dst).or_else(|_| fs::copy(&p, &dst).map(|_| ())).unwrap();
             }
         }
     }

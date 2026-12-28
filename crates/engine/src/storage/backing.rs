@@ -217,8 +217,8 @@ impl MappedBytes {
         }
     }
 
+    #[cfg(test)]
     #[inline]
-    #[allow(dead_code)]
     pub(crate) fn read_chunk(&self, off: usize, dst: &mut [u8]) -> usize {
         match self {
             MappedBytes::Cached(bf) => bf.read_chunk(off, dst),

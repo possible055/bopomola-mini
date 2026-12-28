@@ -1,17 +1,27 @@
 use crate::tinylm::compute::kernel::{Kernel, selected_kernel};
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
+static USERS: AtomicUsize = AtomicUsize::new(0);
 
 pub fn set_enabled(on: bool) {
     ENABLED.store(on, Ordering::Relaxed);
 }
 
+pub fn acquire() {
+    USERS.fetch_add(1, Ordering::Relaxed);
+}
+
+pub fn release() {
+    let prev = USERS.fetch_sub(1, Ordering::Relaxed);
+    debug_assert!(prev > 0, "debug trace release without matching acquire");
+}
+
 #[inline]
 pub fn is_enabled() -> bool {
-    ENABLED.load(Ordering::Relaxed)
+    ENABLED.load(Ordering::Relaxed) || USERS.load(Ordering::Relaxed) != 0
 }
 
 pub fn selected_kernel_name() -> &'static str {
