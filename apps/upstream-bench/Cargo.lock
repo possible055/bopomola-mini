@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "bopomola-engine"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "bopomola-shuangpin",
  "windows-sys",
@@ -12,7 +12,7 @@ dependencies = [
 
 [[package]]
 name = "bopomola-shuangpin"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "core"
