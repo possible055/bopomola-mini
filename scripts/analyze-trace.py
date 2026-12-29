@@ -8,6 +8,7 @@ import collections
 import csv
 import glob
 import json
+import math
 import os
 import statistics
 import subprocess
@@ -16,7 +17,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from bench_compare import REPLAY_SCHEMA, fmt_over_100ms, method_label, paired, pct, refusal, rerank_jobs
+from bench_compare import REPLAY_SCHEMA, fmt_over_100ms, method_label, paired, paired_replay, pct, refusal, run_source
 
 DEFAULT_TIP_PROMPTS = (
     "今天天氣真好，下午一起去公園散步",
@@ -955,17 +956,18 @@ def fmt_triple_ms(bucket: dict[str, Any]) -> str:
     return " / ".join(fmt_ms(bucket.get(k)) for k in ("p50_us", "p90_us", "p95_us"))
 
 
-def load_compare_rows(inputs: list[str]) -> list[dict[str, Any]]:
+def load_compare_rows(inputs: list[str], sources: dict[str, Path] | None = None) -> list[dict[str, Any]]:
+    if sources is None:
+        sources = {}
     rows: list[dict[str, Any]] = []
     for raw in inputs:
-        p = Path(raw)
+        p = Path(raw).resolve()
         if not p.exists():
-            print(f"[warn] missing compare input: {raw}", file=sys.stderr)
-            continue
+            sys.exit(f"Missing compare input: {raw}")
         if p.is_dir():
             bundles = sorted(p.rglob("*-bundle.json"))
             targets = bundles if bundles else sorted(list(p.rglob("*.json")) + list(p.rglob("*.jsonl")))
-            rows.extend(load_compare_rows([str(t) for t in targets]))
+            rows.extend(load_compare_rows([str(t) for t in targets], sources))
             continue
         if p.suffix.lower() == ".jsonl":
             events = load_events([p])
@@ -973,21 +975,24 @@ def load_compare_rows(inputs: list[str]) -> list[dict[str, Any]]:
             continue
         try:
             doc = json.loads(p.read_text(encoding="utf-8"))
-        except Exception as exc:
-            print(f"[warn] failed to parse {p}: {exc}", file=sys.stderr)
-            continue
+        except (OSError, ValueError) as exc:
+            sys.exit(f"Cannot read {p}: {exc}")
         kind = doc.get("kind")
         if kind == "bundle":
+            if doc.get("failures"):
+                sys.exit(f"Incomplete benchmark: {p}")
+            source = run_source(p, sources)
             for run in doc.get("replay_runs", []):
-                rows.append(normalize_bench_row(run, p.stem))
+                rows.append(normalize_bench_row(run, source))
         elif kind == "replay":
-            rows.append(normalize_bench_row(doc, p.stem))
+            rows.append(normalize_bench_row(doc, run_source(p, sources)))
         elif kind in ("live_trace", "live_session"):
             rows.append(normalize_live_row(doc))
     return rows
 
 
 def normalize_bench_row(run: dict[str, Any], fallback_label: str) -> dict[str, Any]:
+    run["host"]["run_source"] = fallback_label
     cfg = run.get("config", {})
     m = run.get("metrics", {})
     art = run.get("artifacts", {})
@@ -998,7 +1003,7 @@ def normalize_bench_row(run: dict[str, Any], fallback_label: str) -> dict[str, A
     return {
         "source": "bench",
         "run": run,
-        "label": f"{art.get('dataset_name', fallback_label)} ({cfg.get('profile', '?')}{old})",
+        "label": f"{fallback_label}: {art.get('dataset_name', '?')} ({cfg.get('profile', '?')}{old})",
         "asset_mode": normalize_asset_mode(cfg.get("asset_mode")),
         "method": method_label(cfg),
         "threads": cfg.get("threads", "?"),
@@ -1041,10 +1046,6 @@ def normalize_live_row(doc: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def bench_total(run: dict[str, Any], name: str) -> float:
-    return float(run["metrics"][name]["median"])
-
-
 def render_differences(rows: list[dict[str, Any]], tested: set[str] | None) -> list[str]:
     base = rows[0]["run"]
     lines = ["## 2. Differences From the First Row", ""]
@@ -1058,20 +1059,23 @@ def render_differences(rows: list[dict[str, Any]], tested: set[str] | None) -> l
         if r["source"] != "bench" or rows[0]["source"] != "bench":
             result: Any = "live runs are typed by hand; use scripts/typing-bench.ps1 to compare them"
         else:
-            result = refusal(base, run, tested) or paired(rerank_jobs(base), rerank_jobs(run))
+            result = paired_replay(base, run, tested)
         if isinstance(result, str):
             lines.append(f"{head}| not compared: {result} | - | - | - |")
             continue
-        cpu = bench_total(run, "cpu_ms") / bench_total(base, "cpu_ms")
-        mem = r["peak_priv_bytes"] / rows[0]["peak_priv_bytes"]
-        lines.append(f"{head}| {result['total_ratio']:.3f} | {result['median_ratio']:.3f} | {cpu:.3f} | {mem:.3f} |")
+        cpu_base = base["metrics"]["cpu_ms"]["median"]
+        cpu_run = run["metrics"]["cpu_ms"]["median"]
+        cpu = f"{cpu_run / cpu_base:.3f}" if cpu_base and cpu_run else "-"
+        peak = rows[0]["peak_priv_bytes"]
+        mem = f"{r['peak_priv_bytes'] / peak:.3f}" if peak and r["peak_priv_bytes"] else "-"
+        lines.append(f"{head}| {result['total_ratio']:.3f} | {result['median_ratio']:.3f} | {cpu} | {mem} |")
     lines.append("")
     return lines
 
 
 def render_comparison(rows: list[dict[str, Any]], tested: set[str] | None) -> str:
     lines: list[str] = ["# BopoMola Mini Benchmark vs Live Comparison", ""]
-    lines.append("## 1. Core Engine Metrics (Aligned Definitions)")
+    lines.append("## 1. Engine and Live Metrics (Different Timing Boundaries)")
     lines.append("")
     lines.append(
         "`Completed Rerank` uses `done_kept` jobs in live traces (`traced-host`, includes TinyLM stage timers) "
@@ -1153,15 +1157,15 @@ def render_comparison(rows: list[dict[str, Any]], tested: set[str] | None) -> st
     return "\n".join(lines)
 
 
-TYPING_SCHEMA = 3
+TYPING_SCHEMA = 4
 TYPING_METRICS = {
     "key to text": "each key until the text in the editor changes",
-    "key to corrected text": "keys whose text changes again before the next key, as a rerank does, until the last change",
+    "key to revised text": "last text change before the next key, only when more than one change was observed",
     "key held": "each key until the text service returns control to the application",
     "key to window": "each key until the candidate window is drawn, if it is",
     "key to last window": "each key until the candidate window is drawn for the last time before the next key",
-    "last key to settled": "the last key of a sentence until its text stops changing",
-    "Enter to commit": "Enter until the text service returns control",
+    "last key to last text change": "last observed text change before the commit key, if any",
+    "commit key to return": "scheduled commit key until service return, not an observed commit timestamp",
 }
 
 
@@ -1184,117 +1188,272 @@ def typing_samples(cell: dict[str, Any]) -> dict[str, dict[Any, float]]:
         for i, (late, handled, text, settled, window, last_window) in enumerate(keys):
             item = (row, i)
             if i == last:
-                out["Enter to commit"][item] = late + handled
+                out["commit key to return"][item] = late + handled
                 continue
             out["key held"][item] = late + handled
             if text is not None:
                 out["key to text"][item] = late + text
                 if settled > text:
-                    out["key to corrected text"][item] = late + settled
+                    out["key to revised text"][item] = late + settled
             if window is not None:
                 out["key to window"][item] = late + window
                 out["key to last window"][item] = late + last_window
-            if i == last - 1:
-                out["last key to settled"][item] = late + (settled or handled)
+            if i == last - 1 and settled is not None:
+                out["last key to last text change"][item] = late + settled
     return out
+
+
+def uint(n: Any) -> bool:
+    return type(n) is int and 0 <= n < 2**64
+
+
+def validate_typing_cell(cell: dict[str, Any], traced: bool) -> None:
+    cfg, art, typed, host = cell["config"], cell["artifacts"], cell["typed"], cell["host"]
+    settings, pace = cfg["settings"], cfg["pace"]
+    if cell["kind"] != "typing_session" or cell["measurement"] != "application":
+        raise ValueError("not a typing session")
+    if not all(isinstance(x, str) and x.strip() for x in (cell["run_id"], host["device_id"], host["cpu_brand"], art["dataset_name"])):
+        raise ValueError("missing device, run or dataset identity")
+    if (not uint(host["pid"]) or not host["pid"] or host["cpu_slug"] != host["cpu_brand"]
+            or settings["DebugTrace"] != int(traced) or not uint(cell["trace_events"])):
+        raise ValueError("invalid host PID or trace mode")
+    if cfg["engine"] not in (None, "upstream") or cfg["asset_mode"] not in ("memory", "speed"):
+        raise ValueError("unknown engine or asset mode")
+    if "layout" in cfg:
+        identity = cfg["layout"], cfg["script"], pace["commit_key"], settings["Layout"], settings["SimplifiedOutput"]
+        if (identity not in (("zhuyin", "zh-Hant", "Enter", 0, 0), ("pinyin", "zh-Hans", "Space", 3, 1))
+                or cfg["learning"] not in ("off", "fresh") or settings["SimplifiedPhrases"] or settings["SimplifiedContextMode"]
+                or (cfg["layout"] == "pinyin" and not traced)):
+            raise ValueError("inconsistent typing layout, output or learning mode")
+    elif settings["Layout"] or settings["SimplifiedOutput"] or "commit_key" in pace or "script" in cfg:
+        raise ValueError("missing typing layout")
+    if (cfg["profile"] not in ("chat", "formal") or settings["ProfileMode"] != (1 if cfg["profile"] == "chat" else 2)
+            or cfg["pred"] != ("on" if settings["Prediction"] else "off") or cfg["rerank_mode"] != "each"):
+        raise ValueError("invalid typing settings")
+    if (not uint(pace["interval_ms"]) or not 20 <= pace["interval_ms"] <= 10000 or not uint(pace["seed"])
+            or pace["warmup_sentences"] != 1 or pace["commit_ms"] != pace["interval_ms"] or pace["jitter"] != 0.25
+            or not uint(cfg["warmup_keys"]) or cfg["warmup_keys"] < 2):
+        raise ValueError("invalid typing pace")
+    hashes = ["dataset", "script", "build", "tinylm", "bigram"]
+    if cfg["engine"] is None:
+        if (cfg["requested_backend"] not in ("plain", "int8", "onednn") or not uint(cfg["requested_threads"])
+                or cfg["requested_threads"] not in (1, 2)):
+            raise ValueError("invalid requested backend or threads")
+        hashes.append("data")
+        if cfg["requested_backend"] == "onednn":
+            hashes.append("dnnl")
+    elif cfg["requested_backend"] is not None or cfg["requested_threads"] is not None:
+        raise ValueError("upstream does not support backend or thread selection")
+    for key in hashes:
+        digest = art[f"{key}_sha256"]
+        if not isinstance(digest, str) or len(digest) != 64 or not all(c in "0123456789abcdef" for c in digest):
+            raise ValueError(f"invalid {key} digest")
+    n = art["script_rows"]
+    if (not uint(n) or not n or typed["script_sha256"] != art["script_sha256"]
+            or any(not isinstance(typed[k], list) or len(typed[k]) != n for k in ("sentences", "commit_ids", "exact_rows"))
+            or not all(uint(x) and x <= 1 for x in typed["exact_rows"])
+            or not all(uint(x) and x < 2**32 for x in typed["commit_ids"])):
+        raise ValueError("incomplete or inconsistent sentence results")
+    for keys in typed["sentences"]:
+        if not isinstance(keys, list) or len(keys) < 2:
+            raise ValueError("missing sentence keys or commit key")
+        for late, handled, text, settled, window, last in keys:
+            if not uint(late) or not uint(handled):
+                raise ValueError("invalid key timing")
+            for first, final in ((text, settled), (window, last)):
+                if first is None and final is None:
+                    continue
+                if not uint(first) or not uint(final) or final < first:
+                    raise ValueError("inconsistent first/last timing")
+    resources = (typed["host_cpu_ms"], typed["app_cpu_ms"], typed["wall_ms"], cell["host_load"]["ms"], cell["host_load"]["cpu_ms"])
+    if not all(type(v) in (int, float) and math.isfinite(v) and v >= 0 for v in resources):
+        raise ValueError("invalid CPU or wall time")
+    if not all(uint(typed["host_memory"][k]) and typed["host_memory"][k] > 0
+               for k in ("peak_private_bytes", "working_set_bytes", "peak_working_set_bytes")):
+        raise ValueError("missing host memory measurement")
 
 
 def typing_host_summary(folder: Path, cell: dict[str, Any]) -> dict[str, Any] | None:
-    """What the host traced after the warm-up sentence, without metrics if its commits do not match the sentences."""
-    if not cell["traces"]:
+    cfg, names = cell["config"], cell["traces"]
+    settings = cfg["settings"]
+    if not settings["DebugTrace"]:
+        if names != [] or cell["trace_events"] != 0 or any(cfg[k] is not None for k in ("backend", "active_isa", "threads")):
+            raise ValueError("untraced control cannot report a measured backend, ISA or thread count")
         return None
-    events = load_events([folder / name for name in cell["traces"]])
-    commits = [e["ts_us"] for e in events if e.get("ev") == "key" and e.get("commit_utf16", 0) > 0]
-    if len(commits) != len(cell["typed"]["sentences"]) + 1:
-        return {**summarize_host_events(events), "metrics": None}
-    measured = [e for e in events if e.get("ev") == "session_start" or e.get("ts_us", 0) > commits[0]]
-    return summarize_host_events(measured)
+    stem = f"cell-{cell['order']:02}-{cell['arm']}"
+    if not names or names != [f"{stem}.trace-{i:03}.jsonl" for i in range(len(names))]:
+        raise ValueError("missing, mixed or non-sequential trace parts")
+    events = []
+    for name in names:
+        with (folder / name).open(encoding="utf-8") as f:
+            size = len(events)
+            for line in f:
+                if not line.endswith("\n"):
+                    raise ValueError("truncated trace line")
+                events.append(json.loads(line, object_hook=metrics_only))
+            if len(events) == size:
+                raise ValueError("empty trace part")
+    expected = {
+        "ev": "session_start", "pid": cell["host"]["pid"], "backend": cfg["requested_backend"],
+        "threads": cfg["requested_threads"], "active_isa": cfg["active_isa"], "asset_mode": cfg["asset_mode"] + "_first",
+        "layout": settings["Layout"], "profile_mode": settings["ProfileMode"], "packs_mask": cfg["packs"],
+        "prediction": bool(settings["Prediction"]), "rerank": bool(settings["Rerank"]),
+        "rerank_level": settings["RerankLevel"], "english": bool(settings["English"]),
+    }
+    for key, value in expected.items():
+        if type(events[0][key]) is not type(value) or events[0][key] != value:
+            raise ValueError(f"host trace {key} does not match the requested configuration")
+    if (cfg["backend"] != expected["backend"] or infer_backend_from_kernel(cfg["active_isa"]) != cfg["backend"]
+            or not uint(cfg["threads"]) or cfg["threads"] != expected["threads"]):
+        raise ValueError("measured backend, ISA or threads do not match the host trace")
+
+    lengths = [cfg["warmup_keys"], *map(len, cell["typed"]["sentences"])]
+    output_verified = False
+    row = keys = eligible = timeouts = 0
+    ended = False
+    measured_start = None
+    owner = None
+    for index, event in enumerate(events):
+        kind = event["ev"]
+        if (not isinstance(kind, str) or not uint(event["ts_us"]) or (index == 0) != (kind == "session_start")
+                or (ended and kind != "resource_sample") or event.get("dropped_events", 0) != 0):
+            raise ValueError("mixed or incomplete trace, or dropped events")
+        if kind in ("key", "rerank_job", "pred_job"):
+            pair = event["conn"], event["ctx"]
+            if not all(map(uint, pair)) or (owner is not None and owner != pair):
+                raise ValueError("invalid or mixed trace connections or contexts")
+            owner = pair
+        if kind == "session_end":
+            if not uint(event["dropped_events"]):
+                raise ValueError("invalid trace drop count")
+            ended = True
+        elif kind == "bench_output":
+            if (event["simplified"] is not bool(settings["SimplifiedOutput"]) or event["regional"] is not False
+                    or event["context_mode"] != "off" or event["context_entries"] != 0):
+                raise ValueError("host output mode does not match the script")
+            output_verified = True
+        elif kind == "key":
+            keys += 1
+            if (row >= len(lengths) or event["handled"] is not True or event["core_error"] is not False
+                    or event["profile"] != cfg["profile"] or not uint(event["commit_utf16"])
+                    or (event["commit_utf16"] > 0) != (keys == lengths[row])
+                    or (event["commit_utf16"] and event["composing"] is not False)):
+                raise ValueError("host keys or commits do not match the script")
+            if type(event["should_wait_rerank"]) is not bool or type(event["wait_rerank_timed_out"]) is not bool:
+                raise ValueError("missing host wait outcome")
+            if row and measured_start is None:
+                measured_start = event["ts_us"]
+            if row and event["should_wait_rerank"]:
+                eligible += 1
+                timeouts += event["wait_rerank_timed_out"]
+            if keys == lengths[row]:
+                keys = 0
+                row += 1
+    if settings["SimplifiedOutput"] and not output_verified:
+        raise ValueError("missing host confirmation of simplified output")
+    if not ended or measured_start is None or row != len(lengths) or keys or len(events) != cell["trace_events"]:
+        raise ValueError("truncated trace, missing keys or incorrect event count")
+    jobs = [e for e in events if e["ev"] == "rerank_job" and e["ts_us"] >= measured_start]
+    if any(not uint(e["dur_us"]) or e["outcome"] not in ("done_kept", "done_stale_dropped", "cancelled") for e in jobs):
+        raise ValueError("invalid rerank event")
+    return {
+        "rerank_completed": dist_us([e["dur_us"] for e in jobs if e["outcome"] == "done_kept"]),
+        "rerank_counts": {"ran": len(jobs), "cancelled": sum(e["outcome"] == "cancelled" for e in jobs)},
+        "commit_wait": {"eligible": eligible, "timeouts": timeouts},
+    }
 
 
-def abnormal_runs(cells: list[dict[str, Any]], hosts: list[dict[str, Any] | None]) -> list[str]:
-    """Runs whose keys the host did not all handle. Every run types the same keys, so the others show what is normal."""
-    drawn = [[sum(key[4] is not None for key in keys) for keys in c["typed"]["sentences"]] for c in cells]
+def mark_abnormal_runs(cells: list[dict[str, Any]]) -> None:
+    drawn = [[sum(key[4] is not None for key in keys[:-1]) for keys in c["typed"]["sentences"]] for c in cells]
     most = [max(counts) for counts in zip(*drawn)]
-    out = []
-    for order, (c, host, counts) in enumerate(zip(cells, hosts, drawn), 1):
+    for c, counts in zip(cells, drawn):
         signs = []
         if c["typed"]["host_cpu_ms"] == 0:
             signs.append("the host used no CPU time")
-        low = [i for i, count in enumerate(counts) if count < most[i] / 2]
-        if low:
-            signs.append(
-                f"in {len(low)} of {len(counts)} sentence(s), the candidate window was drawn for only "
-                f"{sum(counts[i] for i in low)} keys, and for up to {sum(most[i] for i in low)} in other runs"
-            )
-        if c["traces"] and host is None:
-            signs.append("the commits in the host trace do not match the sentences")
-        if signs:
-            out.append(f"Run {order} ({c['arm'].upper()}) looks abnormal: {'; '.join(signs)}.")
-    return out
+        low = sum(n < best / 2 for n, best in zip(counts, most))
+        if not any(counts):
+            signs.append("no candidate window draws")
+        elif low:
+            signs.append(f"less than half the usual candidate draws in {low} sentence(s)")
+        c["abnormal"] = "; ".join(signs)
 
 
-def median_items(cells: list[dict[Any, float]]) -> dict[Any, float]:
-    """The median of each item that every cell has. The rest are left for `paired` to report."""
-    items = set().union(*cells)
-    return {k: statistics.median(c[k] for c in cells if k in c) for k in items}
+def median_items(cells: list[dict[Any, float]]) -> dict[Any, float] | None:
+    if any(c.keys() != cells[0].keys() for c in cells[1:]):
+        return None
+    return {k: statistics.median(c[k] for c in cells) for k in cells[0]}
 
 
 def compare_typing_arms(arms: dict[str, list[dict[str, Any]]], tested: set[str] | None) -> list[str]:
-    base, *others = arms.values()
-    refused = {g[0]["arm"]: why for g in others if (why := refusal(base[0], g[0], tested))}
-    others = [g for g in others if g[0]["arm"] not in refused]
-    lines = ["## Compared With A", ""]
-    lines += [f"- {name.upper()} is not compared: {why}." for name, why in refused.items()]
+    (base_name, base), *rest_items = list(arms.items())
+    refused = {}
+    for name, g in rest_items:
+        if any(c["abnormal"] for c in (*base, *g)):
+            refused[name] = "abnormal samples; repeat the run"
+        elif len(base) != len(g) or base[0]["config"]["warmup_keys"] != g[0]["config"]["warmup_keys"]:
+            refused[name] = "different rounds or warm-up"
+        elif not base[0]["traces"] and not (base[0]["config"]["engine"] or g[0]["config"]["engine"]):
+            refused[name] = "unverified Mini methods"
+        elif why := refusal(base[0], g[0], tested):
+            refused[name] = why
+    kept = [(name, g) for name, g in rest_items if name not in refused]
+    title_base = base_name.upper() if len(base_name) == 1 else base_name
+    lines = [f"## Compared With {title_base}", ""]
+    lines += [f"- {name.upper() if len(name) == 1 else name} is not compared: {why}." for name, why in refused.items()]
     if refused:
         lines.append("")
-    if not others:
+    if not kept:
         return lines
     lines.append(
-        "The same keys are paired, using the median of each key over the runs of an arm. Times read `total as a multiple of A / "
-        "median difference in ms`, and resources read `multiple of A / difference`. Multiples below 1 mean less than A."
+        f"The same keys are paired, using the median of each key over the runs of an arm. Times read `total as a multiple of {title_base} / "
+        f"median difference in ms`, and resources read `multiple of {title_base} / difference`. Multiples below 1 mean less than {title_base}."
     )
     lines.append("")
-    names = [f"{g[0]['arm'].upper()} `{method_label(g[0]['config'])}` {g[0]['config']['asset_mode']}" for g in others]
-    lines.append("| Metric | Keys of A | " + " | ".join(names) + " |")
+    names = [
+        f"{name.upper() if len(name) == 1 else name} `{method_label(g[0]['config'])}` {g[0]['config']['asset_mode']}"
+        for name, g in kept
+    ]
+    lines.append(f"| Metric | Keys of {title_base} | " + " | ".join(names) + " |")
     lines.append("|---|---:|" + "---:|" * len(names))
-    samples = [[typing_samples(c) for c in g] for g in (base, *others)]
+    samples = [[typing_samples(c) for c in g] for g in (base, *(g for _, g in kept))]
     for metric, meaning in TYPING_METRICS.items():
         a, *rest = [median_items([s[metric] for s in runs]) for runs in samples]
         row = []
         for b in rest:
-            result = paired(a, b)
+            result = "different keys across rounds" if a is None or b is None else paired(a, b)
             row.append(
                 f"n/a: {result}"
                 if isinstance(result, str)
                 else f"{result['total_ratio']:.3f} / {result['median_diff'] / 1000:+.2f}"
             )
-        lines.append(f"| {metric}: {meaning} | {len(a)} | " + " | ".join(row) + " |")
+        lines.append(f"| {metric}: {meaning} | {len(a) if a is not None else '-'} | " + " | ".join(row) + " |")
     for label, value in TYPING_RESOURCES.items():
-        a, *rest = [statistics.median(value(c) for c in g) for g in (base, *others)]
+        a, *rest = [statistics.median(value(c) for c in g) for g in (base, *(g for _, g in kept))]
         row = [f"{f'{b / a:.3f}' if a else '-'} / {b - a:+.0f}" for b in rest]
         lines.append(f"| {label} | - | " + " | ".join(row) + " |")
     return [*lines, ""]
 
 
 def typing_spread(arms: dict[str, list[dict[str, Any]]]) -> list[str]:
-    repeated = {name: g for name, g in arms.items() if len(g) > 1}
+    repeated = {name: g for name, g in arms.items() if len(g) > 1 and not any(c["abnormal"] for c in g)}
     if not repeated:
         return []
     lines = ["## Spread Between Runs of the Same Settings", ""]
     lines.append(
-        "The largest total as a multiple of the smallest, over the keys that every run of the arm has. "
-        "A difference between two arms that is no larger than their spread cannot be told from noise."
+        "The largest total as a multiple of the smallest for identical sets of keys in every round. "
+        "A dash means no matching samples or a zero denominator."
     )
     lines.append("")
-    lines.append("| Metric | " + " | ".join(name.upper() for name in repeated) + " |")
+    headers = [name.upper() if len(name) == 1 else name for name in repeated]
+    lines.append("| Metric | " + " | ".join(headers) + " |")
     lines.append("|---|" + "---:|" * len(repeated))
     samples = [[typing_samples(c) for c in g] for g in repeated.values()]
     for metric in TYPING_METRICS:
         row = []
         for runs in samples:
-            shared = set.intersection(*(set(s[metric]) for s in runs))
-            totals = [sum(s[metric][k] for k in shared) for s in runs]
-            row.append(f"{max(totals) / min(totals):.3f}" if shared else "-")
+            same = all(s[metric].keys() == runs[0][metric].keys() for s in runs)
+            totals = [sum(s[metric].values()) for s in runs]
+            row.append(f"{max(totals) / min(totals):.3f}" if same and min(totals) else "-")
         lines.append(f"| {metric} | " + " | ".join(row) + " |")
     for label, value in TYPING_RESOURCES.items():
         row = []
@@ -1307,33 +1466,64 @@ def typing_spread(arms: dict[str, list[dict[str, Any]]]) -> list[str]:
 
 def write_typing_csv(path: Path, cells: list[dict[str, Any]]) -> None:
     rows = []
-    for order, c in enumerate(cells, 1):
+    for c in cells:
         art, cfg, typed = c["artifacts"], c["config"], c["typed"]
         row = {
-            "order": order,
+            "schema_version": c["schema_version"],
+            "device_id": c["host"]["device_id"],
+            "run": c["run"],
+            "run_id": c["run_id"],
+            "order": c["order"],
+            "round": c["round"],
+            "rounds": c["rounds"],
             "arm": c["arm"],
+            "arm_count": c["arm_count"],
+            "abnormal": c["abnormal"],
             "cpu_brand": c["host"]["cpu_brand"],
+            "host_pid": c["host"]["pid"],
+            "trace_verified": bool(c["traces"]),
+            "trace_events": c["trace_events"],
             "engine": cfg["engine"] or "mini",
+            "requested_backend": cfg["requested_backend"],
+            "requested_threads": cfg["requested_threads"],
             "backend": cfg["backend"],
-            "active_isa": cfg.get("active_isa", ""),
+            "active_isa": cfg["active_isa"],
             "threads": cfg["threads"],
             "asset_mode": cfg["asset_mode"],
             "interval_ms": cfg["pace"]["interval_ms"],
             "seed": cfg["pace"]["seed"],
             "profile": cfg["profile"],
+            "prediction": cfg["pred"],
+            "packs": cfg["packs"],
+            "rerank_mode": cfg["rerank_mode"],
+            "warmup_keys": cfg["warmup_keys"],
             "dataset": art["dataset_name"],
+            "layout": cfg.get("layout", "zhuyin"),
+            "output_script": cfg.get("script", "zh-Hant"),
+            "commit_key": cfg["pace"].get("commit_key", "Enter"),
+            "learning": cfg.get("learning", ""),
             "sentences": art["script_rows"],
             "exact": sum(typed["exact_rows"]),
         }
         for metric, samples in typing_samples(c).items():
             d, key = dist_us(list(samples.values())), metric.replace(" ", "_").lower()
             row[f"{key}_count"] = d["count"]
-            row[f"{key}_total_ms"] = f"{sum(samples.values()) / 1000:.3f}"
-            row |= {f"{key}_{p}_ms": f"{d[f'{p}_us'] / 1000:.3f}" for p in ("p50", "p90", "p95", "max")}
+            row[f"{key}_total_ms"] = f"{sum(samples.values()) / 1000:.3f}" if samples else None
+            for p in ("p50", "p90", "p95", "max"):
+                row[f"{key}_{p}_ms"] = f"{d[f'{p}_us'] / 1000:.3f}" if samples else None
+        metrics = c["metrics"]
+        completed = metrics["rerank_completed"] if metrics else None
+        row["rerank_completed_count"] = completed["count"] if completed else None
+        for p in ("p50", "p90", "p95", "max"):
+            row[f"rerank_completed_{p}_ms"] = f"{completed[f'{p}_us'] / 1000:.3f}" if completed and completed["count"] else None
+        for section, fields in (("rerank_counts", ("ran", "cancelled")), ("commit_wait", ("eligible", "timeouts"))):
+            for key in fields:
+                row[f"{section}_{key}"] = metrics[section][key] if metrics else None
         for label, value in TYPING_RESOURCES.items():
             key = label.replace(" (ms)", " ms").replace(" (MiB)", " mib").replace(" ", "_").lower()
             row[key] = f"{value(c):.2f}"
-        row |= {"script_sha256": art["script_sha256"], "build_sha256": art["build_sha256"]}
+        for key in ("dataset", "script", "build", "data", "dnnl", "tinylm", "bigram"):
+            row[f"{key}_sha256"] = art.get(f"{key}_sha256")
         rows.append(row)
     with path.open("w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, fieldnames=list(rows[0]), lineterminator="\n")
@@ -1341,87 +1531,224 @@ def write_typing_csv(path: Path, cells: list[dict[str, Any]]) -> None:
         w.writerows(rows)
 
 
-def summarize_typing(folder: Path, tested: set[str] | None) -> str:
-    cells = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(folder.glob("cell-*.json"))]
-    if not cells:
-        sys.exit(f"No typing cells found in {folder}")
-    if any(c["schema_version"] != TYPING_SCHEMA for c in cells):
-        sys.exit(f"{folder}: typed by another version of typing-bench, which measured differently")
-    arms: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
-    hosts = []
-    for c in cells:
-        host = typing_host_summary(folder, c)
-        if host:
-            c["config"]["active_isa"] = host["config"]["active_isa"]
-        hosts.append(host and host["metrics"])
-        arms[c["arm"]].append(c)
-    for name, group in arms.items():
-        for other in group[1:]:
-            why = refusal(group[0], other, set())
-            if why:
-                sys.exit(f"The runs of {name} do not match: {why}")
+def find_typing_folders(inputs: list[Path]) -> list[Path]:
+    found: list[Path] = []
+    for p in inputs:
+        if not p.is_dir():
+            sys.exit(f"Typing directory not found: {p}")
+        sub = sorted({c.parent for c in p.resolve().rglob("cell-*.json")})
+        if not sub:
+            sys.exit(f"No typing cells found in {p}")
+        found.extend(sub)
+    return sorted(set(found))
 
+
+def load_typing_folder(folder: Path) -> list[dict[str, Any]]:
+    cells = []
+    for path in folder.glob("cell-*.json"):
+        c = json.loads(path.read_text(encoding="utf-8"))
+        if c["schema_version"] != TYPING_SCHEMA:
+            raise ValueError("unsupported typing schema; rerun with the current kit to verify the backend and rounds")
+        if not uint(c["order"]) or path.name != f"cell-{c['order']:02}-{c['arm']}.json":
+            raise ValueError(f"cell identity does not match {path.name}")
+        cells.append(c)
+    if not cells:
+        raise ValueError("no typing cells")
+    cells.sort(key=lambda c: c["order"])
+    first = cells[0]
+    rounds, count = first["rounds"], first["arm_count"]
+    if not uint(rounds) or not uint(count) or not 1 <= count <= 26 or rounds * count != len(cells):
+        raise ValueError("incomplete rounds or missing arms")
+    traced = not any(c["config"]["engine"] == "upstream" for c in cells)
+    tag = folder.parent.name if folder.name == f"{first['config']['pace']['interval_ms']}ms" else folder.name
+    arms = {}
+    for order, c in enumerate(cells, 1):
+        turn, pos = divmod(order - 1, count)
+        arm = chr(ord("a") + (count - pos - 1 if turn % 2 else pos))
+        if (c["arm"] != arm or not uint(c["round"]) or c["round"] != turn + 1 or c["order"] != order
+                or c["rounds"] != rounds or c["arm_count"] != count):
+            raise ValueError(f"inconsistent round or arm at cell {order}")
+        validate_typing_cell(c, traced)
+        if (c["run_id"] != first["run_id"] or any(c["host"][k] != first["host"][k] for k in ("device_id", "cpu_brand", "cpu_slug"))
+                or any(c["artifacts"][k] != first["artifacts"][k] for k in ("script_sha256", "dataset_sha256", "script_rows"))
+                or any(c["config"][k] != first["config"][k] for k in ("pace", "warmup_keys", "profile"))
+                or list(map(len, c["typed"]["sentences"])) != list(map(len, first["typed"]["sentences"]))):
+            raise ValueError(f"mixed devices, runs or scripts at cell {order}")
+        baseline = arms.setdefault(arm, c)
+        if why := refusal(baseline, c, set()):
+            raise ValueError(f"arm {arm} changed across rounds: {why}")
+        c["run"] = tag
+        c["metrics"] = typing_host_summary(folder, c)
+    mark_abnormal_runs(cells)
+    return cells
+
+
+def typing_arms(cells: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    arms = {}
+    for c in cells:
+        arms.setdefault(c["arm"], []).append(c)
+    return arms
+
+
+def device_key(cell: dict[str, Any]) -> tuple[str, str]:
+    return cell["host"]["device_id"], cell["host"]["cpu_slug"]
+
+
+def run_label(cell: dict[str, Any]) -> str:
+    return f"{cell['host']['device_id']} / {cell['run']} [{cell['run_id']}]"
+
+
+def render_typing_section(cells: list[dict[str, Any]], tested: set[str] | None) -> list[str]:
     first = cells[0]
     art, cfg = first["artifacts"], first["config"]
     pace = cfg["pace"]
-    lines = ["# BopoMola Mini Typing Comparison", ""]
-    lines.append(
+    header = (
         f"`{art['dataset_name']}` {art['script_rows']} sentences (`{art['script_sha256'][:12]}`), "
-        f"{pace['interval_ms']} ms per key, seed {pace['seed']}, profile=`{cfg['profile']}`, {first['host']['cpu_brand']}"
+        f"{pace['interval_ms']} ms per key, seed {pace['seed']}, profile=`{cfg['profile']}`, "
+        f"{cfg.get('layout', 'zhuyin')}/{cfg.get('script', 'zh-Hant')}, learning={cfg.get('learning', 'unreported')}, "
+        f"{first['host']['cpu_brand']}"
     )
-    lines.append("")
-    lines.append("Times are p50 / p90 / p95 in ms, from when the key was due. They are seen from the application, the same way for every build, and end when the text service has made the change, not when the screen shows it.")
-    lines.append("")
-    abnormal = abnormal_runs(cells, hosts)
-    if abnormal:
-        lines += [f"- **{text}**" for text in abnormal]
-        lines += ["", "Abnormal runs are still part of every number below. Measure again before comparing.", ""]
+    lines = [f"## {run_label(first)}", "", header, ""]
+    lines += [
+        "Application latencies are p50 / p90 / p95 in ms from when each key was due, not physical input or display latency. "
+        f"Commit ({pace.get('commit_key', 'Enter')}) ends at service return. The last text change is observed only until the commit key begins. "
+        "Finished rerank measures host job duration, excluding warm-up.",
+        "",
+    ]
+    if not first["traces"]:
+        lines += ["Tracing disabled for the upstream control. Mini backend and threads are requests only.", ""]
+    for c in cells:
+        if c["abnormal"]:
+            lines.append(f"- **Cell {c['order']} ({c['arm'].upper()}): {c['abnormal']}. Its arm is excluded from comparisons.**")
+    lead = ["Order", "Round", "Arm", "Method"]
     numbers = [f"{name[0].upper()}{name[1:]} (n)" for name in (*TYPING_METRICS, "finished rerank")]
     numbers += ["Host CPU (ms)", "App CPU (ms)", "Host Load (ms)", "Peak Priv (MiB)", "WS / Peak WS (MiB)"]
     numbers += ["Reranks Cancelled", "Commit Timeouts", "Exact"]
-    lines.append("| Order | Arm | Method | T | Mode | " + " | ".join(numbers) + " |")
-    lines.append("|---:|---|---|---:|---|" + "---:|" * len(numbers))
-    for order, (c, host) in enumerate(zip(cells, hosts), 1):
-        conf, typed = c["config"], c["typed"]
-        row = [order, c["arm"].upper(), f"`{method_label(conf)}`", conf["threads"], conf["asset_mode"]]
+    lines += ["", "| " + " | ".join([*lead, "T", "Mode", *numbers]) + " |"]
+    lines.append("|---:|---:|---|---|---:|---|" + "---:|" * len(numbers))
+
+    for c in cells:
+        conf, typed, host = c["config"], c["typed"], c["metrics"]
+        row = [c["order"], c["round"], c["arm"].upper(), f"`{method_label(conf)}`"]
+        threads = conf["threads"] or (f"{conf['requested_threads']} requested" if conf["requested_threads"] else "-")
+        row += [threads, conf["asset_mode"]]
         times = [dist_us(list(samples.values())) for samples in typing_samples(c).values()]
         for d in (*times, *([host["rerank_completed"]] if host else [])):
             row.append(f"{fmt_triple_ms(d)} ({d['count']})")
         cancelled = timeouts = "-"
         if host:
             counts, wait = host["rerank_counts"], host["commit_wait"]
-            cancelled = f"{counts['cancelled']}/{counts['ran']} ({counts['cancel_ratio']:.1%})"
-            timeouts = f"{wait['timeouts']}/{wait['eligible']}"
+            if counts["ran"]:
+                cancelled = f"{counts['cancelled']}/{counts['ran']} ({counts['cancelled'] / counts['ran']:.1%})"
+            if wait["eligible"]:
+                timeouts = f"{wait['timeouts']}/{wait['eligible']}"
         else:
             row.append("-")
-        memory = {name: size / 1048576 for name, size in typed["host_memory"].items()}
+        memory = typed["host_memory"]
         row += [
             f"{typed['host_cpu_ms']:.0f}",
             f"{typed['app_cpu_ms']:.0f}",
             f"{c['host_load']['ms']:.0f}",
-            f"{memory['peak_private_bytes']:.1f}",
-            f"{memory['working_set_bytes']:.1f} / {memory['peak_working_set_bytes']:.1f}",
+            f"{memory['peak_private_bytes'] / 1048576:.1f}",
+            f"{memory['working_set_bytes'] / 1048576:.1f} / {memory['peak_working_set_bytes'] / 1048576:.1f}",
             cancelled,
             timeouts,
             f"{sum(typed['exact_rows'])}/{art['script_rows']}",
         ]
         lines.append("| " + " | ".join(str(v) for v in row) + " |")
     lines.append("")
-
+    arms = typing_arms(cells)
     if len(arms) > 1:
-        lines += compare_typing_arms(dict(sorted(arms.items())), tested)
-    lines += typing_spread(dict(sorted(arms.items())))
+        lines += compare_typing_arms(arms, tested)
+    lines += typing_spread(arms)
     if len(cells) > 1:
         ids = [c["typed"]["commit_ids"] for c in cells]
         differ = [sum(x != y for x, y in zip(ids[0], other)) for other in ids]
         lines += [
-            f"- **Run {order} ({c['arm'].upper()}) committed different text from run 1 in {count} sentence(s).**"
-            for order, (c, count) in enumerate(zip(cells, differ), 1)
-            if count
-        ] or ["Every run committed the same text."]
-    report = "\n".join([*lines, ""])
-    (folder / "summary.md").write_text(report, encoding="utf-8", newline="\n")
-    write_typing_csv(folder / "summary.csv", cells)
+            f"- **Cell {c['order']} ({c['arm'].upper()}) committed different text from cell 1 in {count} sentence(s).**"
+            for c, count in zip(cells, differ) if count
+        ] or ["Every cell committed the same text."]
+    return lines
+
+
+def compare_typing_runs(runs: list[list[dict[str, Any]]], tested: set[str] | None) -> list[str]:
+    singletons = collections.defaultdict(dict)
+    methods = collections.defaultdict(dict)
+    for cells in runs:
+        first = cells[0]
+        if first["arm_count"] == 1:
+            singletons[device_key(first)][run_label(first)] = cells
+        for name, group in typing_arms(cells).items():
+            c = group[0]
+            cfg = c["config"]
+            if c["traces"]:
+                key = method_label(cfg), cfg["threads"], cfg["asset_mode"], c["artifacts"]["build_sha256"]
+                methods[key][f"{run_label(c)} / {name.upper()}"] = group
+    lines = []
+    for arms in singletons.values():
+        if len(arms) > 1:
+            lines += compare_typing_arms(arms, tested)
+    devices = {device_key(r[0]) for r in runs}
+    if len(devices) > 1:
+        lines += ["## Across devices", "", "Only the same verified method, threads, asset mode and build are compared.", ""]
+        for (method, threads, mode, _), arms in methods.items():
+            base_name, base = next(iter(arms.items()))
+            others = {name: g for name, g in arms.items() if device_key(g[0]) != device_key(base[0])}
+            if not others:
+                lines += [f"- No matching device for {method}, {threads}T, {mode}.", ""]
+                continue
+            lines += [f"### {method}, {threads}T, {mode}", ""]
+            lines += compare_typing_arms({base_name: base, **others}, {"cpu"} if tested is None else tested & {"cpu"})
+    return lines
+
+
+def summarize_typing_multi(
+    folders: list[Path],
+    tested: set[str] | None,
+    md_out: Path | None,
+    csv_out: Path | None,
+) -> str:
+    grouped = collections.defaultdict(list)
+    seen = set()
+    for folder in folders:
+        try:
+            cells = load_typing_folder(folder)
+        except (OSError, ValueError, KeyError, TypeError, IndexError, OverflowError) as exc:
+            sys.exit(f"{folder}: invalid typing results: {exc}")
+        first = cells[0]
+        identity = first["host"]["device_id"], first["run_id"]
+        if identity in seen:
+            sys.exit(f"{folder}: duplicate typing run: {run_label(first)}")
+        seen.add(identity)
+        art, cfg, pace = first["artifacts"], first["config"], first["config"]["pace"]
+        ctx = (art["dataset_name"], art["script_sha256"], art["script_rows"], pace["interval_ms"], pace["seed"], cfg["profile"])
+        grouped[ctx].append((folder, cells))
+
+    title = "# BopoMola Mini Typing Comparison"
+    lines = [title, ""]
+    all_cells = []
+    for ctx, items in sorted(grouped.items(), key=lambda kv: (-kv[0][3], kv[0][0], kv[0][5])):
+        for folder, cells in items:
+            section = render_typing_section(cells, tested)
+            if md_out is None and csv_out is None:
+                report = "\n".join([title, "", *section, ""])
+                (folder / "summary.md").write_text(report, encoding="utf-8", newline="\n")
+                write_typing_csv(folder / "summary.csv", cells)
+            lines += [*section, ""]
+            all_cells.extend(cells)
+        if len(items) > 1:
+            comparisons = compare_typing_runs([cells for _, cells in items], tested)
+            if comparisons:
+                lines += [f"## {ctx[0]} ({ctx[1][:12]}), {ctx[3]} ms per key, seed {ctx[4]}, profile={ctx[5]}", ""]
+                lines += comparisons
+
+    report = "\n".join(lines).rstrip() + "\n"
+    if md_out is not None:
+        md_out.parent.mkdir(parents=True, exist_ok=True)
+        md_out.write_text(report, encoding="utf-8", newline="\n")
+    if csv_out is not None:
+        csv_out.parent.mkdir(parents=True, exist_ok=True)
+        write_typing_csv(csv_out, all_cells)
     return report
 
 
@@ -1434,13 +1761,15 @@ def main() -> None:
     ap.add_argument("--top", type=int, default=8, help="Number of slowest events to display per category (default: 8)")
     ap.add_argument("--compare", nargs="+", metavar="PATH",
                     help="Compare shanjie-bench JSON/bundles, --json live summaries, and/or trace-*.jsonl files side by side")
-    ap.add_argument("--md", type=Path, help="Write --compare Markdown report to FILE (default: stdout)")
+    ap.add_argument("--md", type=Path, help="Write --compare or --typing Markdown report to FILE (default: stdout)")
+    ap.add_argument("--csv", type=Path, help="Write --typing CSV rows to FILE")
     ap.add_argument("--prompt-file", type=Path, help="Reference prompt file shown in --tip-live window (supports dev302 format or plain lines)")
     ap.add_argument("--trace-dir", type=Path, help="Host DebugTrace directory paired automatically during --tip-live")
     ap.add_argument("--no-host-trace", action="store_true", help="Do not pair host DebugTrace events during --tip-live")
     ap.add_argument("--tip-live", action="store_true",
                     help="Measure TIP updates in a temporary editor, or in the command given last after --")
-    ap.add_argument("--typing", type=Path, metavar="DIR", help="Summarize the results of scripts/typing-bench.ps1")
+    ap.add_argument("--typing", nargs="+", type=Path, metavar="DIR",
+                    help="Summarize one or more typing-bench result directories")
     ap.add_argument("--factor", action="append", choices=["cpu", "method", "threads", "asset_mode", "affinity", "build", "engine"],
                     help="What a comparison tests, if more than one thing differs (repeat for each)")
     argv, command = sys.argv[1:], []
@@ -1454,8 +1783,12 @@ def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
 
     if args.typing is not None:
-        report = summarize_typing(args.typing, tested)
-        print(report)
+        folders = find_typing_folders(args.typing)
+        report = summarize_typing_multi(folders, tested, args.md, args.csv)
+        if args.md:
+            print(f"Wrote typing comparison report: {args.md}")
+        else:
+            print(report)
         return
 
     if args.compare is not None:

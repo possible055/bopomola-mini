@@ -21,7 +21,7 @@ Set-StrictMode -Version Latest
 
 $factors = @($Factor -split '[, ]+' | Where-Object { $_ })
 foreach ($name in $factors) {
-    if ($name -notin 'method', 'threads', 'asset_mode', 'build', 'engine') { throw "Unknown -Factor: $name" }
+    if ($name -notin 'cpu', 'method', 'threads', 'asset_mode', 'affinity', 'build', 'engine') { throw "Unknown -Factor: $name" }
 }
 $intervals = @($IntervalMs -split '[, ]+' | Where-Object { $_ } | ForEach-Object { [int]$_ } | Select-Object -Unique)
 if (-not $intervals) { throw 'Empty -IntervalMs' }
@@ -33,7 +33,17 @@ $out = if ($OutDir) {
 } else {
     Join-Path $root "build\typing-bench\results\$(Get-Date -Format 'yyyyMMdd-HHmmss')"
 }
-if (-not $Dataset) { $Dataset = Join-Path $root 'eval\bench\suite-v1\dev302.txt' }
+if (-not $Dataset) {
+    $Dataset = Join-Path $root 'eval\bench\suite-v1\dev302.txt'
+} else {
+    $dsCandidates = @(
+        (Join-Path $root "eval\bench\suite-v1\$Dataset.txt"),
+        (Join-Path $root "eval\bench\suite-v2\$Dataset.txt"),
+        ([IO.Path]::GetFullPath($Dataset, $PWD.Path))
+    )
+    $resolvedDs = $dsCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    if ($resolvedDs) { $Dataset = $resolvedDs }
+}
 
 function Invoke-Checked([string]$Exe, [string[]]$CmdArgs) {
     Write-Host "> $Exe $($CmdArgs -join ' ')"

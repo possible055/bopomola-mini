@@ -2,10 +2,11 @@ use crate::cpu::{AffinitySpec, HostInfo};
 use crate::json::{JsonArr, JsonObj};
 use crate::{
     BackendKind, SCHEMA_VERSION, asset_mode_str, default_data_root, default_dll_path, file_sha256_opt,
-    parse_asset_mode, parse_backends, parse_sentences, write_json_output,
+    parse_asset_mode, parse_backends, parse_onednn_cap, parse_sentences, parse_threads, threads_count,
+    write_json_output,
 };
 use bopomola_engine::api::Assets;
-use bopomola_engine::engine::AssetMode;
+use bopomola_engine::engine::{AssetMode, Layout};
 use bopomola_engine::tinylm::{IsaOverride, RerankThreads};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -21,6 +22,19 @@ struct BackendIsaCandidate {
 }
 
 impl BackendIsaCandidate {
+    fn onednn(host: &HostInfo, has_dll: bool) -> Self {
+        let reason = if !cfg!(all(windows, target_arch = "x86_64")) {
+            Some("oneDNN requires Windows x64")
+        } else if !(host.isa.avx2 && host.isa.fma) {
+            Some("missing avx2+fma")
+        } else if !has_dll {
+            Some("dnnl.dll not found")
+        } else {
+            None
+        };
+        Self { backend: "onednn", isa: IsaOverride::Auto, supported: reason.is_none(), reason }
+    }
+
     fn to_json(&self) -> JsonObj {
         JsonObj::new()
             .str("backend", self.backend)
@@ -39,18 +53,7 @@ fn enumerate_backend_candidates(
     backends
         .iter()
         .map(|&kind| match kind {
-            BackendKind::OneDnn => BackendIsaCandidate {
-                backend: "onednn",
-                isa: IsaOverride::Auto,
-                supported: has_onednn_dll && f.avx2 && f.fma,
-                reason: if !(f.avx2 && f.fma) {
-                    Some("missing avx2+fma")
-                } else if !has_onednn_dll {
-                    Some("dnnl.dll not found")
-                } else {
-                    None
-                },
-            },
+            BackendKind::OneDnn => BackendIsaCandidate::onednn(host, has_onednn_dll),
             BackendKind::Plain => {
                 BackendIsaCandidate { backend: "plain", isa: IsaOverride::Auto, supported: true, reason: None }
             }
@@ -66,7 +69,7 @@ fn enumerate_backend_candidates(
 
 fn enumerate_candidates(host: &HostInfo, has_onednn_dll: bool) -> Vec<BackendIsaCandidate> {
     let f = &host.isa;
-    let mut out = vec![
+    vec![
         BackendIsaCandidate { backend: "plain", isa: IsaOverride::PlainScalar, supported: true, reason: None },
         BackendIsaCandidate {
             backend: "plain",
@@ -80,18 +83,7 @@ fn enumerate_candidates(host: &HostInfo, has_onednn_dll: bool) -> Vec<BackendIsa
             supported: f.avx512f,
             reason: (!f.avx512f).then_some("missing avx512f"),
         },
-        BackendIsaCandidate {
-            backend: "onednn",
-            isa: IsaOverride::Auto,
-            supported: has_onednn_dll && f.avx2 && f.fma,
-            reason: if !(f.avx2 && f.fma) {
-                Some("missing avx2+fma")
-            } else if !has_onednn_dll {
-                Some("dnnl.dll not found")
-            } else {
-                None
-            },
-        },
+        BackendIsaCandidate::onednn(host, has_onednn_dll),
         BackendIsaCandidate {
             backend: "int8",
             isa: IsaOverride::Int8Avx2,
@@ -110,9 +102,7 @@ fn enumerate_candidates(host: &HostInfo, has_onednn_dll: bool) -> Vec<BackendIsa
             supported: f.avx2 && f.avx512vnni && f.avx512vl,
             reason: (!(f.avx2 && f.avx512vnni && f.avx512vl)).then_some("missing avx512vnni+avx512vl"),
         },
-    ];
-    let _ = &mut out;
-    out
+    ]
 }
 
 fn candidates_to_json(cands: &[BackendIsaCandidate]) -> JsonArr {
@@ -183,7 +173,7 @@ pub(crate) fn run_probe(args: &[String]) -> Result<(), String> {
 
 fn command(exe: &Path, sub_args: &[String], onednn_max_isa: Option<&str>) -> Command {
     let mut cmd = Command::new(exe);
-    cmd.args(sub_args);
+    cmd.args(sub_args).env_remove("DNNL_MAX_CPU_ISA");
     if let Some(isa) = onednn_max_isa {
         cmd.env("ONEDNN_MAX_CPU_ISA", isa);
     } else {
@@ -262,6 +252,13 @@ impl Failures {
     }
 }
 
+fn unique<T: PartialEq>(option: &str, values: &[T]) -> Result<(), String> {
+    if values.iter().enumerate().any(|(i, v)| values[..i].contains(v)) {
+        return Err(format!("{option} must not contain duplicate values"));
+    }
+    Ok(())
+}
+
 fn sanitize_tag(s: &str) -> String {
     s.chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c.to_ascii_lowercase() } else { '_' })
@@ -328,14 +325,7 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
             "--asset-mode" => asset_modes = val()?.split(',').map(parse_asset_mode).collect::<Result<_, _>>()?,
             "--backends" => backends = parse_backends(&val()?)?,
             "--onednn-max-isa" => {
-                onednn_isas = val()?
-                    .split(',')
-                    .filter(|s| !s.is_empty())
-                    .map(|s| if s.eq_ignore_ascii_case("default") { None } else { Some(s.to_string()) })
-                    .collect();
-                if onednn_isas.is_empty() {
-                    onednn_isas.push(None);
-                }
+                onednn_isas = val()?.split(',').map(parse_onednn_cap).collect::<Result<_, _>>()?;
             }
             "--profile" => profile = val()?,
             "--pred" => pred = val()?,
@@ -354,24 +344,27 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
 
     let (def_runs, def_sentences, def_m_list, all_isas) = match suite.as_str() {
         "quick" => (2usize, 24usize, "1,8,32", false),
-        "full" => (3usize, 100usize, "1,4,8,16,32,64", false),
+        "auto" => (3usize, 100usize, "1,4,8,16,32,64", false),
+        "full" => (3usize, 100usize, "1,4,8,16,32,64", true),
         "isa" => (3usize, 24usize, "1,4,7,8,9,10,11,16,32,33,64,65", true),
-        other => return Err(format!("invalid --suite {other:?} (expected quick|full|isa)")),
+        other => return Err(format!("invalid --suite {other:?} (expected quick|auto|full|isa)")),
     };
     let warmup = warmup_opt.unwrap_or(1);
     let runs = runs_opt.unwrap_or(def_runs);
+    if runs == 0 {
+        return Err("--runs must be >= 1".into());
+    }
+    if skip_micro && skip_replay {
+        return Err("cannot skip both micro and replay measurements".into());
+    }
     let sentences_opt = sentences_opt.unwrap_or(Some(def_sentences));
     let sentences = sentences_opt.map_or_else(|| "all".to_string(), |n| n.to_string());
     let threads_list: Vec<usize> = threads_arg
         .as_deref()
         .unwrap_or("1,2")
         .split(',')
-        .filter(|s| !s.is_empty())
-        .map(|s| s.parse::<usize>().map_err(|_| format!("bad thread count: {s}")))
+        .map(|s| parse_threads(s).map(threads_count))
         .collect::<Result<Vec<_>, _>>()?;
-    if threads_list.is_empty() {
-        return Err("--threads must not be empty".into());
-    }
 
     let host = HostInfo::detect();
     let affinities = affinities_arg
@@ -380,6 +373,10 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
         .split(',')
         .map(AffinitySpec::parse)
         .collect::<Result<Vec<_>, _>>()?;
+    unique("--threads", &threads_list)?;
+    unique("--affinity", &affinities)?;
+    unique("--asset-mode", &asset_modes)?;
+    unique("--onednn-max-isa", &onednn_isas)?;
     for &affinity in &affinities {
         for &threads in &threads_list {
             affinity.resolve_mask(&host, threads)?;
@@ -388,6 +385,13 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
 
     if datasets.is_empty() {
         datasets.push(default_dataset(&data_root));
+    }
+    if !skip_replay && upstream_exe.is_some() {
+        for dataset in &datasets {
+            if crate::replay::load_script(dataset, sentences_opt)?.layout != Layout::Standard {
+                return Err("--upstream-exe supports only standard Zhuyin datasets".into());
+            }
+        }
     }
 
     let dll_path = dll_path.unwrap_or_else(|| default_dll_path(&data_root));
@@ -401,8 +405,8 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
         enumerate_backend_candidates(&host, has_dll, &backends)
     };
     let supported: Vec<_> = cands.iter().filter(|c| c.supported).collect();
-    if supported.is_empty() {
-        return Err("no supported backend/ISA candidates found".into());
+    for cand in cands.iter().filter(|c| !c.supported) {
+        eprintln!("[matrix] SKIP {}/{}: {}", cand.backend, cand.isa.as_str(), cand.reason.unwrap_or("unsupported"));
     }
 
     let runs_dir = out_dir.join("runs");
@@ -416,6 +420,9 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
     let mut micro_docs = JsonArr::new();
     let mut replay_docs = JsonArr::new();
     let mut failures = Failures(JsonArr::new());
+    if supported.is_empty() {
+        failures.push("matrix", "no supported backend/ISA candidates found");
+    }
 
     // Building the cache inside a cell would count towards its load time and peak memory.
     if let Some(cand) = supported.iter().find(|c| c.backend == "int8") {
@@ -476,11 +483,10 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
                             out_file.to_string_lossy().into_owned(),
                         ];
                         eprintln!("[matrix] {tag}");
-                        match run_child(&exe, &sub_args, od_isa.as_deref()) {
-                            Ok(()) => {
-                                let text = fs::read_to_string(&out_file).map_err(|e| format!("read {tag}: {e}"))?;
-                                micro_docs.push_raw(text.trim().to_string());
-                            }
+                        let result = run_child(&exe, &sub_args, od_isa.as_deref())
+                            .and_then(|()| fs::read_to_string(&out_file).map_err(|e| format!("read {tag}: {e}")));
+                        match result {
+                            Ok(text) => micro_docs.push_raw(text.trim().to_string()),
                             Err(err) => failures.push(&tag, &err),
                         }
                     }
@@ -489,8 +495,8 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
         }
     }
 
-    if !skip_replay {
-        for (ds_idx, ds) in datasets.iter().enumerate() {
+    if !skip_replay && !supported.is_empty() {
+        'dataset: for (ds_idx, ds) in datasets.iter().enumerate() {
             let ref_file = refs_dir.join(format!("ref_{ds_idx}.bin")).to_string_lossy().into_owned();
             let replay_args = |options: &[(&str, &str)], out: &Path| {
                 let out = out.to_string_lossy();
@@ -542,10 +548,14 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
                 let ref_out = runs_dir.join(format!("ref_{ds_idx}_plain.json"));
                 let options = [("--warmup", "0"), ("--runs", "0"), ("--dump-ll", ref_file.as_str())];
                 eprintln!("[matrix] generating verify-only reference LL for dataset #{ds_idx} ({ds})");
-                run_child(&exe, &replay_args(&options, &ref_out), None)?;
+                if let Err(err) = run_child(&exe, &replay_args(&options, &ref_out), None) {
+                    failures.push(&format!("ref_{ds_idx}_plain"), &err);
+                    continue;
+                }
             }
 
             let mut cells = Vec::new();
+            let mut reference_tag = None;
             for (idx, (build, aff, th, mode, cand, od_isa)) in specs.iter().enumerate() {
                 let is_ref = ref_spec.is_some() && idx == 0;
                 let od_tag = od_isa.as_deref().unwrap_or("default");
@@ -560,6 +570,9 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
                     build.1
                 );
                 let out_file = runs_dir.join(format!("{tag}.json"));
+                if is_ref {
+                    reference_tag = Some(tag.clone());
+                }
                 let options = [
                     ("--backend", cand.backend),
                     ("--isa", cand.isa.as_str()),
@@ -575,7 +588,10 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
                 eprintln!("[matrix] warming {tag}");
                 match Cell::start(build.0, tag.clone(), out_file, &args, od_isa.as_deref()) {
                     Ok(cell) => cells.push(cell),
-                    Err(err) if is_ref => return Err(format!("reference cell {tag} failed: {err}")),
+                    Err(err) if is_ref => {
+                        failures.push(&tag, &err);
+                        continue 'dataset;
+                    }
                     Err(err) => failures.push(&tag, &err),
                 }
             }
@@ -623,7 +639,12 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
                     let tag = cell.tag.clone();
                     match cell.pass() {
                         Ok(cell) => cells.push(cell),
-                        Err(err) => failures.push(&tag, &err),
+                        Err(err) => {
+                            failures.push(&tag, &err);
+                            if reference_tag.as_ref() == Some(&tag) {
+                                continue 'dataset;
+                            }
+                        }
                     }
                 }
                 if round % 2 == 1 {
@@ -636,7 +657,12 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
                 let tag = cell.tag.clone();
                 match cell.finish() {
                     Ok(text) => replay_docs.push_raw(text.trim().to_string()),
-                    Err(err) => failures.push(&tag, &err),
+                    Err(err) => {
+                        failures.push(&tag, &err);
+                        if reference_tag.as_ref() == Some(&tag) {
+                            continue 'dataset;
+                        }
+                    }
                 }
             }
         }
@@ -647,6 +673,10 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
         .opt_str("bigram_sha256", file_sha256_opt(&data_root.join("data/lm/bigram.sjlm")).as_deref())
         .opt_str("dnnl_sha256", has_dll.then(|| file_sha256_opt(&dll_path)).flatten().as_deref());
 
+    if micro_docs.is_empty() && replay_docs.is_empty() && failures.0.is_empty() {
+        failures.push("matrix", "no measurements completed");
+    }
+    let failed = !failures.0.is_empty();
     let bundle = JsonObj::new()
         .u64("schema_version", SCHEMA_VERSION)
         .str("kind", "bundle")
@@ -665,5 +695,8 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
     let bundle_path = out_dir.join(format!("{}-bundle.json", host.cpu_slug()));
     write_json_output(Some(&bundle_path), &bundle)?;
     eprintln!("[matrix] wrote bundle: {}", bundle_path.display());
+    if failed {
+        return Err("matrix incomplete; see failures in the bundle".into());
+    }
     Ok(())
 }

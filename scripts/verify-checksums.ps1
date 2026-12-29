@@ -1,14 +1,16 @@
 #requires -Version 7.0
 <#
 .SYNOPSIS
-    Verifies committed OpenCC checksums and data\models.tsv manifest format.
+    Verifies committed OpenCC and benchmark dataset checksums and data\models.tsv manifest format.
 .DESCRIPTION
     1. Verifies every file listed in data\opencc\SHA256SUMS against its actual SHA-256 digest.
-    2. Verifies every entry in data\models.tsv has 4 non-empty tab-separated fields, a safe unique filename, and a valid 64-hex SHA-256.
+    2. Verifies every file listed in eval\bench\SHA256SUMS against its actual SHA-256 digest.
+    3. Verifies every entry in data\models.tsv has 4 non-empty tab-separated fields, a safe unique filename, and a valid 64-hex SHA-256.
 #>
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $dataDir = Join-Path $root 'data'
+$benchDir = Join-Path $root 'eval\bench'
 $shaPattern = '^[0-9a-f]{64}$'
 $errors = [Collections.Generic.List[string]]::new()
 
@@ -58,6 +60,47 @@ if (-not (Test-Path -LiteralPath $openccSums -PathType Leaf)) {
     }
 }
 
+$benchSums = Join-Path $benchDir 'SHA256SUMS'
+$benchCount = 0
+$requiredBench = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+$requiredBench.UnionWith([string[]]@(
+    'suite-v1/dev302.txt', 'suite-v1/probe.txt', 'suite-v1/typing76.txt', 'suite-v1/variants.tsv',
+    'suite-v2/fw.txt', 'suite-v2/user-reported.txt'
+))
+if (-not (Test-Path -LiteralPath $benchSums -PathType Leaf)) {
+    $errors.Add("Missing $benchSums")
+} else {
+    $benchLines = @(Get-Content -LiteralPath $benchSums | Where-Object { $_.Trim() -ne '' })
+    if ($benchLines.Count -eq 0) {
+        $errors.Add("Empty checksum file: $benchSums")
+    }
+    foreach ($line in $benchLines) {
+        if ($line -cnotmatch '^([0-9a-f]{64})  (suite-v[12]/[A-Za-z0-9_-]+\.(txt|tsv))$') {
+            $errors.Add("Malformed line in eval/bench/SHA256SUMS: $line")
+            continue
+        }
+        $want = $Matches[1]
+        $relName = $Matches[2]
+        if (-not $requiredBench.Remove($relName)) {
+            $errors.Add("Unexpected or duplicate benchmark file in eval/bench/SHA256SUMS: $relName")
+            continue
+        }
+        $target = Join-Path $benchDir ($relName -replace '/', '\')
+        if (-not (Test-Path -LiteralPath $target -PathType Leaf)) {
+            $errors.Add("Missing benchmark file referenced by SHA256SUMS: eval/bench/$relName")
+            continue
+        }
+        $got = Get-Sha256Lower $target
+        if ($got -ne $want) {
+            $errors.Add("SHA-256 mismatch for eval/bench/$relName : expected $want, got $got")
+        }
+        $benchCount++
+    }
+    foreach ($missing in $requiredBench) {
+        $errors.Add("Missing checksum for eval/bench/$missing")
+    }
+}
+
 $manifest = Join-Path $dataDir 'models.tsv'
 $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) {
@@ -100,4 +143,4 @@ if ($errors.Count -gt 0) {
     exit 1
 }
 
-Write-Host "Verified $openccCount OpenCC file(s) and $($seen.Count) model manifest entries."
+Write-Host "Verified $openccCount OpenCC file(s), $benchCount benchmark file(s), and $($seen.Count) model manifest entries."

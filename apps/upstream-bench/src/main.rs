@@ -171,6 +171,9 @@ fn run() -> Result<(), String> {
     }
 
     let script = Script::load(&dataset, sentences)?;
+    if script.layout != bopomola_engine::engine::Layout::Standard {
+        return Err("upstream-bench supports only standard Zhuyin datasets".into());
+    }
     let host = HostInfo::detect();
     let applied = configure_process(&host, affinity, 1)?;
 
@@ -225,6 +228,9 @@ fn run() -> Result<(), String> {
         "scalar"
     };
     let config = JsonObj::new()
+        .str("layout", "zhuyin")
+        .str("script", "zh-Hant")
+        .str("learning", "off")
         .str("engine", &format!("upstream {VERSION}"))
         .str("backend", "plain")
         .str("requested_isa", "auto")

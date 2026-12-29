@@ -545,7 +545,10 @@ dependencies = [
 name = "bopomola-engine"
 version = "0.1.2"
 dependencies = [
+ "bopomola-protocol",
  "bopomola-shuangpin",
+ "bopomola-winutil",
+ "windows",
  "windows-sys 0.59.0",
 ]
 

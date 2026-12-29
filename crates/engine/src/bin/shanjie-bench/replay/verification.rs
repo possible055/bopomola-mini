@@ -92,6 +92,10 @@ pub(super) struct RefSnapshot {
 }
 
 impl RefSnapshot {
+    pub(super) fn rerank_positions(&self) -> impl Iterator<Item = (usize, usize)> {
+        self.rows.iter().enumerate().flat_map(|(i, row)| row.jobs.iter().map(move |job| (i, job.event as usize)))
+    }
+
     pub(super) fn write(&self, path: &Path) -> Result<(), String> {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()

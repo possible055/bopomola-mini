@@ -1,3 +1,4 @@
+use bopomola_engine::engine::{Layout, MS_MAX_SYLLABLES};
 use bopomola_engine::script::{self, Script};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -19,8 +20,7 @@ pub struct Plan {
 pub struct Sentence {
     pub left: String,
     pub gold: String,
-    /// Virtual keys with their due time from the start of the sentence. The last one is Enter, one interval after the
-    /// last key at every speed, so that only the speed differs.
+    /// The commit is due one interval after the last input key, without jitter.
     pub keys: Vec<(u16, Duration)>,
 }
 
@@ -59,11 +59,12 @@ impl Plan {
         Script::load(&self.dataset, self.sentences)
     }
 
-    pub fn pace(&self) -> Value {
+    pub fn pace(&self, layout: Layout) -> Value {
         json!({
             "interval_ms": self.interval_ms,
             "jitter": JITTER,
             "commit_ms": self.interval_ms,
+            "commit_key": if layout == Layout::Pinyin { "Space" } else { "Enter" },
             "seed": self.seed,
             "warmup_sentences": 1,
         })
@@ -71,6 +72,11 @@ impl Plan {
 
     /// The warm-up sentence, then the script.
     pub fn schedule(&self, script: &Script) -> Result<Vec<Sentence>, String> {
+        let (warmup, commit) = match script.layout {
+            Layout::Standard => (script::keys(WARMUP)?, 0x0D),
+            Layout::Pinyin => ("jintiantianqizhenhao".chars().collect(), 0x20),
+            _ => return Err("unsupported typing layout".into()),
+        };
         let mut random = self.seed;
         let mut sentence = |left: &str, gold: &str, keys: Vec<char>| -> Result<Sentence, String> {
             let interval = Duration::from_millis(u64::from(self.interval_ms));
@@ -82,12 +88,15 @@ impl Plan {
                 due += interval.mul_f64(share);
             }
             let last = out.last().ok_or("empty sentence")?.1;
-            out.push((0x0D, last + interval));
+            out.push((commit, last + interval));
             Ok(Sentence { left: left.to_string(), gold: gold.to_string(), keys: out })
         };
-        let mut all = vec![sentence("", "", script::keys(WARMUP)?)?];
+        let mut all = vec![sentence("", "", warmup)?];
         for row in &script.rows {
-            all.push(sentence(&row.ctx, &row.gold, script::keys(&row.syls)?)?);
+            if script.layout == Layout::Standard && row.syls.len() > MS_MAX_SYLLABLES {
+                return Err(format!("typing requires at most {MS_MAX_SYLLABLES} Zhuyin syllables per sentence"));
+            }
+            all.push(sentence(&row.ctx, &row.gold, row.keys(script.layout)?)?);
         }
         Ok(all)
     }
@@ -114,4 +123,25 @@ pub fn virtual_key(key: char) -> Option<u16> {
         '/' => 0xBF,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warmup_and_measured_rows_commit_in_the_dataset_layout() {
+        let plan = Plan { dataset: PathBuf::new(), sentences: None, interval_ms: 120, seed: 1 };
+        for (text, expected, commit) in
+            [("|媽|ㄇㄚ", "A8 \r", "Enter"), ("case_id\tscript\tpinyin\ttext\n1\tzh-Hans\tma\t妈", "MA ", "Space")]
+        {
+            let script = Script::parse("sample", text, None).unwrap();
+            let rows = plan.schedule(&script).unwrap();
+            let keys = &rows[1].keys;
+            assert!(keys.iter().map(|&(vk, _)| vk).eq(expected.encode_utf16()));
+            assert_eq!(plan.pace(script.layout)["commit_key"], commit);
+            assert_eq!(rows[0].keys.last().unwrap().0, keys.last().unwrap().0);
+            assert_eq!(keys.last().unwrap().1 - keys[keys.len() - 2].1, Duration::from_millis(120));
+        }
+    }
 }

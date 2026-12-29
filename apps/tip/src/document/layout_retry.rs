@@ -14,6 +14,10 @@ pub struct DocEditPlan {
 impl DocEditPlan {
     /// Forces full composition write (`SetText` + `apply_attrs` + `caret_at`), e.g. on new composition.
     pub const ALL: Self = Self { set_text: true, set_attrs: true, set_caret: true };
+
+    pub const fn attrs_only(self) -> bool {
+        self.set_attrs && !self.set_text && !self.set_caret
+    }
 }
 
 /// Computes the minimal TSF document writes needed to transition from `prev` (`(preedit, cursor_utf16, highlight_span)`)

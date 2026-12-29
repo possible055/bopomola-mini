@@ -37,7 +37,7 @@ repos:
         name: "[hygiene] lf line endings (data)"
         types: [text]
         args: ["-m", "--", '\r']
-        files: ^data/
+        files: ^(data|eval/bench)/
         stages: [pre-commit]
         groups: [hygiene]
         priority: 10
@@ -82,7 +82,7 @@ repos:
         name: "[data] sha-256 checksums"
         language: system
         entry: pwsh -NoProfile -NonInteractive -File scripts/verify-checksums.ps1
-        files: ^(data/(models\.tsv|opencc/.*)|scripts/verify-checksums\.ps1)$
+        files: ^(data/(models\.tsv|opencc/.*)|eval/bench/.*|scripts/verify-checksums\.ps1)$
         pass_filenames: false
         groups: [data]
         priority: 20

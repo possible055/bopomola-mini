@@ -1,10 +1,11 @@
 use crate::cpu::{AffinitySpec, HostInfo, configure_process, sample_mem};
 use crate::json::{JsonArr, JsonObj};
 use crate::{
-    BackendKind, SCHEMA_VERSION, asset_mode_str, cv_pct, default_data_root, default_dll_path, file_sha256_opt,
-    median_f64, parse_asset_mode, parse_isa, parse_threads, threads_count, write_json_output,
+    BackendKind, SCHEMA_VERSION, asset_mode_str, cv_pct, default_data_root, default_dll_path, median_f64,
+    parse_asset_mode, parse_isa, parse_threads, threads_count, write_json_output,
 };
 use bopomola_engine::engine::AssetMode;
+use bopomola_engine::script::{bench_data_sha256, bench_file_sha256};
 use bopomola_engine::tinylm::{BenchScratch, IsaOverride, LinearOp, RerankThreads, TinyLm};
 use std::hint::black_box;
 use std::path::PathBuf;
@@ -41,7 +42,7 @@ struct CaseStats {
     max_us: f64,
     cv_pct: f64,
     gflops: f64,
-    weight_bw_gb_s: f64,
+    logical_gweights_s: Option<f64>,
 }
 
 impl CaseStats {
@@ -50,7 +51,7 @@ impl CaseStats {
         for &v in &self.run_us {
             arr.push_f64(v);
         }
-        JsonObj::new()
+        let case = JsonObj::new()
             .str("op", &self.op)
             .usize("m", self.m)
             .usize("k", self.k)
@@ -61,15 +62,18 @@ impl CaseStats {
             .f64("min_us", self.min_us)
             .f64("max_us", self.max_us)
             .f64("cv_pct", self.cv_pct)
-            .f64("gflops", self.gflops)
-            .f64("weight_bw_gb_s", self.weight_bw_gb_s)
+            .f64("gflops", self.gflops);
+        match self.logical_gweights_s {
+            Some(rate) => case.f64("logical_gweights_s", rate),
+            None => case.raw("logical_gweights_s", "null".into()),
+        }
     }
 }
 
 fn measure_case(
     op: &str,
     (m, k, n): (usize, usize, usize),
-    weight_bytes: usize,
+    logical_weights: Option<usize>,
     flops: f64,
     warmup: usize,
     runs: usize,
@@ -98,8 +102,11 @@ fn measure_case(
     let min_us = run_us.iter().copied().fold(f64::INFINITY, f64::min);
     let max_us = run_us.iter().copied().fold(0.0f64, f64::max);
     let cv = cv_pct(&run_us);
-    let gflops = if median_us > 0.0 { flops / (median_us * 1e3) } else { 0.0 };
-    let weight_bw_gb_s = if median_us > 0.0 { (weight_bytes as f64) / (median_us * 1e3) } else { 0.0 };
+    if median_us <= 0.0 {
+        return Err(format!("no measurable duration for {op}"));
+    }
+    let gflops = flops / (median_us * 1e3);
+    let logical_gweights_s = logical_weights.map(|count| count as f64 / (median_us * 1e3));
 
     Ok(CaseStats {
         op: op.to_string(),
@@ -113,14 +120,14 @@ fn measure_case(
         max_us,
         cv_pct: cv,
         gflops,
-        weight_bw_gb_s,
+        logical_gweights_s,
     })
 }
 
 pub(crate) fn run_micro(args: &[String]) -> Result<(), String> {
-    let data_root = default_data_root();
-    let mut model_path = data_root.join("data/lm/tinylm.sjtl");
-    let mut dll_path = default_dll_path(&data_root);
+    let mut data_root = default_data_root();
+    let mut model_path = None;
+    let mut dll_path = None;
     let mut cache_dir: Option<PathBuf> = None;
     let mut backend = BackendKind::Plain;
     let mut isa = IsaOverride::Auto;
@@ -136,13 +143,9 @@ pub(crate) fn run_micro(args: &[String]) -> Result<(), String> {
     while let Some(arg) = it.next() {
         let mut val = || it.next().cloned().ok_or_else(|| format!("missing value for {arg}"));
         match arg.as_str() {
-            "--data" => {
-                let d = PathBuf::from(val()?);
-                model_path = d.join("data/lm/tinylm.sjtl");
-                dll_path = default_dll_path(&d);
-            }
-            "--model" => model_path = PathBuf::from(val()?),
-            "--dll" => dll_path = PathBuf::from(val()?),
+            "--data" => data_root = PathBuf::from(val()?),
+            "--model" => model_path = Some(PathBuf::from(val()?)),
+            "--dll" => dll_path = Some(PathBuf::from(val()?)),
             "--cache-dir" => cache_dir = Some(PathBuf::from(val()?)),
             "--backend" => backend = BackendKind::parse(&val()?)?,
             "--isa" => isa = parse_isa(&val()?)?,
@@ -155,11 +158,10 @@ pub(crate) fn run_micro(args: &[String]) -> Result<(), String> {
                 let raw = val()?;
                 m_list = raw
                     .split(',')
-                    .filter(|s| !s.is_empty())
                     .map(|s| s.parse::<usize>().map_err(|_| format!("bad m in --m-list: {s}")))
                     .collect::<Result<Vec<_>, _>>()?;
-                if m_list.is_empty() {
-                    return Err("--m-list must not be empty".into());
+                if m_list.contains(&0) {
+                    return Err("--m-list values must be positive".into());
                 }
             }
             "--out" => out_path = Some(PathBuf::from(val()?)),
@@ -171,14 +173,21 @@ pub(crate) fn run_micro(args: &[String]) -> Result<(), String> {
         return Err("--runs must be >= 1".into());
     }
 
+    let default_model = data_root.join("data/lm/tinylm.sjtl");
+    let model_path = model_path.as_deref().unwrap_or(&default_model);
+    let dll_path = dll_path.unwrap_or_else(|| default_dll_path(&data_root));
+    let onednn_max_isa = backend.onednn_max_isa()?;
     let host = HostInfo::detect();
     let applied_aff = configure_process(&host, affinity, threads_count(threads))?;
 
     let t_load = Instant::now();
     let request = backend.to_request(&dll_path, cache_dir.as_deref());
-    let model = TinyLm::load_standalone_bench(&model_path, asset_mode, request, isa, threads)
-        .map_err(|e| format!("load tinylm failed: {e}"))?;
+    let model = TinyLm::load_standalone_bench(model_path, asset_mode, request, isa, threads)
+        .map_err(|e| format!("load tinylm failed for {}/{}: {e}", backend.as_str(), isa.as_str()))?;
     let load_ms = t_load.elapsed().as_secs_f64() * 1e3;
+    if model.rerank_threads() != Some(threads) {
+        return Err("requested rerank thread count is unavailable".into());
+    }
     let mem_after_load = sample_mem();
 
     let dims = model.bench_dims();
@@ -198,7 +207,7 @@ pub(crate) fn run_micro(args: &[String]) -> Result<(), String> {
             let stats = measure_case(
                 op.as_str(),
                 (m, k, n),
-                k * n,
+                Some(k * n),
                 2.0 * (m as f64) * (k as f64) * (n as f64),
                 warmup,
                 runs,
@@ -224,7 +233,7 @@ pub(crate) fn run_micro(args: &[String]) -> Result<(), String> {
             let stats = measure_case(
                 "logits",
                 (m, k, n),
-                k * n,
+                Some(k * n),
                 2.0 * (m as f64) * (k as f64) * (n as f64),
                 warmup,
                 runs,
@@ -238,12 +247,11 @@ pub(crate) fn run_micro(args: &[String]) -> Result<(), String> {
         }
     }
 
-    // Restore 128 rows of fc1 (Q8 -> FP32 tile).
-    {
+    if backend != BackendKind::Int8 {
         let (k, n) = model.bench_linear_shape(0, LinearOp::Fc1).map_err(|e| format!("shape: {e}"))?;
         let rows = 128.min(k);
         let mut out = vec![0.0f32; rows * n];
-        let stats = measure_case("restore_fc1", (1, rows, n), rows * n, (rows * n) as f64, warmup, runs, || {
+        let stats = measure_case("restore_fc1", (1, rows, n), Some(rows * n), (rows * n) as f64, warmup, runs, || {
             model.bench_restore(0, LinearOp::Fc1, rows, &mut out).map_err(|e| e.to_string())?;
             black_box(out.first().copied());
             Ok(())
@@ -261,7 +269,7 @@ pub(crate) fn run_micro(args: &[String]) -> Result<(), String> {
             let mut x = vec![0.0f32; len];
             let mut u = vec![0.0f32; len];
             let mut t = vec![0.0f32; len];
-            let stats = measure_case("gelu", (m, width, width), len * 4, (len as f64) * 8.0, warmup, runs, || {
+            let stats = measure_case("gelu", (m, width, width), None, (len as f64) * 8.0, warmup, runs, || {
                 x.copy_from_slice(&src);
                 model.bench_gelu(&mut x, &mut u, &mut t);
                 black_box(x.first().copied());
@@ -280,13 +288,15 @@ pub(crate) fn run_micro(args: &[String]) -> Result<(), String> {
         cases_arr.push_obj(c.to_json());
     }
 
-    let onednn_max_isa = std::env::var("ONEDNN_MAX_CPU_ISA").ok().filter(|s| !s.is_empty());
+    let model_sha256 = bench_file_sha256(model_path)?;
+    let data_sha256 =
+        if model_path == default_model.as_path() { bench_data_sha256(&data_root)? } else { model_sha256.clone() };
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     let artifacts = JsonObj::new()
-        .opt_str("tinylm_sha256", file_sha256_opt(&model_path).as_deref())
-        .opt_str(
-            "dnnl_sha256",
-            (backend == BackendKind::OneDnn).then(|| file_sha256_opt(&dll_path)).flatten().as_deref(),
-        )
+        .str("build_sha256", &bench_file_sha256(&exe)?)
+        .str("data_sha256", &data_sha256)
+        .str("tinylm_sha256", &model_sha256)
+        .opt_str("dnnl_sha256", backend.dll_sha256(&dll_path)?.as_deref())
         .usize("d", dims.d)
         .usize("v", dims.v)
         .usize("ctx", dims.ctx)

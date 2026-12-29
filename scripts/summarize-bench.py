@@ -6,12 +6,13 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 import sys
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from bench_compare import REPLAY_SCHEMA, fmt_over_100ms, method_label, paired, refusal, rerank_jobs
+from bench_compare import REPLAY_SCHEMA, fmt_over_100ms, method_label, paired_replay, refusal, rerank_jobs, run_source
 
 
 def collect_json_files(inputs: list[str]) -> list[Path]:
@@ -27,8 +28,8 @@ def collect_json_files(inputs: list[str]) -> list[Path]:
             else:
                 files.extend(sorted(p.rglob("*.json")))
         else:
-            print(f"[WARN] Skipping missing path: {raw}", file=sys.stderr)
-    return files
+            raise SystemExit(f"Missing input: {raw}")
+    return sorted({p.resolve() for p in files})
 
 
 def load_records(
@@ -39,41 +40,58 @@ def load_records(
     replay_runs: list[dict[str, Any]] = []
     live_runs: list[dict[str, Any]] = []
 
+    sources: dict[str, Path] = {}
     for p in paths:
         try:
             doc = json.loads(p.read_text(encoding="utf-8"))
-        except Exception as exc:
-            print(f"[WARN] Failed to parse {p}: {exc}", file=sys.stderr)
-            continue
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"Cannot read {p}: {exc}") from exc
         kind = doc.get("kind")
+        if kind in ("probe", "bundle", "micro", "replay"):
+            source = run_source(p, sources)
+            if doc.get("host"):
+                doc["host"]["run_source"] = source
+                hosts[source] = doc["host"]
         if kind == "bundle":
-            h = doc.get("host")
-            if h:
-                hosts[h.get("cpu_slug", p.stem)] = h
+            if doc.get("failures"):
+                tags = ", ".join(f["tag"] for f in doc["failures"])
+                raise SystemExit(f"Incomplete benchmark {p}: failed cells: {tags}")
+            if not doc.get("micro_runs") and not doc.get("replay_runs"):
+                raise SystemExit(f"No measured cells in {p}")
+            for r in doc["micro_runs"] + doc["replay_runs"]:
+                r["host"]["run_source"] = source
+            for candidate in doc.get("candidates", []):
+                if not candidate["supported"]:
+                    print(f"[SKIP] {source}: {candidate['backend']}/{candidate['isa']}: {candidate['reason']}", file=sys.stderr)
             micro_runs.extend(doc.get("micro_runs", []))
             replay_runs.extend(doc.get("replay_runs", []))
         elif kind == "micro":
-            if doc.get("host"):
-                hosts[doc["host"].get("cpu_slug", p.stem)] = doc["host"]
             micro_runs.append(doc)
         elif kind == "replay":
-            if doc.get("host"):
-                hosts[doc["host"].get("cpu_slug", p.stem)] = doc["host"]
             replay_runs.append(doc)
-        elif kind == "probe":
-            if doc.get("host"):
-                hosts[doc["host"].get("cpu_slug", p.stem)] = doc["host"]
         elif kind in ("live_trace", "live_session"):
             live_runs.append(doc)
 
-    current = [r for r in replay_runs if r.get("schema_version") == REPLAY_SCHEMA]
-    old_runs = len(replay_runs) - len(current)
-    if old_runs:
-        print(
-            f"[WARN] Skipped {old_runs} replay run(s) from another schema: they rerank and rank samples differently.",
-            file=sys.stderr,
-        )
-    return list(hosts.values()), micro_runs, current, live_runs
+    for r in replay_runs:
+        if r.get("schema_version") != REPLAY_SCHEMA:
+            raise SystemExit("Incompatible replay schema; rerun with the current kit")
+        source = r["host"]["run_source"]
+        metrics = r["metrics"]
+        count = metrics["rerank_latency"]["count"]
+        jobs = metrics["rerank_jobs"]
+        if len(jobs) != count or len(rerank_jobs(r)) != count:
+            raise SystemExit(f"{source}: duplicate or missing rerank samples")
+        for key in ("rerank_total_ms", "key_total_ms", "wall_ms", "cpu_ms"):
+            value = metrics[key]["median"]
+            if value is None or not math.isfinite(value) or value < 0:
+                raise SystemExit(f"{source}: unavailable or invalid {key}")
+            if not metrics[key]["passes"] or len(metrics[key]["passes"]) != r["config"]["measured_runs"]:
+                raise SystemExit(f"{source}: incomplete measurement of {key}")
+    return list(hosts.values()), micro_runs, replay_runs, live_runs
+
+
+def run_label(host: dict[str, Any]) -> str:
+    return f"{host['cpu_brand']} ({host['run_source']})"
 
 
 def replay_context(run: dict[str, Any]) -> tuple[Any, ...]:
@@ -88,20 +106,22 @@ def replay_context(run: dict[str, Any]) -> tuple[Any, ...]:
         cfg["pred"],
         cfg["packs"],
         run["measurement"],
+        cfg.get("layout", "zhuyin"),
+        cfg.get("script", "zh-Hant"),
     )
 
 
 def replay_context_label(context: tuple[Any, ...]) -> str:
-    name, script_sha, rows, rerank, profile, pred, packs, measurement = context
+    name, script_sha, rows, rerank, profile, pred, packs, measurement, layout, script = context
     return (
         f"`{name}` {rows} sentences (`{script_sha[:12]}`), rerank=`{rerank}`, profile=`{profile}`, "
-        f"pred=`{pred}`, packs=`{packs}`, `{measurement}`"
+        f"pred=`{pred}`, packs=`{packs}`, `{measurement}`, `{layout}/{script}`"
     )
 
 
 def matches_reference_output(run: dict[str, Any]) -> bool:
     c = run.get("correctness", {})
-    if c.get("candidate_cases", 0) == 0:
+    if not run["metrics"]["rerank_jobs"] or c.get("candidate_cases", 0) == 0 or refusal(run, run):
         return False
     if c.get("status") == "reference":
         return c.get("nan_count", 0) == 0
@@ -120,12 +140,11 @@ def ratio_cell(base: dict[str, Any] | None, run: dict[str, Any], tested: set[str
     """Total and median per-job time of `run` as multiples of `base`."""
     if base is None:
         return "-"
-    if base is run:
-        return "1.00 (base)"
-    why = refusal(base, run, tested)
-    result = why or paired(rerank_jobs(base), rerank_jobs(run))
+    result = paired_replay(base, run, tested)
     if isinstance(result, str):
         return f"n/a: {result}"
+    if base is run:
+        return "1.00 (base)"
     return f"{result['total_ratio']:.2f} / {result['median_ratio']:.2f}"
 
 
@@ -190,7 +209,7 @@ def text_differences(base: dict[str, Any], run: dict[str, Any]) -> str:
 def upstream_section(replay_runs: list[dict[str, Any]]) -> list[str]:
     grouped: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
     for r in replay_runs:
-        grouped[(r["host"]["cpu_brand"], r["config"]["affinity"]["spec"], *replay_context(r))].append(r)
+        grouped[(run_label(r["host"]), r["config"]["affinity"]["spec"], *replay_context(r))].append(r)
     lines = ["## 8. Upstream Comparison", ""]
     lines.append(
         "Each engine uses its own data. Ratios read `total / median per job`, and below 1 is faster than upstream. "
@@ -263,7 +282,7 @@ def build_markdown(
             hybrid = f"yes ({h.get('p_cores', 0)}/{h.get('e_cores', 0)})" if h.get("has_hybrid") else "no"
             cache = f"{h.get('l1d_kb', 0)} / {h.get('l2_kb', 0)} / {h.get('l3_kb', 0)}"
             lines.append(
-                f"| {h.get('cpu_brand', 'unknown')} | {h.get('physical_cores', 0)}/{h.get('logical_cores', 0)} "
+                f"| {run_label(h)} | {h.get('physical_cores', 0)}/{h.get('logical_cores', 0)} "
                 f"| {hybrid} | {cache} | {h.get('total_mem_mib', 0)} | {', '.join(flags) or 'scalar-only'} |"
             )
         lines.append("")
@@ -272,8 +291,10 @@ def build_markdown(
         lines.append("## 2. Engine Replay Latency & Memory")
         lines.append("")
         lines.append(
-            "Every run of one table does the same rerank jobs, so compare the total time, CPU time and memory first. "
-            "Ratios below 1 are faster and read `total / median per job`. A pass is all keys and reranks once; "
+            "Ratios below 1 are faster: `ratio of median pass totals / median of matched job ratios`. "
+            "Rerank times cover synchronous job execution only. The pass includes result application and key processing. "
+            "The run in parentheses identifies the source directory, not just a CPU model. "
+            "oneDNN labels describe dispatcher limits, not the instructions executed. "
             "`Cores Used` is its CPU time over its wall time. Percentiles are over per-job medians, "
             "so a few jobs decide p95 when there are few of them."
         )
@@ -285,12 +306,12 @@ def build_markdown(
         for context, runs in sorted(grouped.items()):
             lines.append(f"### Dataset: {replay_context_label(context)}")
             lines.append("")
-            cpus = list(dict.fromkeys(r["host"]["cpu_slug"] for r in runs))
-            builds = list(dict.fromkeys(r["artifacts"]["build_sha256"] for r in runs))
+            cpus = sorted({r["host"]["run_source"] for r in runs})
+            builds = sorted({r["artifacts"]["build_sha256"] for r in runs})
 
             def variant(r: dict[str, Any]) -> tuple[Any, ...]:
                 cfg = r["config"]
-                return cfg["backend"], cfg["requested_isa"], cfg["onednn_max_isa"], cfg["threads"]
+                return method_label(cfg), cfg["threads"]
 
             def setup(r: dict[str, Any]) -> tuple[Any, ...]:
                 return r["config"]["affinity"]["spec"], r["config"]["asset_mode"]
@@ -299,27 +320,29 @@ def build_markdown(
             same_method: dict[tuple[Any, ...], dict[str, Any]] = {}
 
             def place(r: dict[str, Any]) -> tuple[Any, ...]:
-                return r["host"]["cpu_slug"], r["artifacts"]["build_sha256"]
+                return r["host"]["run_source"], r["artifacts"]["build_sha256"]
 
             for r in runs:
                 cfg = r["config"]
                 slot = (*place(r), *setup(r))
-                if cfg["backend"] == "plain" and cfg["threads"] == 1:
-                    if slot not in plain or cfg["active_isa"] == "avx2":
-                        plain[slot] = r
-                same_method[(*place(r), *setup(r), *variant(r))] = r
+                key = (*slot, *variant(r))
+                if key in same_method:
+                    raise SystemExit(f"Duplicate cell in {slot[0]}: {method_label(cfg)} {cfg['threads']}T")
+                same_method[key] = r
+                if cfg["backend"] == "plain":
+                    plain[(*slot, cfg["threads"], cfg["active_isa"])] = r
 
             text = ["CPU", "Affinity", "Mode", "Method"]
-            numbers = ["T", "Jobs", "Rerank Total (ms)", "CV%", "vs plain 1T"]
+            numbers = ["T", "Jobs", "Rerank Total (ms)", "CV%", "vs plain (same T)", "vs same method 1T"]
             if len(cpus) > 1:
-                numbers.append("vs first CPU")
+                numbers.append(f"vs run {cpus[0]}")
             if len(builds) > 1:
-                numbers += ["Build", "vs first build"]
+                numbers += ["Build", f"vs build {builds[0][:8]}"]
             numbers += ["Pass CPU (ms)", "Pass Wall (ms)", "Cores Used", "Peak Priv / WS (MiB)", "Trim Priv (MiB)"]
             numbers += ["Rerank Mean (ms)", "Rerank p50 / p90 / p95 (ms)", ">=100ms", "Key Total (ms)", "Load (ms)"]
             lines.append("| " + " | ".join([*text, *numbers, "Reference Check (max \\|ΔLL\\|)"]) + " |")
             lines.append("|" + "---|" * len(text) + "---:|" * len(numbers) + "---|")
-            for r in sorted(runs, key=lambda r: (r["host"]["cpu_brand"], *setup(r), total_ms(r))):
+            for r in sorted(runs, key=lambda r: (*place(r), *setup(r), total_ms(r))):
                 cfg = r["config"]
                 m = r["metrics"]
                 c = r["correctness"]
@@ -328,8 +351,11 @@ def build_markdown(
                 cpu, wall = total_ms(r, "cpu_ms"), total_ms(r, "wall_ms")
                 max_d = c.get("max_abs_ll_diff")
                 gate = f"{c['status']} ({max_d:.1e})" if isinstance(max_d, (int, float)) else c["status"]
+                slot = (*place(r), *setup(r))
+                base = next((plain[(*slot, cfg["threads"], isa)] for isa in ("avx2", "scalar", "avx512")
+                             if (*slot, cfg["threads"], isa) in plain), None)
                 row = [
-                    r["host"]["cpu_brand"],
+                    run_label(r["host"]),
                     cfg["affinity"]["spec"],
                     cfg["asset_mode"],
                     f"`{method_label(cfg)}`",
@@ -337,12 +363,13 @@ def build_markdown(
                     lat["count"],
                     f"{rerank['median']:.0f}",
                     f"{rerank['cv_pct']:.1f}%",
-                    ratio_cell(plain.get((*place(r), *setup(r))), r, {"method", "threads"}),
+                    ratio_cell(base, r, {"method"}),
+                    ratio_cell(same_method.get((*slot, method_label(cfg), 1)), r, {"threads"}),
                 ]
                 cpu_slug, build = place(r)
                 same = (*setup(r), *variant(r))
                 if len(cpus) > 1:
-                    row.append(ratio_cell(same_method.get((cpus[0], build, *same)), r, {"cpu", "method"}))
+                    row.append(ratio_cell(same_method.get((cpus[0], build, *same)), r, {"cpu"}))
                 if len(builds) > 1:
                     row += [f"`{build[:8]}`", ratio_cell(same_method.get((cpu_slug, builds[0], *same)), r, {"build"})]
                 row += [
@@ -389,7 +416,7 @@ def build_markdown(
                     lenient_exact += f" ({lenient['exact_matches']}/{lenient['rows']})"
                 c = r.get("correctness", {})
                 lines.append(
-                    f"| {r.get('host', {}).get('cpu_brand', '?')} | {cfg.get('affinity', {}).get('spec', 'auto')} "
+                    f"| {run_label(r['host'])} | {cfg.get('affinity', {}).get('spec', 'auto')} "
                     f"| {cfg.get('asset_mode', '?')} | `{method_label(cfg)}` | {cfg.get('threads', 1)} "
                     f"| {replay_context_label(replay_context(r))} | {exact} | {percent(scores.get('cer'))} "
                     f"| {lenient_exact} | {percent(lenient.get('cer'))} | {(art.get('variants_sha256') or '-')[:12]} "
@@ -431,7 +458,7 @@ def build_markdown(
             obs = ",".join(tr.get("observed_kernels", [])) or "-"
             dual = f"{tr.get('dual_linear_calls', 0)}/{tr.get('dual_logits_calls', 0)}"
             lines.append(
-                f"| {r.get('host', {}).get('cpu_brand', '?')} | {cfg.get('affinity', {}).get('spec', 'auto')} "
+                f"| {run_label(r['host'])} | {cfg.get('affinity', {}).get('spec', 'auto')} "
                 f"| {cfg.get('asset_mode', '?')} | `{method_label(cfg)}` | {cfg.get('threads', 1)} "
                 f"| {replay_context_label(replay_context(r))} | `{obs}` "
                 f"| {100*lin/tot:.1f}% | {100*log/tot:.1f}% | {100*q8/tot:.1f}% | {100*gelu/tot:.1f}% "
@@ -439,20 +466,20 @@ def build_markdown(
             )
         lines.append("")
 
-        lines.append("## 5. Recommended Deployment Configurations")
+        lines.append("## 5. Best Observed Results Within Each Run")
         lines.append("")
         lines.append(
-            "Recommendations require matching the supplied replay reference. For untraced runs they also require "
-            "matching candidate order and commits on the candidate cases. Gold accuracy is shown separately."
+            "These are sample minima, not deployment advice. Entries require matching the supplied replay reference, "
+            "including candidate order and commits on the candidate cases. Gold accuracy is separate."
         )
         lines.append("")
         lines.append(
-            "| CPU | Affinity | Replay | Fastest Exact-Output | Fastest LL `pass` | Least CPU Time | Lowest Peak Memory |"
+            "| CPU / build | Affinity | Replay | Fastest Exact-Output | Fastest LL `pass` | Least CPU Time | Lowest Peak Private Commit |"
         )
         lines.append("|---|---|---|---|---|---|---|")
         rec_groups: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
         for r in replay_runs:
-            key = (r["host"]["cpu_brand"], r["host"]["cpu_slug"], r["config"]["affinity"]["spec"], replay_context(r))
+            key = (run_label(r["host"]), r["artifacts"]["build_sha256"], r["config"]["affinity"]["spec"], replay_context(r))
             rec_groups[key].append(r)
 
         def choice(runs: list[dict[str, Any]], key: Any) -> str:
@@ -466,8 +493,11 @@ def build_markdown(
                 f"CPU {total_ms(r, 'cpu_ms'):.0f} ms, {mib(r['metrics']['mem_peak']['peak_private_bytes']):.1f} MiB){tag}"
             )
 
-        for (cpu_name, _, aff, context), grp in sorted(rec_groups.items()):
+        for (cpu_name, build, aff, context), grp in sorted(rec_groups.items()):
             exact = [r for r in grp if matches_reference_output(r)]
+            if exact and any(refusal(exact[0], r, {"method", "threads", "asset_mode"}) or
+                             rerank_jobs(exact[0]).keys() != rerank_jobs(r).keys() for r in exact[1:]):
+                exact = []
             strict = [r for r in exact if r["correctness"]["status"] in ("pass", "reference")]
             picks = (
                 [
@@ -479,14 +509,16 @@ def build_markdown(
                 if exact
                 else ["*(no verified exact-output run)*", "-", "-", "-"]
             )
-            lines.append(f"| {cpu_name} | {aff} | {replay_context_label(context)} | " + " | ".join(picks) + " |")
+            lines.append(f"| {cpu_name} [{build[:8]}] | {aff} | {replay_context_label(context)} | " + " | ".join(picks) + " |")
         lines.append("")
 
     if micro_runs:
-        lines.append("## 6. Kernel Microbench Highlights (m = 1, 8, 32)")
+        lines.append("## 6. Kernel Microbench")
         lines.append("")
-        lines.append("| CPU | Affinity | Method | T | Op | m | Median (µs) | CV% | GFLOP/s | Weight BW (GB/s) |")
-        lines.append("|---|---|---|---:|---|---:|---:|---:|---:|---:|")
+        lines.append("GEMM throughput counts 2mkn equivalent operations and kn logical weights per call, not memory traffic.")
+        lines.append("")
+        lines.append("| CPU | Affinity | Mode | Method | T | Op | m | Median (µs) | CV% | Equivalent GOP/s | Gweights/s |")
+        lines.append("|---|---|---|---|---:|---|---:|---:|---:|---:|---:|")
         for r in sorted(
             micro_runs,
             key=lambda x: (
@@ -498,13 +530,14 @@ def build_markdown(
         ):
             cfg = r.get("config", {})
             for c in r.get("metrics", {}).get("cases", []):
-                if c.get("m") not in (1, 8, 32):
-                    continue
+                weights = c.get("logical_gweights_s")
+                rate = f"{weights:.2f}" if weights is not None else "-"
+                ops = f"{c['gflops']:.2f}" if c["op"] in ("qkv", "fc1", "fc2", "logits") else "-"
                 lines.append(
-                    f"| {r.get('host', {}).get('cpu_brand', '?')} | {cfg.get('affinity', {}).get('spec', 'auto')} "
-                    f"| `{method_label(cfg)}` | {cfg.get('threads', 1)} | `{c.get('op')}` | {c.get('m')} "
+                    f"| {run_label(r['host'])} | {cfg.get('affinity', {}).get('spec', 'auto')} "
+                    f"| {cfg['asset_mode']} | `{method_label(cfg)}` | {cfg.get('threads', 1)} | `{c.get('op')}` | {c.get('m')} "
                     f"| {float(c.get('median_us', 0.0)):.1f} | {float(c.get('cv_pct', 0.0)):.1f}% "
-                    f"| {float(c.get('gflops', 0.0)):.2f} | {float(c.get('weight_bw_gb_s', 0.0)):.2f} |"
+                    f"| {ops} | {rate} |"
                 )
         lines.append("")
 
@@ -512,8 +545,8 @@ def build_markdown(
         lines.append("## 7. Live Trace & TIP Comparison")
         lines.append("")
         lines.append(
-            "Completed rerank (`done_kept`) and engine key timings align directly with `shanjie-bench` replay metrics; "
-            "host overhead, commit wait, and TIP columns show real end-to-end cost."
+            "Live timings include tracing and scheduling. Completed reranks exclude cancelled jobs. "
+            "Do not compare them directly with synchronous, untraced engine replay."
         )
         lines.append("")
         lines.append(
@@ -563,12 +596,18 @@ def write_csv(path: Path, replay_runs: list[dict[str, Any]]) -> None:
         "candidate_set_mismatches",
     )
     fields = [
+        "run",
+        "data_sha256",
+        "dnnl_sha256",
         "cpu_brand",
         "cpu_slug",
         "build_sha256",
         "engine",
         "affinity",
         "dataset",
+        "layout",
+        "output_script",
+        "learning",
         "sentences",
         "rerank_mode",
         "profile",
@@ -623,12 +662,18 @@ def write_csv(path: Path, replay_runs: list[dict[str, Any]]) -> None:
             lenient = scores.get("lenient", {})
             w.writerow(
                 {
+                    "run": h["run_source"],
+                    "data_sha256": art.get("data_sha256"),
+                    "dnnl_sha256": art.get("dnnl_sha256"),
                     "cpu_brand": h.get("cpu_brand", ""),
                     "cpu_slug": h.get("cpu_slug", ""),
                     "build_sha256": art["build_sha256"],
                     "engine": cfg.get("engine") or "mini",
                     "affinity": cfg.get("affinity", {}).get("spec", "auto"),
                     "dataset": art.get("dataset_name", ""),
+                    "layout": cfg.get("layout", "zhuyin"),
+                    "output_script": cfg.get("script", "zh-Hant"),
+                    "learning": cfg.get("learning", ""),
                     "sentences": art["script_rows"],
                     "rerank_mode": cfg["rerank_mode"],
                     "profile": cfg.get("profile", ""),
@@ -683,7 +728,7 @@ def main() -> int:
         return 1
 
     hosts, micro_runs, replay_runs, live_runs = load_records(files)
-    if not hosts and not micro_runs and not replay_runs and not live_runs:
+    if not micro_runs and not replay_runs and not live_runs:
         print("error: no valid shanjie-bench records loaded", file=sys.stderr)
         return 1
 

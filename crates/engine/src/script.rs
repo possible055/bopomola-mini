@@ -1,8 +1,113 @@
-use crate::engine::Layout;
+use crate::engine::{Layout, PINYIN_MAX_LETTERS};
 use crate::eval::sha256_hex;
+use crate::storage::sha256::Sha256;
+use std::collections::HashSet;
+use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 const TONES: &str = "ˊˇˋ˙";
+const PINYIN_HEADER: &str = "case_id\tscript\tpinyin\ttext";
+
+pub fn bench_file_sha256(path: &Path) -> Result<String, String> {
+    let failure = |e| format!("hash {}: {e}", path.display());
+    let mut file = fs::File::open(path).map_err(failure)?;
+    let mut digest = Sha256::new();
+    let mut buf = [0; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).map_err(failure)?;
+        if n == 0 {
+            return Ok(digest.finish_hex());
+        }
+        digest.update(&buf[..n]);
+    }
+}
+
+fn bench_asset(dir: &str, name: &str) -> bool {
+    match dir {
+        "lexicon" => matches!(
+            name,
+            "lexicon-core.sjlx"
+                | "predidx-core.sjpi"
+                | "english-auto.sjea"
+                | "mcbpmf-data.txt"
+                | "overlay-add.tsv"
+                | "sandhi-add.tsv"
+                | "names-add.tsv"
+                | "digits.tsv"
+                | "variant-order.tsv"
+                | "demote.tsv"
+                | "rerank-protect.tsv"
+                | "std-exempt.tsv"
+                | "word-boost.tsv"
+                | "english.tsv"
+                | "mixed-words.tsv"
+                | "english-next.tsv"
+        ),
+        "lm" => matches!(
+            name,
+            "bigram.sjli"
+                | "bigram.sjlm"
+                | "classes.sjc"
+                | "colloquial.sjlm"
+                | "kn.sjkn"
+                | "tinylm.sjtl"
+                | "trigram-chat.sjt3"
+                | "trigram.sjt3"
+        ),
+        "packs" => name.split_once('-').is_some_and(|(pack, suffix)| {
+            matches!(suffix, "add.tsv" | "boost.tsv" | "protect.tsv")
+                && crate::assets::PACK_FILES.iter().any(|(_, file)| file.strip_suffix("-add.tsv") == Some(pack))
+        }),
+        "opencc" => matches!(
+            name,
+            "CJK_Compatibility_Ideographs.txt"
+                | "STCharacters.txt"
+                | "TSCharacters.txt"
+                | "TSPhrases.txt"
+                | "TWPhrasesRev.txt"
+                | "TWVariants.txt"
+                | "TWVariantsRev.txt"
+                | "TWVariantsRevPhrases.txt"
+        ),
+        _ => false,
+    }
+}
+
+pub fn bench_data_sha256(root: &Path) -> Result<String, String> {
+    let root = root.canonicalize().map_err(|e| format!("resolve {}: {e}", root.display()))?;
+    let mut paths = Vec::new();
+    for dir in ["lexicon", "lm", "packs", "opencc"] {
+        let path = root.join("data").join(dir);
+        let failure = |e| format!("list {}: {e}", path.display());
+        if !path.try_exists().map_err(failure)? {
+            continue;
+        }
+        if !path.canonicalize().map_err(failure)?.starts_with(&root) {
+            return Err(format!("data/{dir} points outside the kit"));
+        }
+        for entry in fs::read_dir(&path).map_err(failure)? {
+            let entry = entry.map_err(failure)?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str().filter(|name| bench_asset(dir, name)) else { continue };
+            if !entry.file_type().map_err(failure)?.is_file() {
+                return Err(format!("data/{dir}/{name} is not a regular file"));
+            }
+            paths.push((format!("data/{dir}/{name}"), entry.path()));
+        }
+    }
+    if paths.is_empty() {
+        return Err("no benchmark data files found".into());
+    }
+    paths.sort_unstable();
+    let mut digest = Sha256::new();
+    for (relative, path) in paths {
+        digest.update(relative.as_bytes());
+        digest.update(&[0]);
+        digest.update(bench_file_sha256(&path)?.as_bytes());
+    }
+    Ok(digest.finish_hex())
+}
 
 #[derive(Clone)]
 pub struct Row {
@@ -11,7 +116,18 @@ pub struct Row {
     pub syls: Vec<String>,
 }
 
+impl Row {
+    pub fn keys(&self, layout: Layout) -> Result<Vec<char>, String> {
+        match layout {
+            Layout::Standard => keys(&self.syls),
+            Layout::Pinyin => Ok(self.syls[0].chars().collect()),
+            _ => Err("unsupported benchmark layout".into()),
+        }
+    }
+}
+
 pub struct Script {
+    pub layout: Layout,
     pub name: String,
     pub dataset_sha256: String,
     pub dataset_rows: usize,
@@ -30,15 +146,27 @@ impl Script {
 
     /// Takes `sentences` rows spread evenly over the dataset, or every row for `None`.
     pub fn parse(name: &str, text: &str, sentences: Option<usize>) -> Result<Self, String> {
-        let all = parse_rows(text)?;
+        let content = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let (layout, all) = if content.lines().next() == Some(PINYIN_HEADER) {
+            (Layout::Pinyin, parse_pinyin(content)?)
+        } else {
+            (Layout::Standard, parse_rows(content)?)
+        };
         let total = all.len();
         let take = sentences.unwrap_or(total);
         if take == 0 || take > total {
             return Err(format!("cannot take {take} sentences from {total} rows"));
         }
         let rows: Vec<Row> = (0..take).map(|i| all[i * total / take].clone()).collect();
-        let canon: String = rows.iter().map(|r| format!("{}|{}|{}\n", r.ctx, r.gold, r.syls.join(" "))).collect();
+        let mut canon = String::new();
+        if layout == Layout::Pinyin {
+            canon.push_str("pinyin\tzh-Hans\n");
+        }
+        for row in &rows {
+            canon.push_str(&format!("{}|{}|{}\n", row.ctx, row.gold, row.syls.join(" ")));
+        }
         Ok(Self {
+            layout,
             name: name.to_string(),
             dataset_sha256: sha256_hex(text.as_bytes()),
             dataset_rows: total,
@@ -46,6 +174,32 @@ impl Script {
             rows,
         })
     }
+}
+
+fn parse_pinyin(text: &str) -> Result<Vec<Row>, String> {
+    let mut ids = HashSet::new();
+    let mut out = Vec::new();
+    for (i, line) in text.lines().enumerate().skip(1) {
+        let invalid = || format!("invalid zh-Hans Pinyin dataset row {}", i + 1);
+        let mut fields = line.split('\t');
+        let (Some(id), Some("zh-Hans"), Some(input), Some(gold), None) =
+            (fields.next(), fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            return Err(invalid());
+        };
+        if !(1..=64).contains(&id.len())
+            || !id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            || !ids.insert(id)
+            || !(1..=PINYIN_MAX_LETTERS).contains(&input.len())
+            || !input.bytes().all(|b| b.is_ascii_lowercase())
+            || gold.trim().is_empty()
+            || gold.chars().any(char::is_control)
+        {
+            return Err(invalid());
+        }
+        out.push(Row { ctx: String::new(), gold: gold.to_string(), syls: vec![input.to_string()] });
+    }
+    Ok(out)
 }
 
 fn parse_rows(text: &str) -> Result<Vec<Row>, String> {

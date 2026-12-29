@@ -1,13 +1,14 @@
 use crate::cpu::{ProcMem, process_cpu_ms, sample_mem};
 use crate::json::{JsonArr, JsonObj, pretty_json};
-use bopomola_engine::eval::{Lenient, sha256, sha256_hex};
+use bopomola_engine::eval::{Lenient, sha256};
+use bopomola_engine::script::bench_file_sha256;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::time::Instant;
 
 pub(crate) fn file_sha256_opt(path: &Path) -> Option<String> {
-    fs::read(path).ok().map(|b| sha256_hex(&b))
+    bench_file_sha256(path).ok()
 }
 
 /// Nearest rank, as in `scripts/analyze-trace.py`: the smallest sample with at least `p` of the samples at or below it.
@@ -60,7 +61,7 @@ pub(crate) struct Timings {
     pub(crate) pred_us: Vec<u64>,
     /// Row and key index of each rerank, so runs can be compared job by job.
     pub(crate) rerank_at: Vec<(usize, usize)>,
-    pub(crate) pred_model_scored: u64,
+    pub(crate) pred_at: Vec<(usize, usize, bool)>,
     wall_ms: f64,
     cpu_ms: f64,
 }
@@ -90,7 +91,7 @@ fn per_item_us(passes: &[Timings], samples: impl Fn(&Timings) -> &[u64]) -> Vec<
 }
 
 fn same_work(a: &Timings, b: &Timings) -> bool {
-    a.rerank_at == b.rerank_at && a.key_us.len() == b.key_us.len() && a.pred_us.len() == b.pred_us.len()
+    a.rerank_at == b.rerank_at && a.pred_at == b.pred_at && a.key_us.len() == b.key_us.len()
 }
 
 /// The total of each pass, with their median and spread under `name`.
@@ -131,6 +132,9 @@ pub(crate) fn measure_passes(
         pass(&mut timings)?;
         timings.wall_ms = start.elapsed().as_secs_f64() * 1e3;
         timings.cpu_ms = process_cpu_ms() - cpu;
+        if timings.rerank_at.is_empty() {
+            return Err("measured pass had no reranking jobs".into());
+        }
         if passes.first().is_some_and(|first| !same_work(first, &timings)) {
             return Err("two measured passes did different work".into());
         }
@@ -175,7 +179,10 @@ pub(crate) fn metrics_json(load_ms: f64, passes: &[Timings], memory: &Memory) ->
         .obj("pred_latency", summarize_us(&per_item_us(passes, |p| &p.pred_us)))
         .usize("rerank_over_100ms", over_100ms)
         .f64("rerank_over_100ms_rate", over_100ms as f64 / rerank_us.len() as f64)
-        .u64("pred_model_scored", passes.first().map_or(0, |p| p.pred_model_scored))
+        .usize(
+            "pred_model_scored",
+            passes.first().map_or(0, |p| p.pred_at.iter().filter(|(_, _, scored)| *scored).count()),
+        )
         .obj("mem_after_load", memory.after_load.to_json())
         .obj("mem_peak", memory.peak.to_json())
         .obj("mem_after_trim", memory.after_trim.to_json())

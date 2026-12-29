@@ -37,7 +37,12 @@ Thumbs.db
 # Project workspaces, storage & artifacts
 .third_party
 /local/
-/eval/
+/eval/*
+!/eval/bench/
+/eval/bench/*
+!/eval/bench/SHA256SUMS
+!/eval/bench/suite-v1/
+!/eval/bench/suite-v2/
 /data/lm/
 /data/onednn/
 /data/lexicon/*.sj??

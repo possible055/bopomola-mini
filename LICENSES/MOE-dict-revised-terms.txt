@@ -6,6 +6,9 @@ Scope in BopoMola Mini:
   (distributed under CC-BY-ND-3.0-TW) and `colloq` word-selection basis.
 - `data/lexicon/sandhi-add.tsv` and `data/lexicon/std-exempt.tsv`: reading and
   colloquial-word selection basis only (no dictionary strings redistributed).
+- `eval/bench/suite-v1/variants.tsv`: headword variant pairs used only for
+  benchmark evaluation (tracked in the repository under CC-BY-ND-3.0-TW; not
+  included in release installers).
 See `LICENSES/data.md` for details.
 
 Data Version: dict_revised_2015_20260625

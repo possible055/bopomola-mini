@@ -283,7 +283,7 @@ impl TextService_Impl {
             };
             if let Some(c) = open {
                 self.clear_null_focus_defer();
-                *self.last_preedit.borrow_mut() = (Vec::new(), 0, None);
+                let (shown, cursor, _) = std::mem::take(&mut *self.last_preedit.borrow_mut());
                 self.clear_anchor_cache();
                 self.clear_layout_retry();
                 self.page_keys_open.set(false);
@@ -298,8 +298,13 @@ impl TextService_Impl {
                 self.schedule_layout_unadvise();
                 // SAFETY: live interfaces; best effort.
                 unsafe {
-                    if let (Ok(range), Ok(p)) = (done.GetRange(), c.ctx.GetProperty(&GUID_PROP_ATTRIBUTE)) {
-                        let _ = p.Clear(ecwrite, &range);
+                    if let Ok(range) = done.GetRange() {
+                        if let Ok(p) = c.ctx.GetProperty(&GUID_PROP_ATTRIBUTE) {
+                            let _ = p.Clear(ecwrite, &range);
+                        }
+                        if !shown.is_empty() {
+                            doc::caret_past_text(ecwrite, &c.ctx, &range, Some(cursor));
+                        }
                     }
                 }
                 self.abandon_pending_key(Some(ctx_id(&c.ctx)));

@@ -78,7 +78,7 @@ The table uses the first BopoMola Memory-first measurement. A repeat took 143.65
 
 ## Reproduction
 
-Use PowerShell 7, Python 3 and Git. Run `scripts\build.ps1` with oneDNN available. The original files under `eval/bench/suite-v1/` are not tracked in Git. Their SHA-256 prefixes are `603850e444ef` (`dev302.txt`), `c061f66dfade` (`typing76.txt`) and `50cb44bd0f1f` (`variants.tsv`).
+Use PowerShell 7, Python 3 and Git. Run `scripts\build.ps1` with oneDNN available. The benchmark datasets under `eval/bench/suite-v1/` and `eval/bench/suite-v2/` are tracked in Git and verified against `eval/bench/SHA256SUMS`.
 
 Build both benchmark executables:
 

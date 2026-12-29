@@ -44,6 +44,46 @@ impl BackendKind {
             Self::Int8 => InferenceBackend::Int8 { cache_dir, fallback_dll: dll },
         }
     }
+
+    fn onednn_max_isa(self) -> Result<Option<String>, String> {
+        if self == Self::OneDnn {
+            for name in ["ONEDNN_MAX_CPU_ISA", "DNNL_MAX_CPU_ISA"] {
+                if let Some(value) = std::env::var_os(name).filter(|v| !v.is_empty()) {
+                    return parse_onednn_cap(value.to_str().ok_or_else(|| format!("invalid {name}"))?);
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn dll_sha256(self, dll: &Path) -> Result<Option<String>, String> {
+        (self == Self::OneDnn).then(|| bopomola_engine::script::bench_file_sha256(dll)).transpose()
+    }
+}
+
+fn parse_onednn_cap(value: &str) -> Result<Option<String>, String> {
+    let cap = value.to_ascii_uppercase();
+    match cap.as_str() {
+        "DEFAULT" => Ok(None),
+        "AVX2"
+        | "AVX2_VNNI"
+        | "AVX2_VNNI_2"
+        | "AVX512_CORE"
+        | "AVX512_CORE_VNNI"
+        | "AVX512_CORE_BF16"
+        | "AVX512_CORE_FP16"
+        | "AVX512_CORE_AMX"
+        | "AVX512_CORE_AMX_FP16"
+        | "AVX10_1_512"
+        | "AVX10_1_512_AMX"
+        | "AVX10_1_512_AMX_FP16"
+        | "AVX10_2"
+        | "AVX10_2_512"
+        | "AVX10_2_AMX_2"
+        | "AVX10_2_512_AMX_2"
+        | "AVX10_2_ACE" => Ok(Some(cap)),
+        _ => Err(format!("unsupported oneDNN ISA cap {value:?} (use default or e.g. AVX2, AVX512_CORE)")),
+    }
 }
 
 pub(crate) fn parse_backends(s: &str) -> Result<Vec<BackendKind>, String> {
@@ -174,7 +214,7 @@ fn run() -> Result<(), String> {
         Some("replay") => replay::run_replay(&args[1..]),
         Some("matrix") => matrix::run_matrix(&args[1..]),
         _ => Err(
-            "usage: shanjie-bench (probe|micro|replay|matrix) [options]\n  probe  [--data DIR] [--dll FILE] [--out FILE]\n  micro  [--model FILE] [--backend plain|onednn|int8] [--isa ...] [--threads 1|2] [--asset-mode speed|memory] [--affinity MODE] [--warmup N] [--runs N] [--out FILE]\n  replay [--data DIR] [--dataset FILE|builtin-synth] [--sentences N|all] [--rerank each|final] [--variants FILE] [--profile chat|formal] [--backend ...] [--isa ...] [--threads 1|2] [--asset-mode speed|memory] [--pred off|on|model] [--affinity MODE] [--warmup N] [--runs N] [--ref-ll FILE] [--dump-ll FILE] [--out FILE]\n  matrix [--suite quick|full|isa] [--data DIR] [--dataset FILE ...] [--sentences N|all] [--rerank each|final] [--variants FILE] [--dll FILE] [--backends onednn,rust,int8] [--base-exe FILE] [--upstream-exe FILE] [--upstream-modes memory,speed] [--affinity MODE[,MODE...]] [--threads 1,2] [--asset-mode speed,memory] [--pred off|on|model] [--out-dir DIR]\n\nDefault matrix: --asset-mode speed --threads 1,2 --backends onednn,rust,int8 --pred off --rerank each, with 24 sentences (quick, isa) or 100 (full).\nCells take turns running one pass each. --base-exe adds the same cells from another build, to compare code changes. --upstream-exe adds upstream's engine, built by scripts/upstream-bench.ps1. Compare the total rerank time, CPU time and memory first; percentiles describe the same jobs.\nAffinity modes: auto (default, unpinned), 0xMASK (Windows only), p-core and e-core (supported Intel hybrid CPUs on Windows only)."
+            "usage: shanjie-bench (probe|micro|replay|matrix) [options]\n  probe  [--data DIR] [--dll FILE] [--out FILE]\n  micro  [--model FILE] [--backend plain|onednn|int8] [--isa ...] [--threads 1|2] [--asset-mode speed|memory] [--affinity MODE] [--warmup N] [--runs N] [--out FILE]\n  replay [--data DIR] [--dataset FILE|builtin-synth] [--sentences N|all] [--rerank each|final] [--variants FILE] [--profile chat|formal] [--backend ...] [--isa ...] [--threads 1|2] [--asset-mode speed|memory] [--pred off|on|model] [--affinity MODE] [--warmup N] [--runs N] [--ref-ll FILE] [--dump-ll FILE] [--out FILE]\n  matrix [--suite quick|auto|full|isa] [--onednn-max-isa default,AVX2] [--data DIR] [--dataset FILE ...] [--sentences N|all] [--rerank each|final] [--variants FILE] [--dll FILE] [--backends onednn,rust,int8] [--base-exe FILE] [--upstream-exe FILE] [--upstream-modes memory,speed] [--affinity MODE[,MODE...]] [--threads 1,2] [--asset-mode speed,memory] [--pred off|on|model] [--out-dir DIR]\n\nDefault matrix: --asset-mode speed --threads 1,2 --backends onednn,rust,int8 --pred off --rerank each, with 24 sentences (quick, isa) or 100 (full, auto). Full and isa enumerate supported ISAs. Quick and auto use automatic dispatch.\nCells take turns running one pass each. --base-exe adds the same cells from another build, to compare code changes. --upstream-exe adds upstream's engine, built by scripts/upstream-bench.ps1. Compare the total rerank time, CPU time and memory first; percentiles describe the same jobs.\nAffinity modes: auto (default, unpinned), 0xMASK (Windows only), p-core and e-core (supported Intel hybrid CPUs on Windows only)."
                 .into(),
         ),
     }

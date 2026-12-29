@@ -82,12 +82,40 @@ fn clear_attr(ec: u32, ctx: &ITfContext, range: &ITfRange) {
     }
 }
 
-/// Clears the underline, then ends the composition; the text stays in the document.
+/// Moves a caret inside the composed text to its end. Chromium keeps only the text left of the caret when a composition ends.
+/// `at` is where this service left the caret: a caret found elsewhere was moved by the user or the app and stays.
+/// `None` accepts any position inside the text.
+pub fn caret_past_text(ec: u32, ctx: &ITfContext, range: &ITfRange, at: Option<u32>) {
+    let inside = || -> Result<bool> {
+        let mut sel = SelGuard::new();
+        let mut fetched = 0u32;
+        // SAFETY: live interfaces inside the running edit session; the out pointers are valid.
+        unsafe {
+            ctx.GetSelection(ec, TF_DEFAULT_SELECTION, &mut sel.0, &mut fetched)?;
+            let Some(caret) = sel.0[0].range.as_ref().filter(|_| fetched == 1) else { return Ok(false) };
+            if !caret.IsEmpty(ec)?.as_bool() || caret.CompareStart(ec, range, TF_ANCHOR_END)? >= 0 {
+                return Ok(false);
+            }
+            let Some(at) = at else { return Ok(caret.CompareStart(ec, range, TF_ANCHOR_START)? >= 0) };
+            let own = range.Clone()?;
+            own.Collapse(ec, TF_ANCHOR_START)?;
+            let mut moved = 0i32;
+            own.ShiftEnd(ec, i32::try_from(at).unwrap_or(i32::MAX), &mut moved, ptr::null())?;
+            Ok(caret.CompareStart(ec, &own, TF_ANCHOR_END)? == 0)
+        }
+    };
+    if inside().unwrap_or(false) {
+        let _ = caret_after(ec, ctx, range);
+    }
+}
+
+/// Clears the underline and moves the caret past the text, then ends the composition; the text stays in the document.
 pub fn end_composition(ec: u32, c: &Comp) -> Result<()> {
     // SAFETY: live interfaces.
     unsafe {
         if let Ok(range) = c.composition.GetRange() {
             clear_attr(ec, &c.ctx, &range);
+            caret_past_text(ec, &c.ctx, &range, None);
         }
         c.composition.EndComposition(ec)
     }
@@ -472,9 +500,12 @@ pub fn apply(
                 if plan.set_caret {
                     caret_at(ec, ctx, &range, out.cursor_utf16)?;
                 }
+                // Browsers repaint attributes only after a composition update or a selection change. Setting the same end sends the update.
+                if plan.attrs_only() {
+                    let _ = c.composition.ShiftEnd(ec, &range);
+                }
             }
         }
-        let _ = c;
     } else {
         let open = slot.borrow_mut().take();
         if let Some(c) = open

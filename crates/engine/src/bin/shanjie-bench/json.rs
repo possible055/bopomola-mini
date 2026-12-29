@@ -105,6 +105,10 @@ impl JsonArr {
         Self { items: Vec::new() }
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
     pub(crate) fn push_raw(&mut self, v: String) {
         self.items.push(v);
     }

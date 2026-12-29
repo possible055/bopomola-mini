@@ -1,8 +1,9 @@
 use crate::driver::cpu_ms;
 use crate::plan::Plan;
 use bopomola_config::{RegistryStore, SettingKey, Settings, SettingsStore};
+use bopomola_engine::engine::Layout;
 use bopomola_engine::eval::sha256_hex;
-use bopomola_engine::script::Script;
+use bopomola_engine::script::{Script, bench_data_sha256, bench_file_sha256};
 use bopomola_protocol::ids::IDS;
 use bopomola_winutil::{fs as winfs, token};
 use serde_json::{Map, Value, json};
@@ -11,7 +12,7 @@ use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_LIMIT_INFORMATION,
@@ -23,6 +24,7 @@ use windows::core::{HSTRING, PCWSTR};
 
 const HOST_START: Duration = Duration::from_secs(60);
 const TRACE_END: Duration = Duration::from_secs(5);
+const NO_LEARNING: &str = "BOPOMOLA_BENCH_NO_LEARNING";
 /// Upstream's host opens its pipe before it loads its data, so a host is ready once it has used no CPU time for this long.
 const HOST_IDLE: Duration = Duration::from_secs(1);
 /// Settings an arm may vary, reported apart from the settings that both arms share.
@@ -66,11 +68,12 @@ struct Arm {
     product: &'static Product,
     kit: PathBuf,
     settings: Settings,
+    learning: bool,
     build_sha256: String,
 }
 
 impl Arm {
-    fn parse(name: char, spec: &str, kit: &Path, profile: u8) -> Result<Self, String> {
+    fn parse(name: char, spec: &str, kit: &Path, profile: u8, learning: bool) -> Result<Self, String> {
         let mut settings = Settings { profile_mode: profile, debug_trace: true, ..Settings::default() };
         let mut kit = kit.to_path_buf();
         let mut mini_only = None;
@@ -92,6 +95,9 @@ impl Arm {
         }
         let product = if kit.join(UPSTREAM.host_exe).is_file() { &UPSTREAM } else { &MINI };
         if product.engine.is_some() {
+            if !learning {
+                return Err("upstream does not support disabling learning".into());
+            }
             if let Some(part) = mini_only {
                 return Err(format!("upstream has no {part:?} setting"));
             }
@@ -109,9 +115,18 @@ impl Arm {
             if !bytes.windows(mark.len()).any(|w| w == mark) {
                 return Err(format!("{} is not a benchmark build and could reach your own data", path.display()));
             }
+            if !learning
+                && file == product.host_exe
+                && !bytes.windows(NO_LEARNING.len()).any(|w| w == NO_LEARNING.as_bytes())
+            {
+                return Err(format!(
+                    "{} does not support disabling learning; rebuild the benchmark kit",
+                    path.display()
+                ));
+            }
             build.push(sha256_hex(&bytes));
         }
-        Ok(Self { name, product, kit, settings, build_sha256: sha256_hex(build.concat().as_bytes()) })
+        Ok(Self { name, product, kit, settings, learning, build_sha256: sha256_hex(build.concat().as_bytes()) })
     }
 
     fn pipe(&self, sid: &str, session: u32) -> HSTRING {
@@ -128,6 +143,38 @@ impl Arm {
             2 => "int8",
             _ => "onednn",
         }
+    }
+
+    fn profile(&self) -> &'static str {
+        if self.settings.profile_mode == 2 { "formal" } else { "chat" }
+    }
+
+    fn threads(&self) -> u32 {
+        u32::from(self.settings.rerank_thread_mode) + 1
+    }
+
+    fn asset_mode(&self) -> &'static str {
+        if self.settings.asset_mode == 0 { "memory" } else { "speed" }
+    }
+
+    fn artifacts(&self, script: &Script) -> Result<Value, String> {
+        let hash = |file: &str| bench_file_sha256(&self.kit.join(file));
+        let mut artifacts = json!({
+            "build_sha256": self.build_sha256,
+            "dataset_name": script.name,
+            "dataset_sha256": script.dataset_sha256,
+            "script_sha256": script.sha256,
+            "script_rows": script.rows.len(),
+            "tinylm_sha256": hash("data/lm/tinylm.sjtl")?,
+            "bigram_sha256": hash("data/lm/bigram.sjlm")?,
+        });
+        if self.product.engine.is_none() {
+            artifacts["data_sha256"] = bench_data_sha256(&self.kit)?.into();
+            if self.backend() == "onednn" {
+                artifacts["dnnl_sha256"] = hash("dnnl.dll")?.into();
+            }
+        }
+        Ok(artifacts)
     }
 }
 
@@ -157,9 +204,27 @@ struct Host<'a> {
     arm: &'a Arm,
     child: Child,
     trace: PathBuf,
+    previous: Vec<PathBuf>,
     /// How long the host took to load, to within the 50 ms between checks, and the CPU time it used.
     loaded: Duration,
     load_cpu_ms: f64,
+}
+
+fn trace_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut files = Vec::new();
+    match fs::read_dir(dir) {
+        Ok(entries) => {
+            for entry in entries {
+                let path = entry.map_err(|e| format!("read {}: {e}", dir.display()))?.path();
+                if path.extension().is_some_and(|ext| ext == "jsonl") {
+                    files.push(path);
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("read {}: {e}", dir.display())),
+    }
+    Ok(files)
 }
 
 impl Drop for Host<'_> {
@@ -170,7 +235,7 @@ impl Drop for Host<'_> {
 }
 
 impl<'a> Host<'a> {
-    fn start(arm: &'a Arm, user: &User, learning: bool) -> Result<Self, String> {
+    fn start(arm: &'a Arm, user: &User) -> Result<Self, String> {
         let pipe = &arm.pipe(&user.sid, user.session);
         let data = user.data.join(arm.product.data_dir);
         // SAFETY: a NUL-terminated name. Waiting does not connect.
@@ -181,7 +246,8 @@ impl<'a> Host<'a> {
         SettingKey::ALL.into_iter().try_for_each(|key| arm.write_setting(key, arm.settings.get(key)))?;
         let exe = arm.kit.join(arm.product.host_exe);
         let mut command = Command::new(&exe);
-        if learning {
+        if arm.learning {
+            command.env_remove(NO_LEARNING);
             let dir = data.join("learning");
             match fs::remove_dir_all(&dir) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
@@ -190,14 +256,16 @@ impl<'a> Host<'a> {
                 _ => {}
             }
         } else {
-            command.env("BOPOMOLA_BENCH_NO_LEARNING", "1");
+            command.env(NO_LEARNING, "1");
         }
+        let trace = data.join("debug");
+        let previous = if arm.settings.debug_trace { trace_files(&trace)? } else { Vec::new() };
         let child = command
             .arg("--resident")
             .creation_flags(CREATE_NO_WINDOW.0)
             .spawn()
             .map_err(|e| format!("start {}: {e}", exe.display()))?;
-        let mut host = Self { arm, child, trace: data.join("debug"), loaded: Duration::ZERO, load_cpu_ms: 0.0 };
+        let mut host = Self { arm, child, trace, previous, loaded: Duration::ZERO, load_cpu_ms: 0.0 };
         let start = Instant::now();
         while !listening(50) {
             if let Some(status) = host.child.try_wait().map_err(|e| format!("host: {e}"))? {
@@ -233,18 +301,27 @@ impl<'a> Host<'a> {
         let mark = format!("-pid{}-", self.child.id());
         let start = Instant::now();
         loop {
-            let mut files: Vec<PathBuf> = fs::read_dir(&self.trace)
-                .map_err(|e| format!("read {}: {e}", self.trace.display()))?
-                .filter_map(|entry| Some(entry.ok()?.path()))
-                .filter(|path| path.to_string_lossy().contains(&mark))
-                .collect();
-            files.sort();
-            let ended = files.last().is_some_and(|last| {
-                fs::read_to_string(last)
-                    .is_ok_and(|text| text.lines().next_back().is_some_and(|l| l.contains("\"session_end\"")))
+            let mut files = trace_files(&self.trace)?;
+            files.retain(|path| {
+                !self.previous.contains(path)
+                    && path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|name| name.starts_with("trace-") && name.contains(&mark))
             });
-            if ended {
-                return Ok(files);
+            files.sort();
+            if let Some(last) = files.last() {
+                let text = fs::read_to_string(last).map_err(|e| format!("read {}: {e}", last.display()))?;
+                if text.lines().rev().take(2).any(|line| line.contains("\"session_end\"")) {
+                    let base = last.file_stem().and_then(|s| s.to_str()).and_then(|s| s.rsplit_once('-'));
+                    let (stem, _) = base.ok_or("invalid trace file name")?;
+                    for (i, file) in files.iter().enumerate() {
+                        if file != &self.trace.join(format!("{stem}-{i:03}.jsonl")) {
+                            return Err("missing or mixed host trace parts".into());
+                        }
+                    }
+                    return Ok(files);
+                }
             }
             if start.elapsed() > TRACE_END {
                 return Err("the host did not finish its trace".into());
@@ -283,7 +360,6 @@ fn current_user() -> Result<User, String> {
 
 pub fn continuous(args: &[String]) -> Result<(), String> {
     use bopomola_config::SimplifiedContextMode;
-    use bopomola_engine::engine::Layout;
     let [layout, profile, output, interval, options @ ..] = args else {
         return Err("continuous requires layout, profile, output and interval in milliseconds".into());
     };
@@ -318,7 +394,7 @@ pub fn continuous(args: &[String]) -> Result<(), String> {
     };
     let ms = interval.parse::<u64>().ok().filter(|n| (20..=10_000).contains(n)).ok_or("invalid interval")?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut arm = Arm::parse('a', "backend=int8", exe.parent().ok_or("no kit")?, mode)?;
+    let mut arm = Arm::parse('a', "backend=int8", exe.parent().ok_or("no kit")?, mode, false)?;
     if context_mode != SimplifiedContextMode::Off && !simplified {
         return Err("context normalization requires simplified or regional output".into());
     }
@@ -333,7 +409,7 @@ pub fn continuous(args: &[String]) -> Result<(), String> {
     arm.settings.simplified_context_mode = context_mode;
     let user = current_user()?;
     end_children_with_this_process().map_err(|e| format!("job: {e}"))?;
-    let host = Host::start(&arm, &user, false)?;
+    let host = Host::start(&arm, &user)?;
     let typed = crate::driver::type_continuous(&arm.kit.join(IDS.tip_dll), layout, &arm.settings, ms);
     let traces = host.finish()?;
     let (mut summary, context_starts) = typed?;
@@ -396,15 +472,151 @@ pub fn continuous(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn run_cell(arm: &Arm, plan: &Plan, script: &Script, user: &User, out: &Path) -> Result<(), String> {
-    let host = Host::start(arm, user, true)?;
+fn verify_trace(files: &[PathBuf], pid: u32, arm: &Arm, run: &Run) -> Result<(Value, usize), String> {
+    let settings = &arm.settings;
+    let expected = json!({
+        "pid": pid,
+        "backend": arm.backend(),
+        "threads": arm.threads(),
+        "asset_mode": format!("{}_first", arm.asset_mode()),
+        "layout": settings.layout,
+        "packs_mask": settings.packs_mask(),
+        "prediction": settings.prediction,
+        "rerank": settings.rerank,
+        "rerank_level": settings.rerank_level,
+        "profile_mode": settings.profile_mode,
+        "english": settings.english,
+    });
+    let mut session = Value::Null;
+    let mut owner = None;
+    let mut output_verified = false;
+    let (mut count, mut row, mut key, mut ended) = (0, 0, 0, false);
+    for file in files {
+        let text = fs::read_to_string(file).map_err(|e| format!("read {}: {e}", file.display()))?;
+        if text.is_empty() || !text.ends_with('\n') {
+            return Err("empty or truncated host trace".into());
+        }
+        for line in text.lines() {
+            let event: Value = serde_json::from_str(line).map_err(|_| "invalid host trace JSON")?;
+            let kind = event["ev"].as_str().ok_or("missing host event type")?;
+            if event["ts_us"].as_u64().is_none()
+                || (count == 0) != (kind == "session_start")
+                || (ended && kind != "resource_sample")
+            {
+                return Err("incomplete or mixed host trace".into());
+            }
+            if event.get("dropped_events").is_some_and(|n| n != 0) {
+                return Err("host dropped trace events".into());
+            }
+            if matches!(kind, "key" | "rerank_job" | "pred_job") {
+                let pair = (
+                    event["conn"].as_u64().ok_or("missing trace connection")?,
+                    event["ctx"].as_u64().ok_or("missing trace context")?,
+                );
+                if *owner.get_or_insert(pair) != pair {
+                    return Err("mixed connections or contexts in typing trace".into());
+                }
+            }
+            count += 1;
+            match kind {
+                "session_start" => {
+                    for (name, value) in expected.as_object().unwrap() {
+                        if event[name] != *value {
+                            return Err(format!("host {name} mismatch: requested {value}, got {}", event[name]));
+                        }
+                    }
+                    let isa = event["active_isa"].as_str().ok_or("missing active ISA")?;
+                    if !matches!(
+                        (arm.backend(), isa),
+                        ("plain", "scalar" | "avx2" | "avx512")
+                            | ("int8", "avx2-int8" | "avxvnni" | "avx512vnni")
+                            | ("onednn", "onednn")
+                    ) {
+                        return Err("host reported an incompatible active ISA".into());
+                    }
+                    session = event;
+                }
+                "bench_output" => {
+                    if event["simplified"] != settings.simplified_output
+                        || event["regional"] != settings.simplified_phrases
+                        || event["context_mode"] != "off"
+                        || event["context_entries"] != 0
+                    {
+                        return Err("host output mode differs from the typing script".into());
+                    }
+                    output_verified = true;
+                }
+                "key" => {
+                    key += 1;
+                    let length = run.lengths.get(row).ok_or("unexpected key after the typing script")?;
+                    let commit = event["commit_utf16"].as_u64().ok_or("missing host commit length")? > 0;
+                    if (row == 0 || run.script.rows[row - 1].ctx.is_empty()) && event["left_ctx_len"] != 0 {
+                        return Err(format!("unexpected left context in typing sentence {row}"));
+                    }
+                    if event["handled"] != true
+                        || event["core_error"] != false
+                        || event["profile"] != arm.profile()
+                        || !event["should_wait_rerank"].is_boolean()
+                        || !event["wait_rerank_timed_out"].is_boolean()
+                        || commit != (key == *length)
+                        || (commit && event["composing"] != false)
+                    {
+                        return Err(format!("host key or commit does not match typing sentence {row}"));
+                    }
+                    if commit {
+                        row += 1;
+                        key = 0;
+                    }
+                }
+                "rerank_job"
+                    if event["dur_us"].as_u64().is_none()
+                        || !matches!(
+                            event["outcome"].as_str(),
+                            Some("done_kept" | "done_stale_dropped" | "cancelled")
+                        ) =>
+                {
+                    return Err("invalid host rerank job".into());
+                }
+                "session_end" => {
+                    if event["dropped_events"] != 0 {
+                        return Err("missing host trace drop count".into());
+                    }
+                    ended = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    if settings.simplified_output && !output_verified {
+        return Err("host did not confirm simplified output; rebuild the benchmark kit".into());
+    }
+    if !ended || row != run.lengths.len() || key != 0 {
+        return Err("incomplete host trace or missing keys".into());
+    }
+    Ok((session, count))
+}
+
+struct Run {
+    plan: Plan,
+    script: Script,
+    user: User,
+    lengths: Vec<usize>,
+    device: String,
+    id: String,
+    rounds: usize,
+    arm_count: usize,
+}
+
+fn run_cell(arm: &Arm, run: &Run, artifacts: &Value, order: usize, out: &Path) -> Result<(), String> {
+    let host = Host::start(arm, &run.user)?;
+    let pid = host.child.id();
     let typed = out.with_extension("typed.tmp");
     let status = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
         .arg("drive")
-        .args(plan.args())
+        .args(run.plan.args())
         .arg("--dll")
         .arg(arm.kit.join(arm.product.tip_dll))
-        .args(["--clsid", &arm.product.clsid.to_string(), "--host-pid", &host.child.id().to_string(), "--out"])
+        .args(["--clsid", &arm.product.clsid.to_string(), "--host-pid", &pid.to_string(), "--out"])
         .arg(&typed)
         .status()
         .map_err(|e| format!("start typing: {e}"))?;
@@ -417,6 +629,11 @@ fn run_cell(arm: &Arm, plan: &Plan, script: &Script, user: &User, out: &Path) ->
     let measured: Value = serde_json::from_str(&text).map_err(|e| format!("typing result: {e}"))?;
     fs::remove_file(&typed).map_err(|e| format!("remove {}: {e}", typed.display()))?;
 
+    if measured["script_sha256"] != artifacts["script_sha256"] {
+        return Err("typing script changed during the run".into());
+    }
+    let (session, events) =
+        if arm.settings.debug_trace { verify_trace(&traces, pid, arm, run)? } else { (Value::Null, 0) };
     let mut trace_names = Vec::new();
     for (i, file) in traces.iter().enumerate() {
         let copy = out.with_extension(format!("trace-{i:03}.jsonl"));
@@ -428,36 +645,43 @@ fn run_cell(arm: &Arm, plan: &Plan, script: &Script, user: &User, out: &Path) ->
         .filter(|key| !FACTORS.contains(key))
         .map(|key| (key.reg_name().to_string(), arm.settings.get(key).into()))
         .collect();
-    let model = |file: &str| fs::read(arm.kit.join("data/lm").join(file)).map(|b| sha256_hex(&b)).ok();
     let brand = cpu_brand();
+    let mini = arm.product.engine.is_none();
+    let pinyin = run.script.layout == Layout::Pinyin;
     let doc = json!({
-        "schema_version": 3,
+        "schema_version": 4,
         "kind": "typing_session",
         "measurement": "application",
+        "run_id": run.id,
+        "order": order,
+        "round": (order - 1) / run.arm_count + 1,
+        "rounds": run.rounds,
+        "arm_count": run.arm_count,
         "arm": arm.name.to_string(),
-        "host": {"cpu_brand": brand, "cpu_slug": brand},
-        "artifacts": {
-            "build_sha256": arm.build_sha256,
-            "dataset_name": script.name,
-            "dataset_sha256": script.dataset_sha256,
-            "script_sha256": script.sha256,
-            "script_rows": script.rows.len(),
-            "tinylm_sha256": model("tinylm.sjtl"),
-            "bigram_sha256": model("bigram.sjlm"),
-        },
+        "host": {"cpu_brand": brand, "cpu_slug": brand, "device_id": run.device, "pid": pid},
+        "artifacts": artifacts,
         "config": {
             "engine": arm.product.engine,
-            "backend": arm.backend(),
-            "threads": u32::from(arm.settings.rerank_thread_mode) + 1,
-            "asset_mode": if arm.settings.asset_mode == 0 { "memory" } else { "speed" },
-            "profile": if arm.settings.profile_mode == 2 { "formal" } else { "chat" },
+            "requested_backend": mini.then(|| arm.backend()),
+            "requested_threads": mini.then(|| arm.threads()),
+            "backend": session["backend"],
+            "active_isa": session["active_isa"],
+            "threads": session["threads"],
+            "asset_mode": arm.asset_mode(),
+            "profile": arm.profile(),
+            "layout": if pinyin { "pinyin" } else { "zhuyin" },
+            "script": if pinyin { "zh-Hans" } else { "zh-Hant" },
+            "learning": if arm.learning { "fresh" } else { "off" },
+            "packs": arm.settings.packs_mask(),
             "pred": if arm.settings.prediction { "on" } else { "off" },
             "rerank_mode": "each",
-            "pace": plan.pace(),
+            "pace": run.plan.pace(run.script.layout),
+            "warmup_keys": run.lengths[0],
             "settings": settings,
         },
         "host_load": host_load,
         "typed": measured,
+        "trace_events": events,
         "traces": trace_names,
     });
     let text = serde_json::to_string(&doc).map_err(|e| e.to_string())?;
@@ -465,8 +689,14 @@ fn run_cell(arm: &Arm, plan: &Plan, script: &Script, user: &User, out: &Path) ->
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
+    for name in ["ONEDNN_MAX_CPU_ISA", "DNNL_MAX_CPU_ISA"] {
+        if std::env::var_os(name).is_some_and(|v| !v.is_empty()) {
+            return Err(format!("remove {name} before measuring automatic typing dispatch"));
+        }
+    }
     let mut plan = Plan { dataset: PathBuf::new(), sentences: Some(24), interval_ms: 240, seed: 1 };
     let mut specs = vec![String::new()];
+    let mut learning = None;
     let (mut rounds, mut profile, mut out) = (2usize, 1u8, None);
     let mut it = args.iter();
     while let Some(name) = it.next() {
@@ -475,6 +705,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--a" => specs[0] = value.clone(),
             "--b" => specs.push(value.clone()),
             "--rounds" => rounds = value.parse().ok().filter(|&n| n > 0).ok_or("invalid --rounds")?,
+            "--learning" => {
+                learning = Some(match value.as_str() {
+                    "off" => false,
+                    "fresh" => true,
+                    _ => return Err("expected --learning off or fresh".into()),
+                });
+            }
             "--profile" => {
                 profile = match value.as_str() {
                     "chat" => 1,
@@ -489,6 +726,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     let out = out.ok_or("missing --out")?;
     let script = plan.script()?;
+    let lengths = plan.schedule(&script)?.iter().map(|sentence| sentence.keys.len()).collect();
+    let pinyin = script.layout == Layout::Pinyin;
+    let learning = learning.unwrap_or(!pinyin);
     let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     let kit = exe.parent().ok_or("this program has no folder")?;
     if specs.len() > 26 {
@@ -496,15 +736,26 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     let mut arms = ('a'..='z')
         .zip(&specs)
-        .map(|(name, spec)| Arm::parse(name, spec, kit, profile))
+        .map(|(name, spec)| Arm::parse(name, spec, kit, profile, learning))
         .collect::<Result<Vec<_>, _>>()?;
+    for arm in &mut arms {
+        if pinyin {
+            if arm.product.engine.is_some() {
+                return Err("zh-Hans Pinyin requires a Mini benchmark kit".into());
+            }
+            crate::simplified::SimplifiedConverter::load_from_install_dir(&arm.kit)
+                .map_err(|_| format!("missing or invalid simplified conversion tables in {}", arm.kit.display()))?;
+        }
+        arm.settings.layout = script.layout as u8;
+        arm.settings.simplified_output = pinyin;
+    }
     // Upstream has no such trace, and writing one would slow only the Mini runs.
     if arms.iter().any(|arm| arm.product.engine.is_some()) {
         arms.iter_mut().for_each(|arm| arm.settings.debug_trace = false);
     }
     let user = current_user()?;
     fs::create_dir_all(&out).map_err(|e| format!("create {}: {e}", out.display()))?;
-    if fs::read_dir(&out).is_ok_and(|mut dir| dir.next().is_some()) {
+    if fs::read_dir(&out).map_err(|e| format!("read {}: {e}", out.display()))?.next().is_some() {
         return Err(format!("{} is not empty", out.display()));
     }
     end_children_with_this_process().map_err(|e| format!("job: {e}"))?;
@@ -512,19 +763,27 @@ pub fn run(args: &[String]) -> Result<(), String> {
     // The first INT8 start builds a cache, which would count towards that host's memory.
     if let Some(arm) = arms.iter().find(|arm| arm.backend() == "int8") {
         eprintln!("[typing] preparing the int8 cache");
-        drop(Host::start(arm, &user, true)?);
+        drop(Host::start(arm, &user)?);
     }
-    let total = rounds * arms.len();
+    let total = rounds.checked_mul(arms.len()).ok_or("too many rounds")?;
+    let mut cases = arms.iter().map(|arm| arm.artifacts(&script).map(|a| (arm, a))).collect::<Result<Vec<_>, _>>()?;
+    let device = std::env::var("COMPUTERNAME").map_err(|e| format!("COMPUTERNAME: {e}"))?;
+    if device.trim().is_empty() {
+        return Err("empty COMPUTERNAME".into());
+    }
+    let start = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?;
+    let id = format!("{}-{}", start.as_millis(), std::process::id());
+    let run = Run { plan, script, user, lengths, device, id, rounds, arm_count: arms.len() };
     let mut done = 0;
     for round in 0..rounds {
         if round > 0 {
-            arms.reverse();
+            cases.reverse();
         }
-        for arm in &arms {
+        for (arm, artifacts) in &cases {
             done += 1;
-            eprintln!("[typing] {done}/{total}: {} ({} sentences)", arm.name, script.rows.len());
+            eprintln!("[typing] {done}/{total}: {} ({} sentences)", arm.name, run.script.rows.len());
             let file = out.join(format!("cell-{done:02}-{}.json", arm.name));
-            run_cell(arm, &plan, &script, &user, &file)?;
+            run_cell(arm, &run, artifacts, done, &file)?;
         }
     }
     Ok(())

@@ -14,13 +14,15 @@ fn main() {
         Some("drive") => driver::drive(&args[1..]),
         _ => Err(concat!(
             "usage: typing-bench run --dataset FILE --out DIR [--a SPEC] [--b SPEC]... [--sentences N] [--rounds N]\n",
-            "         [--interval-ms N] [--seed N] [--profile chat|formal]\n",
+            "         [--interval-ms N] [--seed N] [--profile chat|formal] [--learning off|fresh]\n",
             "       typing-bench continuous standard|eten|pinyin|shuangpin chat|formal traditional|simplified|regional INTERVAL_MS [off|C|D|E]\n",
+            "  Zhuyin uses traditional output and Enter; zh-Hans Pinyin TSV uses simplified output and Space.\n",
+            "  Learning defaults to fresh per host for Zhuyin and off for Pinyin. Upstream supports only Zhuyin and fresh.\n",
             "  SPEC is a comma-separated list of backend=onednn|rust|int8, threads=1|2, asset=speed|memory and kit=DIR.\n",
             "  Anything left out keeps the product default, and kit defaults to this program's folder.\n",
             "  A kit from scripts/upstream-bench.ps1 runs upstream, which takes only asset=.\n",
             "  Each --b adds another build or setting to compare with A, named B, C and so on. The order is A B C, then\n",
-            "  C B A, and so on, with a new host and empty learning data for each.",
+            "  C B A, and so on, with a new host for each.",
         )
         .to_string()),
     };

@@ -334,7 +334,7 @@ impl Editor {
 }
 
 struct Typed {
-    /// `[late, handled, text, settled, window, window settled]` for each key and Enter, in microseconds, with null for
+    /// `[late, handled, text, settled, window, window settled]` for each key including commit, in microseconds, with null for
     /// what the key did not change. `late` runs from the due time to the start of the key; the others run from the
     /// start of the key. `text` and `window` are the first change, `settled` and `window settled` the last.
     keys: Vec<Value>,
@@ -375,7 +375,7 @@ fn type_sentence(editor: &Editor, pump: &Pump, sentence: &Sentence) -> Result<Ty
     let text = editor.text()?;
     let committed = text.strip_prefix(&sentence.left).ok_or("the text before the sentence changed")?.to_string();
     if committed.is_empty() {
-        return Err("Enter committed no text".into());
+        return Err("the text service committed no text".into());
     }
     Ok(Typed { keys, committed })
 }
@@ -551,6 +551,7 @@ pub fn drive(args: &[String]) -> Result<(), String> {
     working_sets.sort_unstable();
     let memory = memory(host.0)?;
     let result = json!({
+        "script_sha256": script.sha256,
         "wall_ms": wall.as_secs_f64() * 1e3,
         "host_cpu_ms": cpu_ms(host.0)? - cpu.0,
         "app_cpu_ms": cpu_ms(app)? - cpu.1,

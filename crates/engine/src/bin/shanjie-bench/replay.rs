@@ -1,3 +1,7 @@
+#[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../../../../../apps/host/src/simplified.rs"]
+mod simplified;
 mod verification;
 
 use crate::cpu::{AffinitySpec, HostInfo, configure_process, sample_mem};
@@ -57,7 +61,7 @@ impl PredMode {
 enum RerankMode {
     /// After every key that leaves a job, as the host does.
     Each,
-    /// Once per sentence, before Enter.
+    /// Once per sentence, before committing.
     Final,
 }
 
@@ -80,11 +84,18 @@ impl RerankMode {
 
 #[derive(Clone, Copy)]
 struct Work {
+    layout: Layout,
     pred: PredMode,
     rerank: RerankMode,
 }
 
-fn load_script(spec: &str, sentences: Option<usize>) -> Result<Script, String> {
+impl Work {
+    fn commit_key(self) -> Key {
+        Key::new(if self.layout == Layout::Pinyin { KeyKind::Space } else { KeyKind::Enter })
+    }
+}
+
+pub(crate) fn load_script(spec: &str, sentences: Option<usize>) -> Result<Script, String> {
     if spec != "builtin-synth" {
         return Script::load(Path::new(spec), sentences);
     }
@@ -291,15 +302,15 @@ impl Record<'_> {
         Ok(())
     }
 
-    fn predict(&mut self, eng: &mut Engine, pred_mode: PredMode) -> Result<(), String> {
+    fn predict(&mut self, eng: &mut Engine, pred_mode: PredMode, event: usize) -> Result<(), String> {
         if pred_mode != PredMode::Off
             && let Some(job) = eng.take_pred_job()
         {
             let start = self.start();
             let result = job.run();
-            if let (Self::Timed(timings, _), Some(start)) = (&mut *self, start) {
+            if let (Self::Timed(timings, row), Some(start)) = (&mut *self, start) {
                 timings.pred_us.push(start.elapsed().as_micros() as u64);
-                timings.pred_model_scored += u64::from(result.model_scored());
+                timings.pred_at.push((*row, event, result.model_scored()));
             }
             if let Some(output) = eng.apply_pred_job(result).map_err(|e| format!("apply_pred: {e:?}"))? {
                 self.output(b'P', &output);
@@ -312,36 +323,46 @@ impl Record<'_> {
 fn compose_row(
     eng: &mut Engine,
     ctx: &str,
-    syls: impl IntoIterator<Item = impl AsRef<str>>,
+    keys: Vec<char>,
     work: Work,
     record: &mut Record<'_>,
 ) -> Result<(), String> {
     let _ = eng.reset(ResetMode::Discard);
     eng.set_left_context(ctx);
-    let keys = script::keys(syls)?;
     let last = keys.len() - 1;
     for (event, key) in keys.into_iter().enumerate() {
         record.key(eng, if key == ' ' { Key::new(KeyKind::Space) } else { Key::ch(key, 0) }, b'K')?;
         if work.rerank == RerankMode::Each || event == last {
             record.rerank(eng, event)?;
         }
-        record.predict(eng, work.pred)?;
+        record.predict(eng, work.pred, event)?;
     }
     Ok(())
 }
 
 fn commit_row(eng: &mut Engine, row: &Row, work: Work, record: &mut Record<'_>) -> Result<(), String> {
-    compose_row(eng, &row.ctx, &row.syls, work, record)?;
-    record.key(eng, Key::new(KeyKind::Enter), b'E')
+    compose_row(eng, &row.ctx, row.keys(work.layout)?, work, record)?;
+    if work.layout == Layout::Pinyin
+        && matches!(record, Record::Verify(..))
+        && eng.current_output().preedit != row.syls[0]
+    {
+        return Err("Pinyin input was not fully accepted".into());
+    }
+    record.key(eng, work.commit_key(), if work.layout == Layout::Pinyin { b'S' } else { b'E' })
 }
 
 fn candidate_cases(eng: &mut Engine, work: Work) -> Result<Vec<CandidateCase>, String> {
-    const CASES: [&str; 2] = ["ㄋㄧˇ ㄏㄠˇ", "ㄐㄧㄣ ㄊㄧㄢ ㄊㄧㄢ ㄑㄧˋ"];
+    const CASES: [(&str, &str); 2] = [("ㄋㄧˇ ㄏㄠˇ", "nihao"), ("ㄐㄧㄣ ㄊㄧㄢ ㄊㄧㄢ ㄑㄧˋ", "jintiantianqi")];
     let mut cases = Vec::with_capacity(CASES.len());
-    for (index, syllables) in CASES.into_iter().enumerate() {
+    for (index, (syllables, pinyin)) in CASES.into_iter().enumerate() {
         let case = index + 1;
-        compose_row(eng, "", syllables.split_whitespace(), work, &mut Record::Warmup)?;
-        let opened = eng.key(Key::new(KeyKind::Down)).map_err(|e| format!("candidate window: {e:?}"))?;
+        let opened = if work.layout == Layout::Pinyin {
+            compose_row(eng, "", pinyin.chars().collect(), work, &mut Record::Warmup)?;
+            eng.current_output()
+        } else {
+            compose_row(eng, "", script::keys(syllables.split_whitespace())?, work, &mut Record::Warmup)?;
+            eng.key(Key::new(KeyKind::Down)).map_err(|e| format!("candidate window: {e:?}"))?
+        };
         if opened.selected.is_none() || opened.candidates.len() < 2 {
             return Err(format!("candidate case {case}: expected an open list with at least two candidates"));
         }
@@ -351,7 +372,7 @@ fn candidate_cases(eng: &mut Engine, work: Work) -> Result<Vec<CandidateCase>, S
         }
         let mut commit = selected.commit;
         if !selected.preedit.is_empty() {
-            let output = eng.key(Key::new(KeyKind::Enter)).map_err(|e| format!("candidate commit: {e:?}"))?;
+            let output = eng.key(work.commit_key()).map_err(|e| format!("candidate commit: {e:?}"))?;
             commit.push_str(&output.commit);
         }
         if commit.is_empty() {
@@ -368,7 +389,19 @@ fn verify_replay(
     work: Work,
     workload: [u8; 32],
     lenient: Option<&Lenient>,
+    data_root: &Path,
 ) -> Result<(RefSnapshot, JsonObj, TraceAgg), String> {
+    #[cfg(windows)]
+    let converter = if work.layout == Layout::Pinyin {
+        Some(simplified::SimplifiedConverter::load_from_install_dir(data_root).map_err(|err| match err {
+            simplified::LoadError::Io => "cannot read Simplified output tables in data/opencc",
+            simplified::LoadError::InvalidTable => "invalid Simplified output tables in data/opencc",
+        })?)
+    } else {
+        None
+    };
+    #[cfg(not(windows))]
+    let _ = data_root;
     let mut trace = TraceAgg::default();
     let mut scores = Scores::new(lenient);
     let mut ref_rows = Vec::with_capacity(rows.len());
@@ -377,6 +410,10 @@ fn verify_replay(
         for row in rows {
             let mut capture = RowCapture::default();
             commit_row(eng, row, work, &mut Record::Verify(&mut capture, &mut trace))?;
+            #[cfg(windows)]
+            if let Some(converter) = &converter {
+                capture.commit = converter.convert(&capture.commit);
+            }
             scores.observe(&capture.commit, &row.gold);
             ref_rows.push(RefRow {
                 output: sha256(&capture.output),
@@ -457,7 +494,6 @@ pub(crate) fn run_replay(args: &[String]) -> Result<(), String> {
     if stepped && out_path.is_none() {
         return Err("--stepped needs --out".into());
     }
-    let work = Work { pred: pred_mode, rerank };
     let dll_path = dll_path.unwrap_or_else(|| default_dll_path(&data_root));
     let packs_mask = match packs_name.as_str() {
         "default" => DEFAULT_PACKS,
@@ -467,21 +503,41 @@ pub(crate) fn run_replay(args: &[String]) -> Result<(), String> {
     };
 
     let script = load_script(&dataset_spec, sentences)?;
+    let (layout_name, output_script) = match script.layout {
+        Layout::Standard => ("zhuyin", "zh-Hant"),
+        #[cfg(windows)]
+        Layout::Pinyin => ("pinyin", "zh-Hans"),
+        #[cfg(not(windows))]
+        Layout::Pinyin => return Err("Simplified Pinyin replay requires the Windows host converter".into()),
+        _ => return Err("unsupported benchmark layout".into()),
+    };
+    let work = Work { layout: script.layout, pred: pred_mode, rerank };
     let rows = &script.rows;
+    let onednn_max_isa = backend.onednn_max_isa()?;
     let host = HostInfo::detect();
     let applied_aff = configure_process(&host, affinity, threads_count(threads))?;
 
     let t_load = Instant::now();
     let request = backend.to_request(&dll_path, cache_dir.as_deref());
     let assets = Assets::load_with_bench_options(&data_root, asset_mode, request, isa, threads)
-        .map_err(|e| format!("Assets load failed: {e}"))?;
+        .map_err(|e| format!("Assets load failed for {}/{}: {e}", backend.as_str(), isa.as_str()))?;
     let load_ms = t_load.elapsed().as_secs_f64() * 1e3;
+    if assets.rerank_threads() != Some(threads) {
+        return Err("requested rerank thread count is unavailable".into());
+    }
     let mem_after_load = sample_mem();
 
     let live = live_cfg(profile, pred_mode != PredMode::Off);
-    let mut eng = Engine::from_assets(&assets, &BuildConfig::new(Layout::Standard, packs_mask), &live)
-        .map_err(|e| format!("Engine::from_assets failed: {e:?}"))?;
-    eng.set_pred_model(pred_mode == PredMode::Model);
+    let build = BuildConfig::new(script.layout, packs_mask);
+    let new_engine = || {
+        let mut eng =
+            Engine::from_assets(&assets, &build, &live).map_err(|e| format!("Engine::from_assets failed: {e:?}"))?;
+        eng.set_learning(false);
+        eng.set_learning_read(false);
+        eng.set_pred_model(pred_mode == PredMode::Model);
+        Ok::<_, String>(eng)
+    };
+    let mut eng = new_engine()?;
 
     set_debug_trace_enabled(false);
     for _ in 0..warmup {
@@ -490,11 +546,15 @@ pub(crate) fn run_replay(args: &[String]) -> Result<(), String> {
         }
     }
 
-    let passes = measure_passes(runs, stepped, |pass| {
-        rows.iter()
-            .enumerate()
-            .try_for_each(|(index, row)| commit_row(&mut eng, row, work, &mut Record::Timed(&mut *pass, index)))
-    })?;
+    let passes = if runs == 0 {
+        Vec::new()
+    } else {
+        measure_passes(runs, stepped, |pass| {
+            rows.iter()
+                .enumerate()
+                .try_for_each(|(index, row)| commit_row(&mut eng, row, work, &mut Record::Timed(&mut *pass, index)))
+        })?
+    };
     let memory = Memory::sample(mem_after_load, || eng.trim_memory());
     drop(eng);
     wait_for_turn(stepped)?;
@@ -511,34 +571,37 @@ pub(crate) fn run_replay(args: &[String]) -> Result<(), String> {
         format!("{}|{profile_name}|{packs_mask}|{}|{}", script.sha256, pred_mode.as_str(), rerank.as_str()).as_bytes(),
     );
     let ref_snap = ref_ll_path.as_deref().map(|path| RefSnapshot::read(path, workload)).transpose()?;
-    let mut eng = Engine::from_assets(&assets, &BuildConfig::new(Layout::Standard, packs_mask), &live)
-        .map_err(|e| format!("verification Engine::from_assets failed: {e:?}"))?;
-    eng.set_pred_model(pred_mode == PredMode::Model);
-    let (snap, accuracy, trace) = verify_replay(&mut eng, rows, work, workload, variants.as_ref())?;
+    let mut eng = new_engine()?;
+    let (snap, accuracy, trace) = verify_replay(&mut eng, rows, work, workload, variants.as_ref(), &data_root)?;
+    if let Some(pass) = passes.first()
+        && !snap.rerank_positions().eq(pass.rerank_at.iter().copied())
+    {
+        return Err("verification and measured passes ran different reranking jobs".into());
+    }
     if let Some(dump_p) = &dump_ll_path {
         snap.write(dump_p)?;
     }
     let correctness = compare_correctness(&snap, ref_snap.as_ref());
 
-    let onednn_max_isa = std::env::var("ONEDNN_MAX_CPU_ISA").ok().filter(|s| !s.is_empty());
     let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     let artifacts = JsonObj::new()
-        .opt_str("build_sha256", file_sha256_opt(&exe).as_deref())
+        .str("build_sha256", &script::bench_file_sha256(&exe)?)
+        .str("data_sha256", &script::bench_data_sha256(&data_root)?)
         .str("dataset_name", &script.name)
         .str("dataset_sha256", &script.dataset_sha256)
         .usize("dataset_rows", script.dataset_rows)
         .str("script_sha256", &script.sha256)
         .usize("script_rows", rows.len())
         .opt_str("variants_sha256", variants_sha.as_deref())
-        .opt_str("tinylm_sha256", file_sha256_opt(&data_root.join("data/lm/tinylm.sjtl")).as_deref())
-        .opt_str("bigram_sha256", file_sha256_opt(&data_root.join("data/lm/bigram.sjlm")).as_deref())
+        .str("tinylm_sha256", &script::bench_file_sha256(&data_root.join("data/lm/tinylm.sjtl"))?)
+        .str("bigram_sha256", &script::bench_file_sha256(&data_root.join("data/lm/bigram.sjlm"))?)
         .opt_str("lexicon_sha256", file_sha256_opt(&data_root.join("data/lexicon/lexicon-core.sjlx")).as_deref())
-        .opt_str(
-            "dnnl_sha256",
-            (backend == BackendKind::OneDnn).then(|| file_sha256_opt(&dll_path)).flatten().as_deref(),
-        );
+        .opt_str("dnnl_sha256", backend.dll_sha256(&dll_path)?.as_deref());
 
     let config = JsonObj::new()
+        .str("layout", layout_name)
+        .str("script", output_script)
+        .str("learning", "off")
         .str("backend", backend.as_str())
         .str("requested_isa", isa.as_str())
         .str("active_isa", assets.active_isa_name())

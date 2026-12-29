@@ -142,3 +142,13 @@ Required attributions under Section 1(3) of each dictionary's Public License Not
 
 - `中華民國教育部（Ministry of Education, R.O.C.）。《重編國語辭典修訂本》（版本編號：dict_revised_2015_20260625）網址：http://dict.revised.moe.edu.tw/`
 - `中華民國教育部（Ministry of Education, R.O.C.）。《國語辭典簡編本》（版本編號：dict_concised_2014_20260929）網址：http://dict.concised.moe.edu.tw/`
+
+## 7. Benchmark Datasets (`eval/bench/`)
+
+Frozen benchmark datasets tracked in the repository for reproducible cross-device and cross-version testing (`scripts/pack-bench.ps1` and `scripts/typing-bench.ps1`). Checksums are verified against `eval/bench/SHA256SUMS` (`Apache-2.0`). None of these files are shipped in `dist/` or release installers.
+
+| Path | Description and Sources | License | Shipped |
+| --- | --- | --- | --- |
+| `eval/bench/suite-v1/dev302.txt`, `typing76.txt`, `probe.txt` | Upstream BopoMola project-authored development, typing, and tone-sandhi probe sentence sets (`suite-v1`). | `CC0-1.0` | Repo / bench kit only |
+| `eval/bench/suite-v1/variants.tsv` | Lenient evaluation variant pairs (`也作／亦作` headword pairs from MOE Revised Dictionary via `g0v/moedict-data` `dict-revised`, commit `a6dc997`); contains unmodified dictionary headword strings only (no definitions). Evaluation use only; see §6.3 and [`MOE-dict-revised-terms.txt`](MOE-dict-revised-terms.txt). | `CC-BY-ND-3.0-TW` | Repo / bench kit only |
+| `eval/bench/suite-v2/fw.txt`, `user-reported.txt` | Upstream BopoMola project-authored function-word sentences and user-contributed typo sentences (`suite-v2`). | `CC0-1.0` | Repo / bench kit only |

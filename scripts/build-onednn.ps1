@@ -1,10 +1,10 @@
 #requires -Version 7.0
 <#
 .SYNOPSIS
-    Builds or stages the slim static-CRT oneDNN v3.14.2 x64 DLL (Option B) into data\onednn\dnnl.dll.
+    Builds the product DLL or a separate benchmark DLL with both AVX2 and AVX-512 kernels.
 .DESCRIPTION
     Downloads and verifies oneDNN v3.14.2 source tarball against its pinned SHA-256, compiles a
-    minimal sequential AVX2 inference MATMUL DLL with static MSVC CRT (/MT) so no VC++ or OpenMP
+    minimal sequential inference MATMUL DLL with static MSVC CRT (/MT) so no VC++ or OpenMP
     redistributable DLL is required, verifies DLL dependencies via dumpbin, and writes
     data\onednn\dnnl.dll plus data\onednn\dnnl.dll.sha256.
 #>
@@ -12,12 +12,16 @@ param(
     [string]$LocalDll = "",
     [string]$SourceTarball = "",
     [string]$CmakeExe = "",
-    [string]$NinjaExe = ""
+    [string]$NinjaExe = "",
+    [switch]$Force,
+    [switch]$Benchmark
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$outDir = Join-Path $root 'data\onednn'
+if ($Benchmark -and $LocalDll) { throw '-Benchmark requires a source build.' }
+$isa = if ($Benchmark) { 'AVX512' } else { 'AVX2' }
+$outDir = Join-Path $root $(if ($Benchmark) { 'target\onednn-bench' } else { 'data\onednn' })
 $outDll = Join-Path $outDir 'dnnl.dll'
 $outSha = Join-Path $outDir 'dnnl.dll.sha256'
 $outProv = Join-Path $outDir 'dnnl.dll.provenance.json'
@@ -30,24 +34,74 @@ function Get-Sha256Lower([string]$Path) {
     (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
-function Find-VcVars64 {
+function Find-VsInstall {
     $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
     if (Test-Path -LiteralPath $vswhere -PathType Leaf) {
-        $install = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-        if ($install) {
-            $bat = Join-Path $install 'VC\Auxiliary\Build\vcvars64.bat'
-            if (Test-Path -LiteralPath $bat -PathType Leaf) { return $bat }
+        $install = & $vswhere -latest -prerelease -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if (-not $install) {
+            $install = & $vswhere -latest -prerelease -products * -property installationPath
+        }
+        $first = @($install | Where-Object { $_ }) | Select-Object -First 1
+        if ($first -and (Test-Path -LiteralPath $first -PathType Container)) {
+            return $first
         }
     }
-    foreach ($ed in @('Enterprise', 'Professional', 'Community', 'BuildTools')) {
-        $bat = "${env:ProgramFiles}\Microsoft Visual Studio\2022\$ed\VC\Auxiliary\Build\vcvars64.bat"
-        if (Test-Path -LiteralPath $bat -PathType Leaf) { return $bat }
+    foreach ($rootDir in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) {
+        if (-not $rootDir) { continue }
+        foreach ($ver in @('18', '2022')) {
+            foreach ($ed in @('Enterprise', 'Professional', 'Community', 'BuildTools')) {
+                $dir = Join-Path $rootDir "Microsoft Visual Studio\$ver\$ed"
+                if ((Test-Path -LiteralPath (Join-Path $dir 'VC\Auxiliary\Build\vcvars64.bat') -PathType Leaf) -or
+                    (Test-Path -LiteralPath (Join-Path $dir 'Common7\Tools\VsDevCmd.bat') -PathType Leaf)) {
+                    return $dir
+                }
+            }
+        }
     }
-    throw 'Visual Studio 2022 x64 C++ Build Tools (vcvars64.bat) not found.'
+    return $null
 }
 
-function Test-OneDnnDll([string]$DllPath, [string]$VcVars, [switch]$RequireMinimalDeps) {
-    $headers = cmd.exe /c "`"$VcVars`" >nul && dumpbin /nologo /headers `"$DllPath`""
+function Find-VcVarsCmd {
+    $install = Find-VsInstall
+    if ($install) {
+        $bat = Join-Path $install 'VC\Auxiliary\Build\vcvars64.bat'
+        if (Test-Path -LiteralPath $bat -PathType Leaf) {
+            return "`"$bat`""
+        }
+        $devCmd = Join-Path $install 'Common7\Tools\VsDevCmd.bat'
+        if (Test-Path -LiteralPath $devCmd -PathType Leaf) {
+            $toolsVerFile = Join-Path $install 'VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt'
+            $verArg = ''
+            if (-not (Test-Path -LiteralPath $toolsVerFile -PathType Leaf)) {
+                $msvcDir = Join-Path $install 'VC\Tools\MSVC'
+                $verDir = Get-ChildItem -LiteralPath $msvcDir -Directory -ErrorAction SilentlyContinue |
+                    Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'bin\Hostx64\x64\cl.exe') -PathType Leaf } |
+                    Sort-Object Name -Descending | Select-Object -First 1
+                if ($verDir -and $verDir.Name -match '^(\d+\.\d+)') {
+                    $verArg = " -vcvars_ver=$($Matches[1])"
+                }
+            }
+            return "`"$devCmd`" -arch=amd64 -host_arch=amd64$verArg"
+        }
+    }
+    throw 'Visual Studio x64 C++ Build Tools (vcvars64.bat or VsDevCmd.bat) not found.'
+}
+
+function Find-Dumpbin([string]$VsInstall) {
+    $found = Get-Command dumpbin -ErrorAction SilentlyContinue
+    if ($found) { return $found.Source }
+    if ($VsInstall) {
+        $msvcDir = Join-Path $VsInstall 'VC\Tools\MSVC'
+        $exe = Get-ChildItem -LiteralPath $msvcDir -Filter dumpbin.exe -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\Host[xX]64\\x64\\dumpbin\.exe$' } |
+            Sort-Object FullName -Descending | Select-Object -First 1
+        if ($exe) { return $exe.FullName }
+    }
+    throw 'dumpbin.exe not found in Visual Studio C++ Build Tools.'
+}
+
+function Test-OneDnnDll([string]$DllPath, [string]$DumpbinExe, [switch]$RequireMinimalDeps) {
+    $headers = & $DumpbinExe /nologo /headers $DllPath
     if ($LASTEXITCODE -ne 0) {
         throw "dumpbin /headers failed for $DllPath"
     }
@@ -55,7 +109,7 @@ function Test-OneDnnDll([string]$DllPath, [string]$VcVars, [switch]$RequireMinim
         throw "Expected x64 (0x8664) PE machine header in $DllPath"
     }
 
-    $exports = cmd.exe /c "`"$VcVars`" >nul && dumpbin /nologo /exports `"$DllPath`""
+    $exports = & $DumpbinExe /nologo /exports $DllPath
     if ($LASTEXITCODE -ne 0) {
         throw "dumpbin /exports failed for $DllPath"
     }
@@ -65,7 +119,7 @@ function Test-OneDnnDll([string]$DllPath, [string]$VcVars, [switch]$RequireMinim
         }
     }
 
-    $depsOut = cmd.exe /c "`"$VcVars`" >nul && dumpbin /nologo /dependents `"$DllPath`""
+    $depsOut = & $DumpbinExe /nologo /dependents $DllPath
     if ($LASTEXITCODE -ne 0) {
         throw "dumpbin /dependents failed for $DllPath"
     }
@@ -107,18 +161,20 @@ function Write-Provenance([string]$Origin, [string]$Ver, [string]$TarSha, [strin
         version = $Ver
         tarball_sha256 = $TarSha
         dll_sha256 = $DllSha
+        max_isa = if ($Origin -eq 'source') { $isa } else { $null }
     } | ConvertTo-Json
     Set-Content -LiteralPath $outProv -Value ($prov + "`n") -Encoding ascii -NoNewline
 }
 
 New-Item -ItemType Directory -Path $outDir -Force | Out-Null
-$vcVars = Find-VcVars64
+$vsInstall = Find-VsInstall
+$dumpbinExe = Find-Dumpbin $vsInstall
 
 if ($LocalDll -ne '') {
     if (-not (Test-Path -LiteralPath $LocalDll -PathType Leaf)) {
         throw "Missing -LocalDll file: $LocalDll"
     }
-    Test-OneDnnDll $LocalDll $vcVars
+    Test-OneDnnDll $LocalDll $dumpbinExe
     Copy-Item -LiteralPath $LocalDll -Destination $outDll -Force
     $hash = Get-Sha256Lower $outDll
     Set-Content -LiteralPath $outSha -Value "$hash  dnnl.dll" -Encoding ascii -NoNewline
@@ -127,11 +183,42 @@ if ($LocalDll -ne '') {
     return
 }
 
+if (-not $Force -and $SourceTarball -eq '' -and
+    (Test-Path -LiteralPath $outDll -PathType Leaf) -and
+    (Test-Path -LiteralPath $outSha -PathType Leaf) -and
+    (Test-Path -LiteralPath $outProv -PathType Leaf)) {
+    $wantSha = (((Get-Content -LiteralPath $outSha -Raw).Trim()) -split '\s+')[0].ToLowerInvariant()
+    $gotSha = Get-Sha256Lower $outDll
+    $prov = try { Get-Content -LiteralPath $outProv -Raw | ConvertFrom-Json } catch { $null }
+    if ($gotSha -eq $wantSha -and $prov -and
+        $prov.origin -eq 'source' -and
+        (-not $Benchmark -or $prov.max_isa -eq $isa) -and
+        $prov.version -eq $version -and
+        $prov.tarball_sha256 -and $prov.tarball_sha256.ToLowerInvariant() -eq $tarballSha256 -and
+        $prov.dll_sha256 -and $prov.dll_sha256.ToLowerInvariant() -eq $gotSha) {
+        Test-OneDnnDll $outDll $dumpbinExe -RequireMinimalDeps
+        Write-Host "[OK]   $outDll (verified)"
+        return
+    }
+}
+
+$vcVars = Find-VcVarsCmd
+
 if ($CmakeExe -eq '') {
     $found = Get-Command cmake -ErrorAction SilentlyContinue
-    if ($found) { $CmakeExe = $found.Source } else {
-        $localCmake = Join-Path $root 'local\tools\cmake-3.31.6-windows-x86_64\bin\cmake.exe'
-        if (Test-Path -LiteralPath $localCmake -PathType Leaf) { $CmakeExe = $localCmake }
+    if ($found) {
+        $CmakeExe = $found.Source
+    } else {
+        $candidates = @("${env:ProgramFiles}\CMake\bin\cmake.exe")
+        if ($vsInstall) {
+            $candidates += (Join-Path $vsInstall 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe')
+        }
+        $localRoot = Join-Path $root 'local'
+        if (Test-Path -LiteralPath $localRoot -PathType Container) {
+            $candidates += @(Get-ChildItem -LiteralPath $localRoot -Filter cmake.exe -Recurse -File -ErrorAction SilentlyContinue |
+                Sort-Object FullName -Descending | Select-Object -ExpandProperty FullName)
+        }
+        $CmakeExe = $candidates | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
     }
 }
 if (-not $CmakeExe -or -not (Test-Path -LiteralPath $CmakeExe -PathType Leaf)) {
@@ -140,20 +227,31 @@ if (-not $CmakeExe -or -not (Test-Path -LiteralPath $CmakeExe -PathType Leaf)) {
 
 if ($NinjaExe -eq '') {
     $found = Get-Command ninja -ErrorAction SilentlyContinue
-    if ($found) { $NinjaExe = $found.Source } else {
-        $localNinja = Join-Path $root 'local\tools\ninja.exe'
-        if (Test-Path -LiteralPath $localNinja -PathType Leaf) { $NinjaExe = $localNinja }
+    if ($found) {
+        $NinjaExe = $found.Source
+    } else {
+        $ninjaCandidates = @()
+        if ($vsInstall) {
+            $ninjaCandidates += (Join-Path $vsInstall 'Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe')
+        }
+        $localRoot = Join-Path $root 'local'
+        if (Test-Path -LiteralPath $localRoot -PathType Container) {
+            $ninjaCandidates += @(Get-ChildItem -LiteralPath $localRoot -Filter ninja.exe -Recurse -File -ErrorAction SilentlyContinue |
+                Sort-Object FullName -Descending | Select-Object -ExpandProperty FullName)
+        }
+        $NinjaExe = $ninjaCandidates | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
     }
 }
 
-$work = Join-Path $root 'target\onednn-build'
+$work = Join-Path $root $(if ($Benchmark) { 'target\onednn-bench-build' } else { 'target\onednn-build' })
 $srcRoot = Join-Path $work 'src'
 $bldDir = Join-Path $work 'build'
 New-Item -ItemType Directory -Path $work, $srcRoot -Force | Out-Null
 
 if ($SourceTarball -eq '') {
-    $SourceTarball = Join-Path $work "oneDNN-v$version.tar.gz"
+    $SourceTarball = Join-Path $root "target\onednn-build\oneDNN-v$version.tar.gz"
     if (-not (Test-Path -LiteralPath $SourceTarball -PathType Leaf)) {
+        New-Item -ItemType Directory -Path (Split-Path $SourceTarball) -Force | Out-Null
         Write-Host "[GET]  $tarballUrl"
         Invoke-WebRequest -Uri $tarballUrl -OutFile $SourceTarball
     }
@@ -180,26 +278,36 @@ $genArgs = if ($NinjaExe -and (Test-Path -LiteralPath $NinjaExe -PathType Leaf))
     '-G "NMake Makefiles"'
 }
 
-$cmakeCmd = "`"$vcVars`" && `"$CmakeExe`" -S `"$srcDir`" -B `"$bldDir`" $genArgs " +
-    '-DCMAKE_BUILD_TYPE=Release ' +
-    '-DCMAKE_POLICY_DEFAULT_CMP0091=NEW ' +
-    '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded ' +
-    '"-DCMAKE_SHARED_LINKER_FLAGS=/machine:x64 /guard:cf /CETCOMPAT /DEBUG /OPT:REF /OPT:ICF" ' +
-    '-DONEDNN_CPU_RUNTIME=SEQ ' +
-    '-DONEDNN_GPU_RUNTIME=NONE ' +
-    '-DONEDNN_ENABLE_GEMM_KERNELS_ISA=AVX2 ' +
-    '-DONEDNN_ENABLE_PRIMITIVE_CPU_ISA=AVX2 ' +
-    '-DONEDNN_ENABLE_PRIMITIVE=MATMUL ' +
-    '-DONEDNN_ENABLE_WORKLOAD=INFERENCE ' +
-    '-DONEDNN_BUILD_GRAPH=OFF ' +
-    '-DONEDNN_BUILD_TESTS=OFF ' +
-    '-DONEDNN_BUILD_EXAMPLES=OFF ' +
-    '-DONEDNN_ENABLE_JIT_PROFILING=OFF ' +
-    '-DONEDNN_ENABLE_ITT_TASKS=OFF ' +
-    '-DONEDNN_VERBOSE=OFF ' +
-    "&& `"$CmakeExe`" --build `"$bldDir`" --target dnnl"
+$buildBat = Join-Path $work 'run-cmake.cmd'
+$batLines = @(
+    '@echo off',
+    "call $vcVars",
+    'if errorlevel 1 exit /b %errorlevel%',
+    ("`"$CmakeExe`" -S `"$srcDir`" -B `"$bldDir`" $genArgs " +
+        '-DCMAKE_BUILD_TYPE=Release ' +
+        '-DCMAKE_POLICY_DEFAULT_CMP0091=NEW ' +
+        '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded ' +
+        '"-DCMAKE_SHARED_LINKER_FLAGS=/machine:x64 /guard:cf /CETCOMPAT /DEBUG /OPT:REF /OPT:ICF" ' +
+        '-DONEDNN_CPU_RUNTIME=SEQ ' +
+        '-DONEDNN_GPU_RUNTIME=NONE ' +
+        "-DONEDNN_ENABLE_GEMM_KERNELS_ISA=$isa " +
+        "-DONEDNN_ENABLE_PRIMITIVE_CPU_ISA=$isa " +
+        '-DONEDNN_ENABLE_MAX_CPU_ISA=ON ' +
+        '-DONEDNN_ENABLE_PRIMITIVE=MATMUL ' +
+        '-DONEDNN_ENABLE_WORKLOAD=INFERENCE ' +
+        '-DONEDNN_BUILD_GRAPH=OFF ' +
+        '-DONEDNN_BUILD_TESTS=OFF ' +
+        '-DONEDNN_BUILD_EXAMPLES=OFF ' +
+        '-DONEDNN_ENABLE_JIT_PROFILING=OFF ' +
+        '-DONEDNN_ENABLE_ITT_TASKS=OFF ' +
+        '-DONEDNN_VERBOSE=OFF'),
+    'if errorlevel 1 exit /b %errorlevel%',
+    "`"$CmakeExe`" --build `"$bldDir`" --target dnnl",
+    'exit /b %errorlevel%'
+)
+Set-Content -LiteralPath $buildBat -Value ($batLines -join "`r`n") -Encoding ascii
 
-cmd.exe /c $cmakeCmd
+& cmd.exe /c "`"$buildBat`""
 if ($LASTEXITCODE -ne 0) {
     throw "oneDNN build failed with exit code $LASTEXITCODE"
 }
@@ -208,7 +316,7 @@ $builtDll = Join-Path $bldDir 'src\dnnl.dll'
 if (-not (Test-Path -LiteralPath $builtDll -PathType Leaf)) {
     throw "Expected built DLL not found: $builtDll"
 }
-Test-OneDnnDll $builtDll $vcVars -RequireMinimalDeps
+Test-OneDnnDll $builtDll $dumpbinExe -RequireMinimalDeps
 Copy-Item -LiteralPath $builtDll -Destination $outDll -Force
 $hash = Get-Sha256Lower $outDll
 Set-Content -LiteralPath $outSha -Value "$hash  dnnl.dll" -Encoding ascii -NoNewline
