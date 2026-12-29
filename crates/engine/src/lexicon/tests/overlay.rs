@@ -349,9 +349,6 @@ fn typed(e: &mut engine::Engine, rows: &[Vec<String>]) -> Vec<engine::Output> {
     outs
 }
 
-/// `load_lm` and `load_colloquial` in either order, twice over, and after a failed `load_lm` give the engine that `load_lm` then `load_colloquial` give:
-/// the pack words live in the lexicon (not in a text the engine kept), so nothing a load reads depends on the load before it. All five packs on; the rows
-/// are words of each pack, typed as their reading, and a few ordinary phrases.
 #[test]
 fn loads_in_any_order_repeated_or_retried_give_the_same_engine() {
     let (dir, packs, lmd) =
@@ -369,7 +366,10 @@ fn loads_in_any_order_repeated_or_retried_give_the_same_engine() {
     }
     rows.push(["ㄋㄧˇ", "ㄏㄠˇ"].map(String::from).to_vec());
     rows.push(["ㄐㄧㄣ", "ㄊㄧㄢ", "ㄊㄧㄢ", "ㄑㄧˋ", "ㄏㄠˇ"].map(String::from).to_vec());
-    let (bigram, colloq) = (lmd.join("bigram.sjlm"), lmd.join("colloquial.sjlm"));
+    let bigram = lmd.join("bigram.sjlm");
+    let colloq = std::env::temp_dir().join(format!("shanjie-overlay-colloquial-{}.sjlm", std::process::id()));
+    let table = lm::tests::lm_bytes(&["<s>", "</s>", "你", "好"], &[0, 0, 12, 8], &[(0, 4, &[(2, 4)])]);
+    std::fs::write(&colloq, table).unwrap();
     let fresh =
         || engine::Engine::new_with_packs(&dir, engine::Layout::Standard, Some((&packs, engine::PACK_ALL))).unwrap();
 
@@ -385,6 +385,8 @@ fn loads_in_any_order_repeated_or_retried_give_the_same_engine() {
     assert!(retried.load_lm(&lmd.join("no-such-model.sjlm")).is_err());
     retried.load_lm(&bigram).unwrap();
     assert!(typed(&mut retried, &rows) == want, "reversed order after failed loads");
+    drop((reference, retried));
+    std::fs::remove_file(colloq).unwrap();
 }
 
 #[test]

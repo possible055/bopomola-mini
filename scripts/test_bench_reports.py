@@ -28,6 +28,42 @@ class ComparisonTests(unittest.TestCase):
         run = replay(6, [[0, 1, 2000], [0, 2, 3000]])
         self.assertEqual(engine["ratio_cell"](base, run, set()), "0.60 / 0.50")
 
+    def test_same_mode_upstreams_have_separate_wall_baselines_and_strict_job_pairs(self):
+        def cell(version, wall, model, event):
+            r = replay(1, [[0, event, 1000]])
+            r["measurement"] = "untraced-engine"
+            r["host"].update(cpu_brand="CPU", run_source="run")
+            r["config"].update(
+                engine=version, asset_mode="speed", affinity={"spec": "auto"},
+                rerank_mode="each", profile="chat", pred="off", packs="default",
+            )
+            r["artifacts"].update(
+                dataset_name="sample", script_rows=1, build_sha256=version or "mini",
+                tinylm_sha256=model, data_sha256=model, lexicon_sha256=model,
+            )
+            r["metrics"].update(
+                key_latency={"count": 3}, key_total_ms={"median": 1}, cpu_ms={"median": wall},
+                wall_ms={"median": wall, "cv_pct": 0}, rerank_total_ms={"median": 1, "cv_pct": 0},
+                rerank_latency={"count": 1, "p50_us": 1000, "p90_us": 1000, "p95_us": 1000},
+                rerank_over_100ms=0, load_ms=1,
+                mem_peak={"peak_private_bytes": 1, "working_set_bytes": 1, "peak_working_set_bytes": 1},
+            )
+            r["accuracy"] = dict(
+                rows=1, exact_rows=[1], commit_ids=[123], exact_matches=1, exact_rate=1,
+                char_errors=0, gold_chars=1, cer=0,
+            )
+            return r
+
+        a = cell("upstream v1.3.2", 12, "old", 0)
+        b = cell("upstream v1.4.0", 9, "new", 1)
+        mini = cell(None, 6, "old", 1)
+        report = "\n".join(engine["upstream_section"]([a, b, mini]))
+        self.assertIn("mini] | speed | `upstream v1.3.2` | 2.000× | 0 (+0 / -0) | n/a: different work", report)
+        self.assertIn("mini] | speed | `upstream v1.4.0` | 1.500× | 0 (+0 / -0) | n/a: different model", report)
+        b["config"]["engine"] = a["config"]["engine"]
+        with self.assertRaisesRegex(SystemExit, "mixed builds or data"):
+            engine["upstream_section"]([a, b])
+
     def test_same_cpu_brand_does_not_erase_device_or_asset_differences(self):
         a, b = replay(10, []), replay(10, [])
         b["host"]["device_id"] = "two"

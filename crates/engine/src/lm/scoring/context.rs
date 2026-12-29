@@ -1,4 +1,4 @@
-use crate::lm::model::{Lm, LmLayout, NO_CLASS};
+use crate::lm::model::{Lm, LmLayout, LmV2Layout, NO_CLASS};
 use crate::lm::{Scoring, pow10, word_term};
 use crate::storage::backing::MappedBytes;
 
@@ -35,6 +35,7 @@ struct SeenIter<'a> {
     nxt_off: usize,
     cnt_off: usize,
     rem: usize,
+    packed: Option<(&'a LmV2Layout, usize)>,
     nxt_buf: [u8; 256],
     cnt_buf: [u8; 256],
     pos: usize,
@@ -44,7 +45,7 @@ struct SeenIter<'a> {
 impl Iterator for SeenIter<'_> {
     type Item = (u32, u32);
     fn next(&mut self) -> Option<(u32, u32)> {
-        let SeenIter { raw, nxt_off, cnt_off, rem, nxt_buf, cnt_buf, pos, len } = self;
+        let SeenIter { raw, nxt_off, cnt_off, rem, packed, nxt_buf, cnt_buf, pos, len } = self;
         loop {
             if *pos == *len {
                 if *rem == 0 {
@@ -53,7 +54,9 @@ impl Iterator for SeenIter<'_> {
                 let take = (*rem).min(64);
                 let bytes = take * 4;
                 raw.read_exact_at(*nxt_off, &mut nxt_buf[..bytes]);
-                raw.read_exact_at(*cnt_off, &mut cnt_buf[..bytes]);
+                if packed.is_none() {
+                    raw.read_exact_at(*cnt_off, &mut cnt_buf[..bytes]);
+                }
                 *nxt_off += bytes;
                 *cnt_off += bytes;
                 *rem -= take;
@@ -62,9 +65,14 @@ impl Iterator for SeenIter<'_> {
             }
             let p = *pos * 4;
             *pos += 1;
+            let w = u32::from_le_bytes([nxt_buf[p], nxt_buf[p + 1], nxt_buf[p + 2], nxt_buf[p + 3]]);
+            if let Some((v2, j)) = packed {
+                let count = v2.count(raw, *j, (w >> 24) as u8);
+                *j += 1;
+                return Some((w & 0x00ff_ffff, count));
+            }
             let k = u32::from_le_bytes([cnt_buf[p], cnt_buf[p + 1], cnt_buf[p + 2], cnt_buf[p + 3]]);
             if k != 0 {
-                let w = u32::from_le_bytes([nxt_buf[p], nxt_buf[p + 1], nxt_buf[p + 2], nxt_buf[p + 3]]);
                 return Some((w, k));
             }
         }
@@ -75,11 +83,15 @@ impl PlainCtx<'_> {
     /// The successors with a non-zero count, `(model id, count)`, ascending by id.
     pub fn seen(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
         let lm = self.lm;
-        let LmLayout { nxt_off, cnt_off, .. } = &lm.layout;
+        let (nxt_off, cnt_off, packed) = match &lm.layout {
+            LmLayout::V1 { nxt_off, cnt_off, .. } => (*nxt_off, *cnt_off, None),
+            LmLayout::V2(v2) => (v2.edges_off, v2.edges_off, Some((v2, self.lo))),
+        };
         SeenIter {
             raw: &lm.raw,
-            nxt_off: *nxt_off + 4 * self.lo,
-            cnt_off: *cnt_off + 4 * self.lo,
+            packed,
+            nxt_off: nxt_off + 4 * self.lo,
+            cnt_off: cnt_off + 4 * self.lo,
             rem: self.hi - self.lo,
             nxt_buf: [0u8; 256],
             cnt_buf: [0u8; 256],
@@ -148,7 +160,7 @@ impl PredCtx {
         if let Some(j) = found {
             let k = match &self.succ_cnt {
                 Some(sc) => sc[j],
-                None => lm.raw.read_u32_le(lm.layout.cnt_off + 4 * (self.ctx.lo + j)),
+                None => lm.edge_count(self.ctx.lo + j),
             };
             if k != 0 {
                 return word_term(cfg.lam, (k as f64 - lm.d) / (self.ctx.tot as f64) + back * pb, lp);

@@ -1,15 +1,3 @@
-//! The two tables a parse of the n-gram model builds, precompiled (docs/spec/models.md §2.4): `<model>.sjli` beside the model (the shipped
-//! one is `bigram.sjli`), magic `SJLI0001`, format version 1, little-endian. It holds the word-offset table (`voff`: where each word's record
-//! starts in the model file, then where the unigram counts start) and the contexts' back-off weights (`ctx_back`), so the engine's main
-//! model validates them through a temporary mapping and then reads them on demand through `BlockFile` + `BlockCache` instead of building
-//! them on the heap.
-//!
-//! The file carries no trust and no content hash: the parse of the model walks every word and every context as it always did
-//! (`Lm::parse_staged_idx`) and compares each element of the file with the value it computes (the offsets as numbers, the weights by their
-//! bits), so every byte that can change an answer is checked at every load, against the model itself. The header's model hash is compared
-//! first, so a file built for another model is named as that. Only `Lm::load_indexed` and `Lm::load_indexed_for_profile` read the file (the engine's `load_lm`, and the
-//! evaluation tools' `--lmidx-bin`); a file that fails anything is an error, never the heap tables instead. R2: errors carry a kind only.
-
 use crate::lm::{Lm, LmIdxFrom};
 use crate::storage::backing::{AssetMode, MapError, StagedBytes};
 use crate::{le32, le64};
@@ -54,6 +42,8 @@ pub enum LmIdxError {
     BackLayout,
     /// A back-off weight is not the one computed from the model (compared by their bits).
     CtxBack,
+    /// The embedded-index `SJLM0002` format cannot take an external `.sjli`.
+    UnsupportedModel,
 }
 
 impl std::fmt::Display for LmIdxError {
@@ -176,7 +166,10 @@ pub(crate) fn open(path: &Path, model_len: u64, mode: AssetMode) -> R<StagedByte
 /// part), its two tables written out, and the image checked the way a load checks it (the model parsed once more against the image).
 pub fn build_image(lm_path: &Path) -> Result<Vec<u8>, String> {
     let fail = |e: crate::lm::LmError| format!("cannot load the model: {e}");
-    let image = Lm::load_opts(lm_path, false, false, &[]).map_err(fail)?.index_image();
+    let image = Lm::load_opts(lm_path, false, false, &[])
+        .map_err(fail)?
+        .index_image()
+        .ok_or_else(|| LmIdxError::UnsupportedModel.to_string())?;
     Lm::load_plain_indexed(lm_path, LmIdxFrom::Image(image.clone()))
         .map_err(|e| format!("the built image fails its own checks: {e}"))?;
     Ok(image)

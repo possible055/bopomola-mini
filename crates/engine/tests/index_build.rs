@@ -115,7 +115,13 @@ fn builds_loadable_lexbin_predidx_and_lmidx_and_rejects_bad_inputs() {
         .output()
         .unwrap();
     assert!(out.status.success(), "predidx build failed: {}", String::from_utf8_lossy(&out.stderr));
-    let lm = Lm::load_opts_mode(&lm_path, false, false, &[], AssetMode::MemoryFirst).unwrap();
+    let without_classes = Lm::load_opts_mode(&lm_path, false, false, &[], AssetMode::MemoryFirst).unwrap();
+    assert!(matches!(
+        load_capped_core(&lex, &lex_dir, &without_classes, None),
+        Err(Some(bopomola_engine::predidx::PredidxError::ClassHash))
+    ));
+    drop(without_classes);
+    let lm = Lm::load(&lm_path).unwrap();
     let capped = load_capped_core(&lex, &lex_dir, &lm, None).unwrap();
     assert_eq!(capped.index_source(), "mmap");
     drop(capped);

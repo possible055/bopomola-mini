@@ -23,7 +23,7 @@ pub(crate) use english::EnIndex;
 pub use english::{AutoEvent, english_writing};
 pub use jobs::{
     PredJob, PredResult, PredTrace, PreviousCandidates, RerankJob, RerankOutcome, RerankResult, RerankTrace,
-    SinitStats, StretchTrace,
+    RerankWarmup, SinitStats, StretchTrace,
 };
 pub use pinyin::{PINYIN_K, PINYIN_MAX_LETTERS, PINYIN_SENTENCES, PINYIN_WORDS};
 pub use zhuyin::{HALF_PUNCT_ALL_MASK, HALF_PUNCT_DEFAULT_MASK};
@@ -600,6 +600,7 @@ pub struct Engine {
     pub(in crate::engine) pinyin: pinyin::PinyinState,
     /// Composition-scoped lossless prefix DP caches for Zhuyin free stretches (cleared on `clear_all` / setting changes).
     pub(in crate::engine) zhuyin_caches: Vec<ZhuyinDecodeCache>,
+    pub(in crate::engine) lift_caches: Vec<ZhuyinDecodeCache>,
     /// Composition-scoped lossless prefix DP cache for Double Pinyin (`Layout::Flypy`).
     pub(in crate::engine) flypy_cache: TonelessDecodeCache,
     /// Monotonic counter incremented whenever `self.recur` is rebuilt or cleared.

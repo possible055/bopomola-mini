@@ -311,6 +311,7 @@ impl Engine {
                                 layer: sinit_layer,
                                 shown: 0,
                                 gap: String::new(),
+                                omit_eos: !winning_mixed.is_empty(),
                             }];
                             self.rerank_job = Some(RerankJob {
                                 generation: self.generation,

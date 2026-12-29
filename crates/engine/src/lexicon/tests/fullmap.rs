@@ -199,15 +199,7 @@ fn binary_searches_agree_on_both_backings() {
 }
 
 fn shipping_lm_files(root: &Path) -> Vec<PathBuf> {
-    let names = [
-        "bigram.sjlm",
-        "classes.sjc",
-        "kn.sjkn",
-        "trigram.sjt3",
-        "trigram-chat.sjt3",
-        "tinylm.sjtl",
-        "colloquial.sjlm",
-    ];
+    let names = ["bigram.sjlm", "classes.sjc", "kn.sjkn", "trigram.sjt3", "tinylm.sjtl"];
     let v: Vec<PathBuf> = names.iter().map(|n| root.join("data/lm").join(n)).collect();
     for p in &v {
         assert!(p.is_file(), "missing model file {}: run scripts/fetch-models.ps1 first", p.display());
@@ -254,7 +246,6 @@ fn prepare_engine_dir() -> TempDir {
     }
     let model = lmd.join("bigram.sjlm");
     crate::lexbin::write_atomic(&lex.join(LEXICON_BIN_FILE), &crate::lexbin::build_image(&lex).unwrap()).unwrap();
-    crate::lexbin::write_atomic(&lmd.join("bigram.sjli"), &crate::lmidx::build_image(&model).unwrap()).unwrap();
     crate::lexbin::write_atomic(&lex.join(PREDIDX_BIN_FILE), &crate::predidx::build_image(&lex, &model).unwrap())
         .unwrap();
     TempDir(dir)
@@ -270,11 +261,11 @@ fn engine_cache_use(dir: &Path, mode: AssetMode) -> CacheUse {
     e.set_profile(Profile::Chat).unwrap();
     e.load_lm(&model).unwrap();
     e.load_tinylm(&lmd.join("tinylm.sjtl")).unwrap();
-    e.load_colloquial(&lmd.join("colloquial.sjlm")).unwrap();
+    e.finish_model_bundle(&lmd).unwrap();
     assert_eq!(
         (e.lexicon_source(), e.predidx_source(), e.lmidx_source()),
         ("mmap", "mmap", "mmap"),
-        "premise: the three built files are read"
+        "the lexicon, prediction index and embedded LM index are file-backed"
     );
     e.set_prediction(true).unwrap();
     let typ = |e: &mut Engine| {
@@ -290,6 +281,7 @@ fn engine_cache_use(dir: &Path, mode: AssetMode) -> CacheUse {
     };
     typ(&mut e);
     e.set_profile(Profile::Formal).unwrap();
+    e.finish_model_bundle(&lmd).unwrap();
     typ(&mut e);
     let backings = e.file_backings();
     let tinylm_mapped = e.tinylm_is_mapped();
@@ -326,30 +318,20 @@ fn run_child(name: &str, envs: &[(&str, &std::ffi::OsStr)]) {
     );
 }
 
-const FILES: [&str; 8] = [
-    "bigram.sjlm",
-    "bigram.sjli",
-    "classes.sjc",
-    "kn.sjkn",
-    "trigram.sjt3",
-    "trigram-chat.sjt3",
-    "predidx-core.sjpi",
-    "colloquial.sjlm",
-];
-
 fn check_backings(u: &CacheUse, mapped: bool) {
-    let got: Vec<&str> = u.backings.iter().map(|(n, _)| *n).collect();
-    assert_eq!(got.len(), FILES.len(), "{got:?}");
-    for f in FILES {
-        assert!(got.contains(&f), "{f} missing from {got:?}");
-    }
-    for (name, b) in &u.backings {
-        assert_eq!(
-            *b,
-            Some(mapped),
-            "{name}: {}",
-            if mapped { "a whole-file mapping" } else { "read through BlockCache" }
-        );
+    let expected = [
+        ("bigram.sjlm", Some(mapped)),
+        ("bigram.sjli", None),
+        ("classes.sjc", Some(mapped)),
+        ("kn.sjkn", Some(mapped)),
+        ("trigram.sjt3", Some(mapped)),
+        ("trigram-chat.sjt3", None),
+        ("predidx-core.sjpi", Some(mapped)),
+        ("colloquial.sjlm", None),
+    ];
+    assert_eq!(u.backings.len(), expected.len(), "{:?}", u.backings);
+    for entry in expected {
+        assert!(u.backings.contains(&entry), "expected {entry:?} in {:?}", u.backings);
     }
 }
 

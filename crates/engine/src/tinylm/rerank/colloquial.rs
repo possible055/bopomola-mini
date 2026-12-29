@@ -3,7 +3,7 @@ use crate::lm::{Lm, LmError, Profile};
 use crate::storage::backing::AssetMode;
 use crate::tinylm::rerank::learning::Learning;
 use crate::tinylm::rerank::selection::pick_masked_penalized;
-use crate::tinylm::{RerankLevel, TOPK, TinyLm, TinyLmError, valid_params};
+use crate::tinylm::{RerankContext, RerankLevel, TOPK, TinyLm, TinyLmError, valid_params};
 use std::collections::HashSet;
 use std::fmt;
 use std::io::BufRead;
@@ -367,7 +367,19 @@ impl TinyLm {
         masked: &[bool],
         learn: &Learning,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, &[], true)
+        self.rerank_colloquial_inner(
+            ng,
+            cands,
+            words,
+            key,
+            co,
+            level,
+            masked,
+            learn,
+            &[],
+            true,
+            RerankContext::default(),
+        )
     }
 
     /// Like [`TinyLm::rerank_colloquial`], passing precomputed `broken_curated_counts` for anti-split soft margin (`GAMMA_SPLIT`).
@@ -384,7 +396,19 @@ impl TinyLm {
         learn: &Learning,
         broken: &[u16],
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, broken, true)
+        self.rerank_colloquial_inner(
+            ng,
+            cands,
+            words,
+            key,
+            co,
+            level,
+            masked,
+            learn,
+            broken,
+            true,
+            RerankContext::default(),
+        )
     }
 
     /// Like [`TinyLm::rerank_colloquial`], but never skips the forward pass on confident spans so callers such as `--tinylm-scores` always get `ll`.
@@ -400,7 +424,19 @@ impl TinyLm {
         masked: &[bool],
         learn: &Learning,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, &[], false)
+        self.rerank_colloquial_inner(
+            ng,
+            cands,
+            words,
+            key,
+            co,
+            level,
+            masked,
+            learn,
+            &[],
+            false,
+            RerankContext::default(),
+        )
     }
 
     /// Like [`TinyLm::rerank_colloquial_with_ll`], passing precomputed `broken_curated_counts` for anti-split soft margin (`GAMMA_SPLIT`).
@@ -417,11 +453,23 @@ impl TinyLm {
         learn: &Learning,
         broken: &[u16],
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, broken, false)
+        self.rerank_colloquial_inner(
+            ng,
+            cands,
+            words,
+            key,
+            co,
+            level,
+            masked,
+            learn,
+            broken,
+            false,
+            RerankContext::default(),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn rerank_colloquial_inner(
+    pub(crate) fn rerank_colloquial_inner(
         &self,
         ng: &[f64],
         cands: &[&str],
@@ -433,12 +481,13 @@ impl TinyLm {
         learn: &Learning,
         broken: &[u16],
         skip_confident: bool,
+        context: RerankContext,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
         let n = cands.len().min(ng.len()).min(words.len()).min(TOPK);
         if n < 2 {
             return Ok((0, None));
         }
-        if cands[..n].iter().any(|c| c.chars().count() > self.ctx - 1) {
+        if cands[..n].iter().any(|c| c.chars().count() > self.max_rerank_cand_len()) {
             return Err(TinyLmError::TooLong);
         }
         let col: Vec<f64> = words[..n].iter().map(|w| co.col(w)).collect();
@@ -448,7 +497,7 @@ impl TinyLm {
         if skip_confident && ng[0] - ng[1] >= eff_tau && !learn.b.iter().take(n).any(|&x| x != 0.0) {
             return Ok((0, None));
         }
-        let Some(ll) = self.rerank_ll(&cands[..n], key)? else { return Ok((0, None)) };
+        let Some(ll) = self.rerank_ll_at(&cands[..n], key, context)? else { return Ok((0, None)) };
         let term = learn.term(&ll);
         Ok((guarded_pick_penalized(&ng[..n], &ll, &col, c, plain, masked, &term, broken), Some(ll)))
     }
@@ -456,7 +505,7 @@ impl TinyLm {
     /// PROP-3AB-RERANK-PRED (docs/spec/semantic-rerank.md §6.1): whether `rerank_inner` (`colloquial` `None`, with `params`) or
     /// `rerank_colloquial_inner` (`Some((co, words))`, at `level`) is sure to return `Ok((0, None))` without the forward pass for a stretch with
     /// n-gram scores `ng`, SINIT weights `b` and candidates of `char_lens` characters, so the engine need not make a job for it. The same `n`,
-    /// gate and `eff_tau` as those two functions; `false` (make the job) for invalid `params` and for a candidate longer than ctx - 1 (`TooLong`
+    /// gate and `eff_tau` as those two functions; `false` (make the job) for invalid `params` or an overlong candidate (`TooLong`
     /// stays the job's). The comparison is the functions' own `ng[0] - ng[1] >= eff_tau`: a NaN gap or any non-zero (or NaN) weight is never a
     /// skip, and tau = +inf skips only a gap of +inf (as `rerank_inner` does).
     pub(crate) fn stretch_skips_confident(
@@ -478,7 +527,7 @@ impl TinyLm {
         if n < 2 {
             return true;
         }
-        if char_lens[..n].iter().any(|&len| len > self.ctx - 1) {
+        if char_lens[..n].iter().any(|&len| len > self.max_rerank_cand_len()) {
             return false;
         }
         let eff_tau = match colloquial {

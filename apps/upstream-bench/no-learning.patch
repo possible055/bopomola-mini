@@ -1,0 +1,11 @@
+diff --git a/windows/host/src/conn.rs b/windows/host/src/conn.rs
+--- a/windows/host/src/conn.rs
++++ b/windows/host/src/conn.rs
+@@ -373,4 +373,7 @@
+     let may_learn_write = session.learn_write() && startup::may_learn_write(client.app_container, client.restricted, client.elevated, client.integrity);
+     let may_learn_read = startup::may_learn_read(client.app_container, client.restricted, client.integrity);
++    let learning_enabled = std::env::var_os("BOPOMOLA_BENCH_NO_LEARNING").is_none();
++    let may_learn_write = learning_enabled && may_learn_write;
++    let may_learn_read = learning_enabled && may_learn_read;
+     // The full-width state is kept only for a DLL that is told of it: for an older one every key starts half-width (§4.3b).
+     let full_width_allowed = || ver.knows_full_width() && engine::full_width_allowed();

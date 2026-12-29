@@ -171,6 +171,7 @@ pub(in crate::engine) struct Stretch {
     /// The shown text between the previous stretch of the job (or the composition's start) and this one: fixed words, and the
     /// n-gram text of stretches left out of the job.
     pub(in crate::engine) gap: String,
+    pub(in crate::engine) omit_eos: bool,
 }
 
 /// Given previously displayed words `(start_syl, end_syl, word)` covering `[0..prev_total)` (only called when
@@ -294,6 +295,7 @@ mod tests {
             layer: SinitLayer::Coarse,
             shown: 0,
             gap: String::new(),
+            omit_eos: false,
         };
         assert!(stretch_is_confident_noop(&s, &model, params, None, RerankLevel::Standard));
         s.shown = 1;

@@ -297,6 +297,29 @@ fn gen_increments_on_halve_new_and_ignores_miss() {
 }
 
 #[test]
+fn bulk_prune_keeps_the_same_record_and_lookup_order_as_single_removals() {
+    let records: Vec<_> = (0..120)
+        .map(|i| Record {
+            context: [NEWWORD, "^>$", "這個", "那個", "今天"][i % 5].into(),
+            reading: rd(["ㄋㄧˇ", "ㄋㄧˊ", "ㄋㄧˋ", "ㄊㄚ", "ㄏㄠˇ", "ㄅㄚ"][i % 6]),
+            word: i.to_string(),
+            weight: 1.0,
+            day: if i % 3 == 1 { 1000 } else { 1 },
+        })
+        .collect();
+    let mut single = Learner::from_records(records.clone());
+    let mut bulk = Learner::from_records(records);
+    for i in (0..120).rev().filter(|i| i % 3 != 1) {
+        single.remove_at(vec![i]);
+    }
+    bulk.prune(1000);
+    assert!(bulk.records == single.records);
+    assert!(bulk.index == single.index && bulk.by_first == single.by_first);
+    assert!(bulk.sentence_end == single.sentence_end && bulk.by_last_han == single.by_last_han);
+    assert_eq!(bulk.new_count, single.new_count);
+}
+
+#[test]
 fn context_records_stays_consistent_across_teach_forget_prune_and_clear() {
     let mut l = Learner::default();
     l.teach("^>$", &rd("ㄐㄧㄣ ㄊㄧㄢ ㄊㄧㄢ ㄑㄧˋ"), "今天天氣", "", 100);

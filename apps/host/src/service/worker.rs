@@ -1,6 +1,7 @@
 use super::rerank::{Owner, Slots};
 use crate::debug_trace::{DebugTracer, JobTraceMeta, sample_cpu};
 use bopomola_engine::api::{BackgroundJob, JobResult, PredTrace, RerankOutcome, RerankTrace};
+use bopomola_engine::engine::RerankWarmup;
 use bopomola_winutil::guard;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -15,6 +16,12 @@ struct TracedJob {
     is_rerank: bool,
 }
 
+#[allow(clippy::large_enum_variant)] // Keep the single worker slot inline without allocating on each key.
+enum Work {
+    Job(TracedJob),
+    Warmup(RerankWarmup),
+}
+
 enum CapturedTrace {
     Rerank(Option<Box<RerankTrace>>),
     Pred(Option<Box<PredTrace>>),
@@ -22,7 +29,7 @@ enum CapturedTrace {
 }
 
 struct WorkerState {
-    slots: Slots<TracedJob, JobResult>,
+    slots: Slots<Work, JobResult>,
     stop: bool,
     cancel_requested: Option<Instant>,
 }
@@ -93,7 +100,7 @@ impl BackgroundWorker {
             .name(name.to_owned())
             .spawn(move || {
                 loop {
-                    let (token, tj) = {
+                    let (token, work) = {
                         let (mu, cv) = &*s2;
                         let mut g = mu.lock().unwrap_or_else(PoisonError::into_inner);
                         loop {
@@ -105,6 +112,17 @@ impl BackgroundWorker {
                                 break (t, j);
                             }
                             g = cv.wait(g).unwrap_or_else(PoisonError::into_inner);
+                        }
+                    };
+                    let tj = match work {
+                        Work::Job(tj) => tj,
+                        Work::Warmup(warmup) => {
+                            if !guard::run(false, || warmup.run_cancellable(Arc::clone(&live_worker), token).is_ok()) {
+                                crate::startup::report_failure(6, "RerankWarmup", "RunFailed");
+                            }
+                            let mut state = s2.0.lock().unwrap_or_else(PoisonError::into_inner);
+                            drop(state.slots.finish_tracked(token, None));
+                            continue;
                         }
                     };
                     let trace_on = t_worker.is_enabled();
@@ -190,8 +208,8 @@ impl BackgroundWorker {
         Self { active, tracer }
     }
 
-    fn drop_old(&self, mut old: super::rerank::Dropped<TracedJob, JobResult>, reason: &str) {
-        if let Some(dropped_q) = old.take_queued() {
+    fn drop_old(&self, mut old: super::rerank::Dropped<Work, JobResult>, reason: &str) {
+        if let Some(Work::Job(dropped_q)) = old.take_queued() {
             if self.tracer.is_enabled() {
                 let ev = if dropped_q.is_rerank { "rerank_dropped" } else { "pred_dropped" };
                 self.tracer.record_job_dropped(
@@ -225,13 +243,29 @@ impl BackgroundWorker {
         let (mu, cv) = &*active.shared;
         let old = {
             let mut g = mu.lock().unwrap_or_else(PoisonError::into_inner);
-            let old = g.slots.put(owner, generation, tj);
+            let old = g.slots.put(owner, generation, Work::Job(tj));
             g.publish_token(&active.live_token, trace_on);
             old
         };
         self.drop_old(old, "replaced_by_new_job");
         cv.notify_all();
         true
+    }
+
+    pub(super) fn warmup(&self, owner: Owner, generation: u64, warmup: RerankWarmup) {
+        let Some(active) = &self.active else { return };
+        let (mu, cv) = &*active.shared;
+        let old = {
+            let mut g = mu.lock().unwrap_or_else(PoisonError::into_inner);
+            if g.slots.pending(owner) {
+                return;
+            }
+            let old = g.slots.put_warmup(owner, generation, Work::Warmup(warmup));
+            g.publish_token(&active.live_token, false);
+            old
+        };
+        drop(old);
+        cv.notify_one();
     }
 
     pub(super) fn discard(&self) {

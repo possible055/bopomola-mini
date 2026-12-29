@@ -10,7 +10,7 @@ pub(crate) struct Reading {
     pub(crate) start: u32,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Ent {
     pub(crate) off: u32,
     pub(crate) len: u32,

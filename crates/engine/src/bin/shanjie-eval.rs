@@ -14,7 +14,7 @@ use bopomola_engine::lm::{
     CappedLexicon, Demote, Lm, Profile, RecurGrams, WORD_BOOST, decode_from_fuzzy_scored, history, pool_order,
     rerank_pool,
 };
-use bopomola_engine::tinylm::{RerankLevel, TOPK, TinyLm, TinyLmError, broken_curated_counts, manual_mask};
+use bopomola_engine::tinylm::{RerankLevel, TOPK, TinyLm, TinyLmError, manual_mask};
 use bopomola_engine::{BEAM_S1, Syls};
 use std::collections::BTreeMap;
 use std::fs;
@@ -257,7 +257,7 @@ fn run_lm(args: &[String]) -> Result<(), String> {
             let masked: Vec<bool> = view.iter().map(|&k| masked0[k]).collect();
             let words: Vec<Vec<&str>> =
                 nbest.iter().map(|&p| scored[p].1.iter().map(|w| w.0.as_str()).collect()).collect();
-            let broken = broken_curated_counts(&words, |w| capped.is_curated(w));
+            let broken = capped.broken_curated_counts(&words);
             let picked = match colloq_on {
                 Some(co) => tl.rerank_colloquial_with_broken(
                     &ng,
@@ -323,22 +323,33 @@ fn run_lm(args: &[String]) -> Result<(), String> {
 }
 
 fn run_lexicon_index(command: &str, args: &[String]) -> Result<(), String> {
-    let usage = format!("usage: shanjie-eval {command} build --out FILE [--lexicon DIR]");
+    let usage = if command == "packimg" {
+        "usage: shanjie-eval packimg build --lexicon DIR --packs DIR --out FILE".to_string()
+    } else {
+        format!("usage: shanjie-eval {command} build --out FILE [--lexicon DIR]")
+    };
     let mut it = args.iter();
     if it.next().map(String::as_str) != Some("build") {
         return Err(usage);
     }
-    let (mut out, mut dir) = (None::<PathBuf>, root().join("data/lexicon"));
+    let (mut out, mut dir, mut packs) = (None, None, None);
     while let Some(a) = it.next() {
         let mut val = || it.next().map(PathBuf::from).ok_or_else(|| format!("{a}: missing value"));
         match a.as_str() {
             "--out" => out = Some(val()?),
-            "--lexicon" => dir = val()?,
+            "--lexicon" => dir = Some(val()?),
+            "--packs" if command == "packimg" => packs = Some(val()?),
             _ => return Err(format!("unknown argument {a}; {usage}")),
         }
     }
-    let out = out.ok_or(usage)?;
+    let out = out.ok_or(&usage)?;
+    let dir = match dir {
+        Some(dir) => dir,
+        None if command == "packimg" => return Err(usage),
+        None => root().join("data/lexicon"),
+    };
     let image = match command {
+        "packimg" => bopomola_engine::lexbin::packimg::build_image(&dir, &packs.ok_or(usage)?, &out)?,
         "engauto" => {
             if fs::canonicalize(&out).is_ok_and(|o| fs::canonicalize(dir.join("english.tsv")).is_ok_and(|s| s == o)) {
                 return Err("--out must not overwrite english.tsv".into());
@@ -960,13 +971,13 @@ fn run_keymatrix(args: &[String]) -> Result<(), String> {
 fn run() -> Result<(), String> {
     let all: Vec<String> = std::env::args().skip(1).collect();
     match all.first().map(String::as_str) {
-        Some(command @ ("lexbin" | "engauto")) => run_lexicon_index(command, &all[1..]),
+        Some(command @ ("lexbin" | "engauto" | "packimg")) => run_lexicon_index(command, &all[1..]),
         Some("predidx") => run_predidx(&all[1..]),
         Some("lmidx") => run_lmidx(&all[1..]),
         Some("keymatrix") => run_keymatrix(&all[1..]),
         _ if all.iter().any(|a| a == "--lm") => run_lm(&all),
         _ => Err(
-            "usage: shanjie-eval (lexbin|engauto|predidx|lmidx) build ... | shanjie-eval keymatrix ... | shanjie-eval --lm FILE --profile chat|formal --dev N [--rowstats FILE]"
+            "usage: shanjie-eval (lexbin|engauto|packimg|predidx|lmidx) build ... | shanjie-eval keymatrix ... | shanjie-eval --lm FILE --profile chat|formal --dev N [--rowstats FILE]"
                 .into(),
         ),
     }

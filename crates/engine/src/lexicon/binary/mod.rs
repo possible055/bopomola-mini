@@ -2,6 +2,7 @@ mod decode;
 pub(crate) mod derived;
 pub(crate) mod digits;
 mod encode;
+pub mod packimg;
 mod sharded_words;
 #[cfg(test)]
 mod tests;

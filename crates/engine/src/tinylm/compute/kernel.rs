@@ -109,10 +109,10 @@ pub(in crate::tinylm) fn check_gemm_q8(
 }
 
 #[inline(always)]
-fn restore_rows_loop(q: &[u8], scales: &[f32], cols: usize, out: &mut [f32]) {
-    for ((row, o), &s) in q.chunks_exact(cols).zip(out.chunks_exact_mut(cols)).zip(scales) {
+fn restore_rows_loop(q: &[u8], scales: &[f32], cols: usize, out: &mut [f32], stride: usize) {
+    for ((row, o), &s) in q.chunks_exact(cols).zip(out.chunks_exact_mut(stride)).zip(scales) {
         let mut qc = row.chunks_exact(16);
-        let mut oc = o.chunks_exact_mut(16);
+        let mut oc = o[..cols].chunks_exact_mut(16);
         for (o16, q16) in oc.by_ref().zip(qc.by_ref()) {
             for l in 0..16 {
                 o16[l] = (q16[l] as i8 as f32) * s;
@@ -126,23 +126,32 @@ fn restore_rows_loop(q: &[u8], scales: &[f32], cols: usize, out: &mut [f32]) {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-fn restore_rows_avx2(q: &[u8], scales: &[f32], cols: usize, out: &mut [f32]) {
-    restore_rows_loop(q, scales, cols, out);
+fn restore_rows_avx2(q: &[u8], scales: &[f32], cols: usize, out: &mut [f32], stride: usize) {
+    restore_rows_loop(q, scales, cols, out, stride);
 }
 
 /// Rows of int8 `q` (each `cols` bytes) restored into `out` as f32, row r times `scales[r]`: `(q as i8 as f32) * scale`.
 pub(in crate::tinylm) fn restore_rows(q: &[u8], scales: &[f32], cols: usize, out: &mut [f32]) {
-    assert!(q.len() == out.len() && cols.checked_mul(scales.len()) == Some(q.len()), "restore: lengths do not match");
+    restore_rows_strided(q, scales, cols, out, cols);
+}
+
+pub(in crate::tinylm) fn restore_rows_strided(q: &[u8], scales: &[f32], cols: usize, out: &mut [f32], stride: usize) {
+    assert!(
+        stride >= cols
+            && cols.checked_mul(scales.len()) == Some(q.len())
+            && stride.checked_mul(scales.len()) == Some(out.len()),
+        "restore: lengths do not match"
+    );
     if cols == 0 {
         return;
     }
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2") {
         // SAFETY: the CPU has AVX2 (checked on the line above).
-        unsafe { restore_rows_avx2(q, scales, cols, out) };
+        unsafe { restore_rows_avx2(q, scales, cols, out, stride) };
         return;
     }
-    restore_rows_loop(q, scales, cols, out);
+    restore_rows_loop(q, scales, cols, out, stride);
 }
 
 pub(in crate::tinylm) fn restore_rows_with(kernel: Kernel, q: &[u8], scales: &[f32], cols: usize, out: &mut [f32]) {
@@ -152,7 +161,7 @@ pub(in crate::tinylm) fn restore_rows_with(kernel: Kernel, q: &[u8], scales: &[f
             "restore: lengths do not match"
         );
         if cols != 0 {
-            restore_rows_loop(q, scales, cols, out);
+            restore_rows_loop(q, scales, cols, out, cols);
         }
         return;
     }

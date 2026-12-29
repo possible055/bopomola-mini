@@ -1,5 +1,5 @@
-use super::{IdxTab, Lm, LmFences, LmLayout, MAGIC_V1, TriSlot};
-use crate::lm::{LmError, le_u32, le_u64};
+use super::{IdxTab, Lm, LmFences, LmLayout, LmV2Layout, MAGIC_V1, MAGIC_V2, TriSlot};
+use crate::lm::{LmError, le_f64, le_u32, le_u64};
 use crate::lmidx::{self, LmIdxError};
 use crate::storage::backing::StagedBytes;
 use crate::storage::block_cache::{Fence, StrFence};
@@ -60,6 +60,12 @@ impl Lm {
     /// end (`lmidx::check_back`); (4) each weight, by its bits. All validation and hashing run over `TempMapped` before `raw.into_cached()` and
     /// `idx.into_cached()` unmap the temporary mappings and hand the open handles to `BlockFile`.
     pub(super) fn parse_staged_idx(raw: StagedBytes, idx: Option<StagedBytes>) -> Result<Lm, LmError> {
+        if raw.starts_with(MAGIC_V2) {
+            if idx.is_some() {
+                return Err(LmError::Index(LmIdxError::UnsupportedModel));
+            }
+            return Lm::parse_staged_v2(raw);
+        }
         let total_len = raw.len();
         let (
             v,
@@ -242,7 +248,266 @@ impl Lm {
             v,
             c,
             e,
-            layout: LmLayout { voff, uni_off, ctx_id_off, ctx_tot_off, off_off, nxt_off, cnt_off, ctx_back, fences },
+            layout: LmLayout::V1 {
+                voff,
+                uni_off,
+                ctx_id_off,
+                ctx_tot_off,
+                off_off,
+                nxt_off,
+                cnt_off,
+                ctx_back,
+                fences,
+            },
+            classes: None,
+            sha,
+            kn: None,
+            tri_formal: TriSlot::Loaded(None),
+            tri_chat: TriSlot::Loaded(None),
+        })
+    }
+
+    fn parse_staged_v2(raw: StagedBytes) -> Result<Lm, LmError> {
+        const HEADER: usize = 96;
+        const MAX_V: u32 = 1 << 24;
+        let (v, c, e, n, eos_total, d, layout, sha) = {
+            let b: &[u8] = &raw;
+            if b.len() < HEADER || &b[..8] != MAGIC_V2 {
+                return Err(LmError::Format);
+            }
+            let v_u = le_u32(b, 8);
+            let c_u = le_u32(b, 12);
+            let e_u = le_u32(b, 16);
+            let flags = le_u32(b, 20);
+            let n = le_u64(b, 24);
+            let eos = le_u64(b, 32);
+            let d = le_f64(b, 40);
+            let vb_u = le_u32(b, 48);
+            let nou_u = le_u32(b, 52);
+            let not_u = le_u32(b, 56);
+            let noc_u = le_u32(b, 60);
+            let nhb_u = le_u32(b, 64);
+            if flags != 0
+                || b[68..96].iter().any(|&x| x != 0)
+                || !(2..=MAX_V).contains(&v_u)
+                || c_u > v_u
+                || nou_u > v_u
+                || not_u > c_u
+                || noc_u > e_u
+                || nhb_u > c_u
+                || n == 0
+                || !d.is_finite()
+                || d <= 0.0
+            {
+                return Err(LmError::Format);
+            }
+            let add = |p: u64, n: u64, sz: u64| {
+                n.checked_mul(sz).and_then(|bytes| p.checked_add(bytes)).ok_or(LmError::Format)
+            };
+            let (v64, e64) = (v_u as u64, e_u as u64);
+            let (nou, not, noc, nhb) = (nou_u as u64, not_u as u64, noc_u as u64, nhb_u as u64);
+            let mut p = HEADER as u64;
+            let voff_off = p as usize;
+            p = add(p, v64 + 1, 4)?;
+            let vocab_off = p as usize;
+            p = add(p, vb_u as u64, 1)?;
+            let uni_low_off = p as usize;
+            p = add(p, v64, 1)?;
+            let uni_ov_idx_off = p as usize;
+            p = add(p, nou, 4)?;
+            let uni_ov_val_off = p as usize;
+            p = add(p, nou, 8)?;
+            let ctx_off_off = p as usize;
+            p = add(p, v64 + 1, 4)?;
+            let tot_low_off = p as usize;
+            p = add(p, v64, 1)?;
+            let tot_ov_idx_off = p as usize;
+            p = add(p, not, 4)?;
+            let tot_ov_val_off = p as usize;
+            p = add(p, not, 8)?;
+            let edges_off = p as usize;
+            p = add(p, e64, 4)?;
+            let cnt_ov_idx_off = p as usize;
+            p = add(p, noc, 4)?;
+            let cnt_ov_val_off = p as usize;
+            p = add(p, noc, 4)?;
+            let hi_idx_off = p as usize;
+            p = add(p, nhb, 4)?;
+            let hi_back_off = p as usize;
+            p = add(p, nhb, 8)?;
+            if p != b.len() as u64 {
+                return Err(LmError::Format);
+            }
+            let (v, c, e, vb, nou, not, noc, nhb) = (
+                v_u as usize,
+                c_u as usize,
+                e_u as usize,
+                vb_u as usize,
+                nou_u as usize,
+                not_u as usize,
+                noc_u as usize,
+                nhb_u as usize,
+            );
+            if le_u32(b, voff_off) != 0 || le_u32(b, voff_off + 4 * v) as usize != vb {
+                return Err(LmError::Format);
+            }
+            let mut prev: Option<&[u8]> = None;
+            for i in 0..v {
+                let s = le_u32(b, voff_off + 4 * i) as usize;
+                let z = le_u32(b, voff_off + 4 * (i + 1)) as usize;
+                if s > z || z > vb {
+                    return Err(LmError::Format);
+                }
+                let w = &b[vocab_off + s..vocab_off + z];
+                std::str::from_utf8(w).map_err(|_| LmError::Format)?;
+                if (i == 0 && w != b"<s>")
+                    || (i == 1 && w != b"</s>")
+                    || (i >= 2 && (w == b"<s>" || w == b"</s>" || prev.is_some_and(|p| w <= p)))
+                {
+                    return Err(LmError::Format);
+                }
+                if i >= 2 {
+                    prev = Some(w);
+                }
+            }
+            if b[uni_low_off] != 0 || b[uni_low_off + 1] != 0 {
+                return Err(LmError::Format);
+            }
+            let mut pu = 0usize;
+            for i in 0..v {
+                if b[uni_low_off + i] == 255 {
+                    if pu >= nou
+                        || le_u32(b, uni_ov_idx_off + 4 * pu) as usize != i
+                        || le_u64(b, uni_ov_val_off + 8 * pu) < 255
+                    {
+                        return Err(LmError::Format);
+                    }
+                    pu += 1;
+                }
+            }
+            if pu != nou {
+                return Err(LmError::Format);
+            }
+            if le_u32(b, ctx_off_off) != 0
+                || le_u32(b, ctx_off_off + 4 * v) as usize != e
+                || le_u32(b, ctx_off_off + 4) != le_u32(b, ctx_off_off + 8)
+            {
+                return Err(LmError::Format);
+            }
+            let mut pt = 0usize;
+            let mut pc = 0usize;
+            let mut ph = 0usize;
+            let mut seen = 0usize;
+            for id in 0..v {
+                let lo = le_u32(b, ctx_off_off + 4 * id) as usize;
+                let hi = le_u32(b, ctx_off_off + 4 * (id + 1)) as usize;
+                if lo > hi || hi > e {
+                    return Err(LmError::Format);
+                }
+                let deg = hi - lo;
+                let tl = b[tot_low_off + id];
+                if deg == 0 {
+                    if tl != 0 {
+                        return Err(LmError::Format);
+                    }
+                    continue;
+                }
+                seen += 1;
+                if tl == 0 {
+                    return Err(LmError::Format);
+                }
+                let tot = if tl == 255 {
+                    if pt >= not || le_u32(b, tot_ov_idx_off + 4 * pt) as usize != id {
+                        return Err(LmError::Format);
+                    }
+                    let x = le_u64(b, tot_ov_val_off + 8 * pt);
+                    if x < 255 {
+                        return Err(LmError::Format);
+                    }
+                    pt += 1;
+                    x
+                } else {
+                    tl as u64
+                };
+                let mut prev_w = 0u32;
+                let mut sum = 0u64;
+                let mut kept = 0.0f64;
+                for j in lo..hi {
+                    let packed = le_u32(b, edges_off + 4 * j);
+                    let w = packed & 0x00ff_ffff;
+                    let cl = (packed >> 24) as u8;
+                    if w >= v_u || (j > lo && w <= prev_w) || cl == 0 {
+                        return Err(LmError::Format);
+                    }
+                    prev_w = w;
+                    let cnt = if cl == 255 {
+                        if pc >= noc || le_u32(b, cnt_ov_idx_off + 4 * pc) as usize != j {
+                            return Err(LmError::Format);
+                        }
+                        let x = le_u32(b, cnt_ov_val_off + 4 * pc);
+                        if x < 255 {
+                            return Err(LmError::Format);
+                        }
+                        pc += 1;
+                        x
+                    } else {
+                        cl as u32
+                    };
+                    sum = sum.checked_add(cnt as u64).ok_or(LmError::Format)?;
+                    kept += cnt as f64 - d;
+                }
+                if sum > tot {
+                    return Err(LmError::Format);
+                }
+                let back = 1.0 - kept / tot as f64;
+                if !back.is_finite() {
+                    return Err(LmError::Format);
+                }
+                if deg >= 16 {
+                    if ph >= nhb
+                        || le_u32(b, hi_idx_off + 4 * ph) as usize != id
+                        || le_f64(b, hi_back_off + 8 * ph).to_bits() != back.to_bits()
+                    {
+                        return Err(LmError::Format);
+                    }
+                    ph += 1;
+                }
+            }
+            if seen != c || pt != not || pc != noc || ph != nhb {
+                return Err(LmError::Format);
+            }
+            let layout = LmV2Layout {
+                voff_off,
+                vocab_off,
+                vocab_bytes: vb,
+                uni_low_off,
+                uni_ov_idx_off,
+                uni_ov_val_off,
+                n_ov_uni: nou,
+                ctx_off_off,
+                tot_low_off,
+                tot_ov_idx_off,
+                tot_ov_val_off,
+                n_ov_tot: not,
+                edges_off,
+                cnt_ov_idx_off,
+                cnt_ov_val_off,
+                n_ov_cnt: noc,
+                hi_idx_off,
+                hi_back_off,
+                n_hi_back: nhb,
+            };
+            (v, c, e, n, eos, d, layout, sha256_hex(b))
+        };
+        Ok(Lm {
+            raw: raw.into_cached(),
+            n,
+            d,
+            p_eos: eos_total as f64 / n as f64,
+            v,
+            c,
+            e,
+            layout: LmLayout::V2(layout),
             classes: None,
             sha,
             kn: None,

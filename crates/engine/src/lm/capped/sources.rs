@@ -121,7 +121,7 @@ impl CappedLexicon {
         out
     }
 
-    /// Pattern decoding (`decode_segment_pattern`): up to `PATTERN_READINGS` matching readings from `index`, taking up to `PER_KEY`
+    /// Pattern decoding (`decode_segment_pattern`): up to `PATTERN_READINGS` matching readings from `index`, taking the top
     /// capped entries from each, keeping every Pareto-undominated entry per word on `(lp0, -demote + boost - rpen + rd_term)` so
     /// demotion, word boost and reading terms cannot be hidden by raw-score dedup before beam scoring, ranked by effective static score,
     /// at most `PATTERN_WORDS_PENALIZED` from readings penalized more than the least penalized one, cut to `PATTERN_WORDS`, plus learned
@@ -178,7 +178,7 @@ impl CappedLexicon {
                 let key: Vec<String> = base.key_of(r).iter().map(|id| syl_names[id as usize].clone()).collect();
                 l.has_reading(&key)
             });
-            for p in range.take(PER_KEY) {
+            for p in range.take(self.per_key(units.len())) {
                 let e = self.cent(p);
                 let w = self.word_of(&e);
                 let lp0 = e.score;
@@ -190,7 +190,7 @@ impl CappedLexicon {
                     offset += v;
                 }
                 if let (Some(rd), Some(syl)) = (reading, first_syl) {
-                    offset += rd.term(base, syl, &w);
+                    offset += self.term_at(rd, p, syl, &w);
                 }
                 let eff = lp0 + offset;
                 match kept.get_mut(w.as_str()) {

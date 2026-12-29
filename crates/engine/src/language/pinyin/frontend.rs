@@ -1,7 +1,7 @@
 //! A pinyin line in, candidates out, through an engine's own lexicon and models (`Engine::decode_pattern`, `pattern_words`,
 //! `rerank_pattern`). Adapted from `alstonhsiao/BopoMola-pinyin` by Alston Hsiao (Apache-2.0).
 use super::abbr::abbr_symbols;
-use super::segment::{MAX_SYLLABLE, segmentations_tail};
+use super::segment::{MAX_SYLLABLE, visit_segmentations};
 use super::tolerant::{completions, typo_variants};
 use super::zhuyin::{syllables, to_zhuyin};
 use crate::language::pattern::{PatternIndex, PatternWord, Unit};
@@ -125,75 +125,92 @@ impl Frontend {
         Frontend { k, rerank, fuzzy: true, partial: true, inventory, unit_cache: RefCell::new(HashMap::new()) }
     }
 
-    fn read_unit(&self, index: &PatternIndex, p: &str, tail: bool) -> Option<(Unit, Kind)> {
+    fn cached_unit<T>(
+        &self,
+        index: &PatternIndex,
+        piece: &str,
+        tail: bool,
+        select: impl FnOnce(&Unit, Kind) -> T,
+    ) -> Option<T> {
         const UNIT_CACHE_CAP: usize = 4096;
-        let bytes = p.as_bytes();
+        let bytes = piece.as_bytes();
         if bytes.len() > MAX_SYLLABLE {
             return None;
         }
         let mut buf = [0u8; MAX_SYLLABLE];
         buf[..bytes.len()].copy_from_slice(bytes);
         let key = (bytes.len() as u8, buf, self.fuzzy, tail);
-        if let Some(hit) = self.unit_cache.borrow().get(&key) {
-            return hit.clone();
-        }
-        let got = unit_of(index, &self.inventory, p, self.fuzzy, tail);
         let mut cache = self.unit_cache.borrow_mut();
-        if cache.len() >= UNIT_CACHE_CAP {
+        if cache.len() >= UNIT_CACHE_CAP && !cache.contains_key(&key) {
             cache.retain(|_, v| v.is_some());
             if cache.len() >= UNIT_CACHE_CAP {
                 cache.clear();
             }
         }
-        cache.insert(key, got.clone());
-        got
+        let item = cache.entry(key).or_insert_with(|| unit_of(index, &self.inventory, piece, self.fuzzy, tail));
+        item.as_ref().map(|(unit, kind)| select(unit, *kind))
     }
 
-    /// True when `piece` is accepted as a complete syllable or abbreviation (`tail == false`), not an unfinished tail only.
+    fn read_unit(&self, index: &PatternIndex, piece: &str, tail: bool) -> Option<Unit> {
+        self.cached_unit(index, piece, tail, |unit, _| unit.clone())
+    }
+
+    fn kind(&self, index: &PatternIndex, piece: &str, tail: bool) -> Option<Kind> {
+        self.cached_unit(index, piece, tail, |_, kind| kind)
+    }
+
     pub(crate) fn is_finished_piece(&self, index: &PatternIndex, piece: &str) -> bool {
-        self.read_unit(index, piece, false).is_some()
+        self.kind(index, piece, false).is_some()
     }
 
-    /// True when `piece` is accepted as an unfinished trailing piece (`tail == true`).
     pub(crate) fn is_tail_piece(&self, index: &PatternIndex, piece: &str) -> bool {
-        self.partial && self.read_unit(index, piece, true).is_some()
+        self.partial && self.kind(index, piece, true).is_some()
     }
 
-    /// The segmentations of an already-normalized `norm` line, as (pieces, units), best first, at most `SEGMENTATIONS`.
     pub(crate) fn ranked_norm(&self, index: &PatternIndex, norm: &str) -> Vec<(Vec<String>, Vec<Unit>)> {
-        let partial = self.partial;
-        let is_piece = |p: &str| self.read_unit(index, p, false).is_some();
-        let is_tail = |p: &str| partial && self.read_unit(index, p, true).is_some();
-        let mut ranked: Vec<((usize, usize, usize), Vec<String>, Vec<Unit>)> =
-            segmentations_tail(norm, &is_piece, &is_tail, SEGMENTATIONS_RANKED)
-                .into_iter()
-                .map(|seg| {
-                    let n = seg.len();
-                    let read_all: Vec<(Unit, Kind)> = seg
-                        .iter()
-                        .enumerate()
-                        .map(|(i, p)| {
-                            self.read_unit(index, p, partial && i + 1 == n).expect("the segmenter accepted this piece")
-                        })
-                        .collect();
-                    let abbrs = read_all.iter().filter(|(_, k)| *k == Kind::Abbr).count();
-                    let partials = read_all.iter().filter(|(_, k)| *k == Kind::Partial).count();
-                    let units = read_all.into_iter().map(|(u, _)| u).collect();
-                    ((n, abbrs, partials), seg, units)
-                })
-                .collect();
-        ranked.sort_by_key(|(rank, _, _)| *rank);
-        // Never pad the beam budget with extra-abbreviation splits (`abbrs > best_abbrs`) or
-        // long-sentence combinatorial vowel splits (`ji+a`, `mi+an`, `ha+o`). Same-length
-        // ambiguities (`fangan` -> `fang'an` vs `fan'gan`) always have `n == best_n`; short inputs
-        // (`best_n <= 4`) also keep `n == best_n + 1` (e.g. `xian` vs `xi'an`).
-        if let Some(&((best_n, best_abbrs, _), _, _)) = ranked.first() {
-            let max_n = if best_n > 4 { best_n } else { best_n + 1 };
-            ranked.retain(|&((n, abbrs, _), _, _)| abbrs <= best_abbrs && n <= max_n);
+        let is_piece = |p: &str| self.is_finished_piece(index, p);
+        let is_tail = |p: &str| self.is_tail_piece(index, p);
+        let mut ranked = Vec::new();
+        let mut max_n = usize::MAX;
+        visit_segmentations(norm, &is_piece, &is_tail, SEGMENTATIONS_RANKED, |pieces| {
+            let n = pieces.len();
+            if ranked.is_empty() {
+                max_n = if n > 4 { n } else { n + 1 };
+            } else if n > max_n {
+                return false;
+            }
+            let mut abbrs = 0;
+            let mut partials = 0;
+            for (i, piece) in pieces.iter().enumerate() {
+                match self.kind(index, piece, self.partial && i + 1 == n).expect("the segmenter accepted this piece") {
+                    Kind::Abbr => abbrs += 1,
+                    Kind::Partial => partials += 1,
+                    Kind::Full => {}
+                }
+            }
+            ranked.push(((n, abbrs, partials), pieces.to_vec()));
+            true
+        });
+        ranked.sort_by_key(|(rank, _)| *rank);
+        if let Some(&((best_n, best_abbrs, _), _)) = ranked.first() {
+            ranked.retain(|&((_, abbrs, _), _)| abbrs <= best_abbrs);
+            ranked.truncate(if best_n >= 7 { 2 } else { SEGMENTATIONS });
         }
-        let seg_cap = if ranked.first().is_some_and(|&((n, _, _), _, _)| n >= 7) { 2 } else { SEGMENTATIONS };
-        ranked.truncate(seg_cap);
-        ranked.into_iter().map(|(_, pieces, units)| (pieces, units)).collect()
+        ranked
+            .into_iter()
+            .map(|((n, _, _), pieces)| {
+                pieces
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, piece)| {
+                        let unit = self
+                            .read_unit(index, piece, self.partial && i + 1 == n)
+                            .expect("the segmenter accepted this piece");
+                        (piece.to_owned(), unit)
+                    })
+                    .unzip()
+            })
+            .collect()
     }
 }
 

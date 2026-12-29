@@ -87,6 +87,7 @@ struct Work {
     layout: Layout,
     pred: PredMode,
     rerank: RerankMode,
+    rerank_cache: bool,
 }
 
 impl Work {
@@ -168,6 +169,7 @@ struct TraceAgg {
     scored_stretches: u64,
     forward_calls: u64,
     prefix_rows: u64,
+    cached_prefix_hit_rows: u64,
     suffix_rows: u64,
     logits_rows: u64,
     emb_us: u64,
@@ -196,6 +198,7 @@ impl TraceAgg {
             if let Some(tl) = &st.tinylm {
                 self.forward_calls += u64::from(tl.forward_calls);
                 self.prefix_rows += tl.prefix_rows as u64;
+                self.cached_prefix_hit_rows += tl.cached_prefix_hit_rows as u64;
                 self.suffix_rows += tl.suffix_rows as u64;
                 self.logits_rows += tl.logits_rows as u64;
                 self.emb_us += tl.emb_us;
@@ -226,6 +229,7 @@ impl TraceAgg {
             .u64("scored_stretches", self.scored_stretches)
             .u64("forward_calls", self.forward_calls)
             .u64("prefix_rows", self.prefix_rows)
+            .u64("cached_prefix_hit_rows", self.cached_prefix_hit_rows)
             .u64("suffix_rows", self.suffix_rows)
             .u64("logits_rows", self.logits_rows)
             .u64("emb_us", self.emb_us)
@@ -280,10 +284,10 @@ impl Record<'_> {
         Ok(())
     }
 
-    fn rerank(&mut self, eng: &mut Engine, event: usize) -> Result<(), String> {
+    fn rerank(&mut self, eng: &mut Engine, event: usize, reuse: bool) -> Result<(), String> {
         let Some(job) = eng.take_rerank_job() else { return Ok(()) };
         let start = self.start();
-        let result = job.run();
+        let result = if reuse { job.run() } else { job.run_uncached() };
         match (&mut *self, start) {
             (Self::Timed(timings, row), Some(start)) => {
                 timings.rerank_us.push(start.elapsed().as_micros() as u64);
@@ -333,7 +337,7 @@ fn compose_row(
     for (event, key) in keys.into_iter().enumerate() {
         record.key(eng, if key == ' ' { Key::new(KeyKind::Space) } else { Key::ch(key, 0) }, b'K')?;
         if work.rerank == RerankMode::Each || event == last {
-            record.rerank(eng, event)?;
+            record.rerank(eng, event, work.rerank_cache)?;
         }
         record.predict(eng, work.pred, event)?;
     }
@@ -451,6 +455,7 @@ pub(crate) fn run_replay(args: &[String]) -> Result<(), String> {
     let mut out_path: Option<PathBuf> = None;
     let mut sentences = None;
     let mut rerank = RerankMode::Each;
+    let mut rerank_cache = true;
     let mut stepped = false;
 
     let mut it = args.iter();
@@ -463,6 +468,7 @@ pub(crate) fn run_replay(args: &[String]) -> Result<(), String> {
             "--dataset" => dataset_spec = val()?,
             "--sentences" => sentences = parse_sentences(&val()?)?,
             "--rerank" => rerank = RerankMode::parse(&val()?)?,
+            "--no-rerank-cache" => rerank_cache = false,
             "--stepped" => stepped = true,
             "--variants" => variants_path = Some(PathBuf::from(val()?)),
             "--profile" => {
@@ -511,7 +517,7 @@ pub(crate) fn run_replay(args: &[String]) -> Result<(), String> {
         Layout::Pinyin => return Err("Simplified Pinyin replay requires the Windows host converter".into()),
         _ => return Err("unsupported benchmark layout".into()),
     };
-    let work = Work { layout: script.layout, pred: pred_mode, rerank };
+    let work = Work { layout: script.layout, pred: pred_mode, rerank, rerank_cache };
     let rows = &script.rows;
     let onednn_max_isa = backend.onednn_max_isa()?;
     let host = HostInfo::detect();
@@ -612,6 +618,7 @@ pub(crate) fn run_replay(args: &[String]) -> Result<(), String> {
         .str("packs", &packs_name)
         .str("pred", pred_mode.as_str())
         .str("rerank_mode", rerank.as_str())
+        .bool("rerank_cache", rerank_cache)
         .bool("interleaved", stepped)
         .obj("affinity", applied_aff.to_json())
         .usize("warmup_runs", warmup)

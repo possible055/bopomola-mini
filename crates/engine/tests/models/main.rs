@@ -3,7 +3,7 @@ mod mini_behaviors;
 use bopomola_engine::api::{
     Assets, BuildConfig, CandidateConfig, EnglishConfig, KeyConfig, LiveConfig, PunctConfig, ToleranceConfig,
 };
-use bopomola_engine::engine::{AssetMode, Engine, Key, KeyKind, Layout, PACK_ALL, ResetMode};
+use bopomola_engine::engine::{AssetMode, Engine, Key, KeyKind, Layout, PACK_ALL, PACK_ASTRO, ResetMode};
 use bopomola_engine::flypy::ShuangpinScheme;
 use bopomola_engine::lm::Profile;
 use bopomola_engine::tinylm::RerankLevel;
@@ -61,7 +61,6 @@ fn load_full_engine(mode: AssetMode) -> Engine {
         e
     };
     e.load_tinylm(&lm_dir().join("tinylm.sjtl")).unwrap();
-    e.load_colloquial(&lm_dir().join("colloquial.sjlm")).unwrap();
     e
 }
 
@@ -349,29 +348,22 @@ fn binary_indexes_mmap_matches_text_build() {
             }
         }
     }
-    for entry in fs::read_dir(lm_dir()).unwrap() {
-        let p = entry.unwrap().path();
-        if p.is_file() {
-            let name = p.file_name().unwrap();
-            if name != "bigram.sjli" {
-                let dst = copy_lm.join(name);
-                fs::hard_link(&p, &dst).or_else(|_| fs::copy(&p, &dst).map(|_| ())).unwrap();
-            }
-        }
+    for name in ["bigram.sjlm", "classes.sjc", "kn.sjkn", "trigram.sjt3"] {
+        let p = lm_dir().join(name);
+        let dst = copy_lm.join(name);
+        fs::hard_link(&p, &dst).or_else(|_| fs::copy(&p, &dst).map(|_| ())).unwrap();
     }
 
-    // Build text-backed engine first.
     let mut text_e = Engine::new(&copy_lex, Layout::Standard).unwrap();
     text_e.load_lm(&copy_lm.join("bigram.sjlm")).unwrap();
     assert_eq!(text_e.lexicon_source(), "text");
+    assert_eq!(text_e.predidx_source(), "text");
+    assert_eq!(text_e.lmidx_source(), "mmap");
 
-    // Now build binary indexes into the copied directories and verify mmap loads cleanly with identical output.
     let sjlx_bytes = bopomola_engine::lexbin::build_image(&copy_lex).unwrap();
     bopomola_engine::lexbin::write_atomic(&copy_lex.join("lexicon-core.sjlx"), &sjlx_bytes).unwrap();
     let sjpi_bytes = bopomola_engine::predidx::build_image(&copy_lex, &copy_lm.join("bigram.sjlm")).unwrap();
     bopomola_engine::lexbin::write_atomic(&copy_lex.join("predidx-core.sjpi"), &sjpi_bytes).unwrap();
-    let sjli_bytes = bopomola_engine::lmidx::build_image(&copy_lm.join("bigram.sjlm")).unwrap();
-    bopomola_engine::lexbin::write_atomic(&copy_lm.join("bigram.sjli"), &sjli_bytes).unwrap();
 
     let mut mmap_e = Engine::new(&copy_lex, Layout::Standard).unwrap();
     mmap_e.load_lm(&copy_lm.join("bigram.sjlm")).unwrap();
@@ -439,15 +431,29 @@ fn packs_layer_and_rerank_protect_load_cleanly() {
 
     assert!(Engine::new_with_packs(&lex_dir(), Layout::Standard, Some((&pdir, 1u32 << 31))).is_err());
 
-    // `波符` is listed in astro-protect.tsv so reranking must keep it rather than switching to `波幅`.
-    type_keys(&mut e, "1i zj6");
-    if let Some(job) = e.take_rerank_job() {
-        let res = job.run();
-        let _ = e.apply_rerank(res).unwrap();
-    }
-    let committed = e.key(Key::new(KeyKind::Enter)).unwrap();
-    assert_eq!(committed.commit, "波符");
-    assert!(committed.preedit.is_empty());
+    let check = |e: &mut Engine, keys: &str, first: &str, expected: &str| {
+        type_keys(e, keys);
+        assert_eq!(e.current_output().preedit, first);
+        let job = e.take_rerank_job().expect("rerank homophones");
+        e.apply_rerank(job.run()).unwrap();
+        let committed = e.key(Key::new(KeyKind::Enter)).unwrap();
+        assert_eq!(committed.commit, expected);
+        assert!(committed.preedit.is_empty());
+    };
+    check(&mut e, "1i zj6", "波幅", "波夫");
+
+    let shared = e.share().unwrap();
+    let dir = temp_dir("astro-protect");
+    fs::write(dir.join("astro-add.tsv"), "ㄅㄧㄢˋ-ㄌㄧˋ-ㄉㄧㄢˋ\t弁利電\t-0.8\tastro\n").unwrap();
+    let check_pack = |expected| {
+        let mut e = Engine::new_shared(&shared, Layout::Standard, Some((&dir, PACK_ASTRO))).unwrap();
+        e.apply(&live).unwrap();
+        check(&mut e, "1u04xu42u04", "弁利電", expected);
+    };
+    check_pack("便利店");
+    fs::write(dir.join("astro-protect.tsv"), "弁利電\tㄅㄧㄢˋ ㄌㄧˋ ㄉㄧㄢˋ\tpin\n").unwrap();
+    check_pack("弁利電");
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

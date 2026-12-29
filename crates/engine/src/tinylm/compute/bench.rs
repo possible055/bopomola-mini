@@ -164,10 +164,9 @@ mod tests {
         assert_eq!(scalar.active_isa_name(), "scalar");
 
         let cands = ["天氣", "我們"];
-        let was_trace = trace::is_enabled();
-        trace::set_enabled(true);
+        trace::acquire();
         let (ll_scalar, st_scalar) = trace::scope(|| scalar.ll_pred(&cands, "今天").unwrap().unwrap());
-        trace::set_enabled(was_trace);
+        trace::release();
         assert_eq!(st_scalar.unwrap().kernel, "scalar");
 
         #[cfg(target_arch = "x86_64")]
@@ -175,9 +174,9 @@ mod tests {
             let mut avx2 = TinyLm::parse(&bytes).unwrap();
             avx2.configure_backend_strict(InferenceBackend::Rust, IsaOverride::PlainAvx2).unwrap();
             assert_eq!(avx2.active_isa_name(), "avx2");
-            trace::set_enabled(true);
+            trace::acquire();
             let (ll_avx2, st_avx2) = trace::scope(|| avx2.ll_pred(&cands, "今天").unwrap().unwrap());
-            trace::set_enabled(was_trace);
+            trace::release();
             assert_eq!(st_avx2.unwrap().kernel, "avx2");
             assert_eq!(
                 ll_scalar.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),

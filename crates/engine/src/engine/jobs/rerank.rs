@@ -7,7 +7,7 @@ use crate::engine::flypy::{FlypyCandMeta, FlypyCandView, FlypyDecodedWord};
 use crate::engine::{Engine, EngineError, Key, KeyKind, Layout, MOD_SHIFT, Output, PAGE_SIZE, RerankVocabulary};
 use crate::lm::Profile;
 use crate::tinylm::trace::{self as tl_trace, TinyLmTraceStats};
-use crate::tinylm::{Learning, RerankLevel, TOPK, TinyLm, TinyLmError, fused_scores_and_eligible};
+use crate::tinylm::{Learning, RerankContext, RerankLevel, TOPK, TinyLm, TinyLmError, fused_scores_and_eligible};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -47,6 +47,34 @@ pub struct RerankJob {
     /// docs/spec/prediction.md §3.3 step 8: counts this job in `model`'s pending rerank jobs from the moment it is made until it has run (or is
     /// dropped unrun), so the prediction row leaves the model alone meanwhile. Holds no text.
     pub(in crate::engine) pending: crate::tinylm::RerankPending,
+}
+
+pub struct RerankWarmup {
+    model: Arc<TinyLm>,
+    epoch: u64,
+    key: String,
+}
+
+impl Drop for RerankWarmup {
+    fn drop(&mut self) {
+        let mut bytes = std::mem::take(&mut self.key).into_bytes();
+        bytes.fill(0);
+        std::hint::black_box(bytes);
+    }
+}
+
+impl RerankWarmup {
+    pub fn run_cancellable(self, live: Arc<AtomicU64>, expected: u64) -> Result<(), EngineError> {
+        crate::tinylm::cancel::scope(live, expected, || {
+            if crate::tinylm::cancel::is_cancelled() {
+                return Ok(());
+            }
+            match self.model.warm_rerank(&self.key, self.epoch) {
+                Ok(()) | Err(TinyLmError::Cancelled) => Ok(()),
+                Err(_) => Err(EngineError::Internal),
+            }
+        })
+    }
 }
 
 /// One stretch's choice: index into the job's paths, and that path when it is not the first.
@@ -210,17 +238,26 @@ impl RerankJob {
     /// candidate as the anchor, and the chosen position is mapped back to a `paths` index (a position outside `order` is no choice: the new first).
     /// An error of the small model keeps `paths[0]`, the decoder's first, before any mapping. With an empty `order` every list is the stretch's own.
     pub fn run(&self) -> RerankResult {
-        match self.run_inner() {
+        self.run_sync(true)
+    }
+
+    #[cfg(feature = "bench-isa")]
+    pub fn run_uncached(&self) -> RerankResult {
+        self.run_sync(false)
+    }
+
+    fn run_sync(&self, reuse: bool) -> RerankResult {
+        match self.run_inner(reuse) {
             RerankOutcome::Completed(res) => res,
             RerankOutcome::Cancelled(_) => unreachable!("run() executes outside any cancel scope"),
         }
     }
 
     pub fn run_cancellable(&self, live: Arc<AtomicU64>, expected: u64) -> RerankOutcome {
-        crate::tinylm::cancel::scope(live, expected, || self.run_inner())
+        crate::tinylm::cancel::scope(live, expected, || self.run_inner(true))
     }
 
-    fn run_inner(&self) -> RerankOutcome {
+    fn run_inner(&self, reuse: bool) -> RerankOutcome {
         // docs/spec/prediction.md §3.3 step 8: no longer pending once it has run, on every way out (a panic included). A job may run again
         // (`shanjie_rerank_run`); every run counts itself while it runs, so the first run's release does not let the row take the model.
         struct Ran<'a>(&'a crate::tinylm::RerankPending);
@@ -231,10 +268,10 @@ impl RerankJob {
         }
         let _active = crate::tinylm::RerankPending::new(&self.model);
         let _ran = Ran(&self.pending);
-        self.run_scoped()
+        self.run_scoped(reuse.then_some(self.pending.epoch()))
     }
 
-    pub(in crate::engine) fn run_scoped(&self) -> RerankOutcome {
+    fn run_scoped(&self, epoch: Option<u64>) -> RerankOutcome {
         let trace_on = tl_trace::is_enabled();
         let t_all = trace_on.then(Instant::now);
         let mut stretch_traces = if trace_on { Vec::with_capacity(self.stretches.len()) } else { Vec::new() };
@@ -252,7 +289,7 @@ impl RerankJob {
         }
         let mut before = self.left.clone();
         let mut choices = Vec::with_capacity(self.stretches.len());
-        for s in &self.stretches {
+        for (index, s) in self.stretches.iter().enumerate() {
             if crate::tinylm::cancel::is_cancelled() {
                 return RerankOutcome::Cancelled(build_trace(t_all, stretch_traces));
             }
@@ -264,7 +301,15 @@ impl RerankJob {
                 if s.order.is_empty() { s.ng.clone() } else { view.iter().map(|&i| s.ng[i] + s.bonus[i]).collect() };
             let b: Vec<f64> = view.iter().map(|&i| s.b.get(i).copied().unwrap_or(0.0)).collect();
             let masked: Vec<bool> = view.iter().map(|&i| s.masked.get(i).copied().unwrap_or(false)).collect();
-            let broken: Vec<u16> = view.iter().map(|&i| s.broken_curated.get(i).copied().unwrap_or(0)).collect();
+            let mixed_head = |i: usize| s.paths[i].first().is_some_and(|w| w.5);
+            let protect_mixed = self.model.use_eos() && view.first().is_some_and(|&i| mixed_head(i));
+            let broken: Vec<u16> = view
+                .iter()
+                .map(|&i| {
+                    let extra = u16::from(protect_mixed && !mixed_head(i));
+                    s.broken_curated.get(i).copied().unwrap_or(0).saturating_add(extra)
+                })
+                .collect();
             let cands: Vec<&str> = view.iter().map(|&i| surfaces[i].as_str()).collect();
             let max_cand_chars = cands.iter().take(TOPK).map(|c| c.chars().count()).max().unwrap_or(0);
             let key = self.model.key_for_len(&before, max_cand_chars);
@@ -274,11 +319,12 @@ impl RerankJob {
                 .colloquial
                 .as_ref()
                 .map(|_| view.iter().map(|&i| s.paths[i].iter().map(|w| w.0.as_str()).collect()).collect());
+            let context = RerankContext { epoch, stretch: Some((index, self.stretches.len())), omit_eos: s.omit_eos };
             let (picked, tl_stats) = tl_trace::scope(|| match (&self.colloquial, &words) {
-                (Some(co), Some(words)) => self
-                    .model
-                    .rerank_colloquial_with_broken(&ng, &cands, words, &key, co, self.level, &masked, &learn, &broken),
-                _ => self.model.rerank_with_broken(&ng, &cands, &key, self.params, &masked, &learn, &broken),
+                (Some(co), Some(words)) => self.model.rerank_colloquial_inner(
+                    &ng, &cands, words, &key, co, self.level, &masked, &learn, &broken, true, context,
+                ),
+                _ => self.model.rerank_inner(&ng, &cands, &key, self.params, &masked, &learn, &broken, true, context),
             });
             let (pick, at, ll) = match picked {
                 Ok((p, ll)) => match view.get(p) {
@@ -455,12 +501,35 @@ const _: () = {
 };
 
 impl Engine {
+    pub fn rerank_warmup(&self, map: Option<&HashMap<char, char>>) -> Option<RerankWarmup> {
+        let model = self.tinylm.as_ref()?;
+        if !self.jobs_on() || model.boundary_k().is_none() || self.left_committed_bytes != 0 {
+            return None;
+        }
+        let epoch = model.pred_epoch();
+        let normalized;
+        let before = if let Some(map) = map.filter(|m| !m.is_empty()) {
+            normalized = self.left_full.chars().map(|c| map.get(&c).copied().unwrap_or(c)).collect::<String>();
+            &normalized
+        } else {
+            &self.left_full
+        };
+        let key = model.key_for_len(before, 2);
+        if key.chars().count() < crate::tinylm::PRED_KEY_STEP {
+            return None;
+        }
+        Some(RerankWarmup { model: model.clone(), epoch, key })
+    }
+
     pub fn rerank_vocabulary(&self) -> Option<RerankVocabulary> {
         self.tinylm.clone().map(RerankVocabulary)
     }
 
     /// A context policy change retires pending work without decoding or changing the current screen.
     pub fn invalidate_rerank(&mut self) {
+        if let Some(model) = &self.tinylm {
+            model.forget_pred_prefix();
+        }
         let generation = next_generation();
         if let Some((held_generation, _)) = &mut self.held.texts
             && *held_generation == self.generation

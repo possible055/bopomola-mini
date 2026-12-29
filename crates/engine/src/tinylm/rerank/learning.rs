@@ -38,18 +38,32 @@ impl Learning {
 /// candidate `i`. `out[0]` is always `0`.
 pub fn broken_curated_counts<W: AsRef<str>, P: AsRef<[W]>>(
     words: &[P],
+    is_curated: impl FnMut(&str) -> bool,
+) -> Vec<u16> {
+    broken_counts(words, is_curated, false)
+}
+
+impl crate::lm::CappedLexicon {
+    pub fn broken_curated_counts<W: AsRef<str>, P: AsRef<[W]>>(&self, words: &[P]) -> Vec<u16> {
+        broken_counts(words, |word| self.is_curated(word), self.v2)
+    }
+}
+
+fn broken_counts<W: AsRef<str>, P: AsRef<[W]>>(
+    words: &[P],
     mut is_curated: impl FnMut(&str) -> bool,
+    allow_same_text: bool,
 ) -> Vec<u16> {
     if words.len() < 2 {
         return vec![0; words.len()];
     }
-    let mut cur_spans: Vec<(usize, usize)> = Vec::new();
+    let mut cur_spans = Vec::new();
     let mut pos = 0usize;
     for w in words[0].as_ref() {
         let ws = w.as_ref();
         let len = ws.chars().count();
         if len >= 2 && is_curated(ws) {
-            cur_spans.push((pos, pos + len));
+            cur_spans.push((pos, pos + len, ws));
         }
         pos += len;
     }
@@ -58,17 +72,25 @@ pub fn broken_curated_counts<W: AsRef<str>, P: AsRef<[W]>>(
     }
     let mut out = vec![0u16; words.len()];
     let mut cand_spans: Vec<(usize, usize)> = Vec::new();
+    let mut surface = Vec::new();
     for (i, path) in words.iter().enumerate().skip(1) {
         cand_spans.clear();
+        surface.clear();
         let mut cpos = 0usize;
         for w in path.as_ref() {
-            let len = w.as_ref().chars().count();
+            let len = if allow_same_text {
+                surface.extend(w.as_ref().chars());
+                surface.len() - cpos
+            } else {
+                w.as_ref().chars().count()
+            };
             cand_spans.push((cpos, cpos + len));
             cpos += len;
         }
         let mut broken = 0u16;
-        for &(a, b) in &cur_spans {
-            if !cand_spans.iter().any(|&(c, d)| c <= a && d >= b) {
+        for &(a, b, word) in &cur_spans {
+            let same = surface.get(a..b).is_some_and(|span| span.iter().copied().eq(word.chars()));
+            if !same && !cand_spans.iter().any(|&(c, d)| c <= a && d >= b) {
                 broken = broken.saturating_add(1);
             }
         }

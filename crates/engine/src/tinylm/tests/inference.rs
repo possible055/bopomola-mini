@@ -1,20 +1,15 @@
 use std::path::Path;
-use std::sync::Mutex;
 
 use super::fixtures::{Store, bits, random_file, random_file_dims, random_file_v6, shipped_bytes};
 use crate::learn::SENTINEL;
 use crate::tinylm::inference::prefix::{group_by_effective_prefix, prefix_kv_counter, saved_prefix_rows};
 use crate::tinylm::trace::{self, TinyLmTraceStats};
-use crate::tinylm::{BOS, Backend, PRED_KEY_MAX, SEP_CHAR, TinyLm, TinyLmError};
-
-static TRACE_LOCK: Mutex<()> = Mutex::new(());
+use crate::tinylm::{BOS, Backend, PRED_KEY_MAX, RerankContext, SEP_CHAR, TinyLm, TinyLmError};
 
 fn with_trace<R>(f: impl FnOnce() -> R) -> (R, TinyLmTraceStats) {
-    let _guard = TRACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let prev = trace::is_enabled();
-    trace::set_enabled(true);
+    trace::acquire();
     let (res, stats) = trace::scope(f);
-    trace::set_enabled(prev);
+    trace::release();
     (res, stats.expect("trace stats recorded"))
 }
 
@@ -364,6 +359,94 @@ fn prefix_tree_merges_nodes_and_omits_unscored_logits_rows() {
     }
 }
 
+#[test]
+fn rerank_reuses_only_matching_live_prefixes_across_stretches() {
+    use crate::tinylm::RerankPending;
+    use std::sync::Arc;
+
+    let m = Arc::new(TinyLm::parse(&random_file_dims(Store::Int8, 2, 4, 64, 16, 120)).unwrap());
+    let first = ["一丁丂", "七丁丂"];
+    let edited = ["七丁丄", "一丂丄"];
+    let run = |epoch, cands: &[&str], key: &str| {
+        let expected = m.rerank_ll_with(Backend::Plain, cands, key).unwrap();
+        let context = RerankContext { epoch, ..Default::default() };
+        let (got, stats) = with_trace(|| m.rerank_ll_at(cands, key, context).unwrap().unwrap());
+        assert_eq!(bits(&got), bits(&expected));
+        (stats.cached_prefix_hit_rows, stats.prefix_rows)
+    };
+    let pending = RerankPending::new(&m);
+    let a = Some(pending.epoch());
+    assert_eq!(run(a, &first, "丅"), (0, 6));
+    assert_eq!(run(a, &first, "丆"), (1, 5));
+    assert_eq!(run(a, &edited, "丅"), (5, 1));
+    assert_eq!(run(a, &first, "丅"), (6, 0));
+    assert_eq!(run(a, &first, "丆"), (6, 0));
+    assert_eq!(run(a, &edited, "丆"), (5, 1));
+    assert_eq!(run(a, &first, "丅"), (6, 0));
+    for _ in 0..4 {
+        assert_eq!(run(a, &edited, "丆"), (6, 0));
+    }
+    assert_eq!(run(a, &first, "丅"), (1, 5));
+    let context = RerankContext { epoch: a, ..Default::default() };
+    let live = Arc::new(std::sync::atomic::AtomicU64::new(1));
+    let cancelled = crate::tinylm::cancel::scope(live.clone(), 1, || {
+        m.score_tree(Backend::Plain, &edited, "丁", context, || live.store(2, std::sync::atomic::Ordering::Release))
+    });
+    assert_eq!(cancelled, Err(TinyLmError::Cancelled));
+    assert_eq!(run(a, &first, "丅"), (6, 0));
+    m.score_tree(Backend::Plain, &edited, "丆", context, || m.forget_pred_prefix()).unwrap();
+    assert_eq!(run(a, &edited, "丆"), (0, 6));
+    let new = RerankPending::new(&m);
+    assert_eq!(run(Some(new.epoch()), &edited, "丆"), (0, 6));
+    assert_eq!(run(Some(new.epoch()), &edited, "丆"), (6, 0));
+    m.trim_memory();
+    assert_eq!(run(Some(new.epoch()), &edited, "丆"), (0, 6));
+}
+
+#[test]
+fn rerank_long_stretches_share_warmed_context_across_edits() {
+    let model = TinyLm::parse(&random_file_v6(Store::Int8, 1, 2, 16, 64, 120, 62, 4)).unwrap();
+    let text: String = (0..64).map(|i| char::from_u32(0x4e00 + i).unwrap()).collect();
+    let left = model.key_for(&text);
+    let key = model.key_for_len(&left, 2);
+    assert_eq!(key, left.chars().skip(16).collect::<String>());
+    assert_eq!(key, model.key_for_len(&left, 17));
+    assert_eq!(model.key_for_len(&left, 18), left.chars().skip(32).collect::<String>());
+    let second = model.key_for_len(&format!("{left}甲乙"), 2);
+    assert_eq!(second, format!("{key}甲乙"));
+    let epoch = model.pred_epoch();
+    model.warm_rerank(&key, epoch).unwrap();
+    let run = |before: &str, words: &[&str]| {
+        let expected = model.rerank_ll_with(Backend::Plain, words, before).unwrap();
+        let context = RerankContext { epoch: Some(model.pred_epoch()), ..Default::default() };
+        let (actual, stats) = with_trace(|| model.rerank_ll_at(words, before, context).unwrap().unwrap());
+        assert_eq!(bits(&actual), bits(&expected));
+        (stats.cached_prefix_hit_rows, stats.prefix_rows)
+    };
+    let words = ["一丁", "七丂"];
+    assert_eq!(run(&key, &words), (47, 2));
+    assert_eq!(run(&second, &words), (47, 4));
+    assert_eq!(run(&key, &["一", "七"]), (47, 0));
+    assert_eq!(run(&second, &["一丁", "丄丂"]), (50, 1));
+    assert_eq!(run(&key, &words), (49, 0));
+    let segment = |i, text: &str| {
+        let context = RerankContext { epoch: Some(model.pred_epoch()), stretch: Some((i, 6)), omit_eos: false };
+        let (got, trace) = with_trace(|| model.rerank_ll_at(&words, text, context).unwrap().unwrap());
+        let want = model.rerank_ll_with(Backend::Plain, &words, text).unwrap();
+        assert_eq!(bits(&got), bits(&want));
+        trace.path
+    };
+    for i in 0..6 {
+        assert_eq!(segment(i, &format!("{key}{i}")), "prefix_tree");
+    }
+    assert_eq!(segment(0, &format!("{key}0")), "stretch_scores");
+    assert_eq!(segment(0, &format!("{key}一")), "prefix_tree");
+    model.forget_pred_prefix();
+    model.warm_rerank(&key, epoch).unwrap();
+    assert_eq!(run(&key, &words), (0, 49));
+    assert_eq!(segment(0, &format!("{key}一")), "prefix_tree");
+}
+
 /// One-character candidates share one scored logits row at the end of their prefix, and nine
 /// two-character candidates with an empty key share the single `[BOS]` root; both match
 /// `ll_many_with` bit-for-bit.
@@ -395,8 +478,49 @@ fn one_character_and_nine_empty_key_candidates_match_bit_for_bit() {
     check("d64/default", &bytes_d64, Backend::DEFAULT);
 }
 
+#[test]
+fn sjtl0007_scores_eos_only_for_closed_reranks() {
+    use crate::tinylm::{Learning, RerankPending};
+    use std::sync::Arc;
+
+    let mut bytes = random_file_v6(Store::Int8, 1, 2, 16, 10, 40, 8, 2);
+    let v6 = TinyLm::parse(&bytes).unwrap();
+    bytes[..8].copy_from_slice(b"SJTL0007");
+    bytes[8..12].copy_from_slice(&7u32.to_le_bytes());
+    assert!(matches!(TinyLm::parse(&bytes), Err(TinyLmError::Format)));
+    bytes[248..252].copy_from_slice(&3u32.to_le_bytes());
+    let last_char = 256 + 4 * (40 - 5);
+    bytes.drain(last_char..last_char + 4);
+    let m = Arc::new(TinyLm::parse(&bytes).unwrap());
+    assert_eq!(m.sequence("一\0", "丁").unwrap(), (vec![BOS, 3, 38, 4, 39], 3));
+    assert_eq!(m.sequence("", "").unwrap(), (vec![BOS], 1));
+    let before = "一".repeat(8);
+    assert_eq!(m.key_for_len(&before, 2).chars().count(), 6);
+    assert_eq!(m.key_for_pred(&before, 2).chars().count(), 7);
+    assert_eq!(m.key_for_pred_chain(&before, 2).chars().count(), 7);
+
+    let words = ["丁", "丂"];
+    let items = [("一", "丁"), ("一", "丂")];
+    let closed = m.ll_many(&items).unwrap();
+    let open = v6.ll_many(&items).unwrap();
+    assert!(closed.iter().zip(&open).all(|(a, b)| a < b));
+    assert_eq!(m.ll_pred(&words, "一").unwrap().unwrap(), open);
+    let pending = RerankPending::new(&m);
+    let run = |cands: &[&str], omit_eos| {
+        let context = RerankContext { epoch: Some(pending.epoch()), stretch: Some((0, 2)), omit_eos };
+        m.rerank_inner(&[0.0, 0.0], cands, "一", (1.0, 1.0, 0.0), &[], &Learning::default(), &[], true, context)
+    };
+    for (omit_eos, expected) in [(true, &open), (false, &closed), (true, &open)] {
+        assert_eq!(&run(&words, omit_eos).unwrap().1.unwrap(), expected);
+    }
+    let long = "丁".repeat(9);
+    assert_eq!(run(&[&long, "丂"], true), Err(TinyLmError::TooLong));
+    assert_eq!(m.sequence("", &long), Err(TinyLmError::TooLong));
+    assert_eq!(m.ll_pred(&[&long], "").unwrap().unwrap(), v6.ll_many(&[("", &long)]).unwrap());
+}
+
 /// docs/spec/prediction.md §3.3 step 8: `key_for_pred` keeps a text of `PRED_KEY_MAX` characters or fewer whole and cuts a longer one's front by the
-/// fewest whole `PRED_KEY_STEP`s that bring it to `PRED_KEY_MAX` or fewer, then keys it as `key_for_len` does.
+/// fewest whole `PRED_KEY_STEP`s that bring it to `PRED_KEY_MAX` or fewer, then applies the prediction-chain key policy.
 #[test]
 fn key_for_pred_cuts_the_front_by_whole_steps() {
     let m = TinyLm::parse(&random_file_v6(Store::Int8, 1, 2, 16, 64, 120, 62, 4)).unwrap();
@@ -407,7 +531,7 @@ fn key_for_pred_cuts_the_front_by_whole_steps() {
         let kept: String = before.chars().skip(cut).collect();
         assert!(kept.chars().count() <= PRED_KEY_MAX, "{len}");
         for n in [1, 2, 4, 9] {
-            assert_eq!(m.key_for_pred(&before, n), m.key_for_len(&kept, n), "len {len} n {n}");
+            assert_eq!(m.key_for_pred(&before, n), m.key_for_pred_chain(&kept, n), "len {len} n {n}");
         }
     }
     // While the text grows from 56 to 71 characters, the key keeps its first character (the row's kept prefix stays a prefix of the next key).

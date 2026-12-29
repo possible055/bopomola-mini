@@ -278,7 +278,8 @@ fn poll_dispatches_prediction_after_rerank_and_replays_until_ack() {
     });
     let auth = ConnAuth::default();
     let me = Owner { conn: 1, ctx: 1 };
-    for c in ['u', '4'] {
+    let keys = ['t', '6'];
+    for c in keys {
         reference.key(CoreKey::ch(c, 0)).unwrap();
         reference.take_pred_job();
         send_key(&svc, 1, 1, ch(c), &auth);
@@ -315,7 +316,7 @@ fn poll_dispatches_prediction_after_rerank_and_replays_until_ack() {
     assert!(!commit.is_empty());
     assert!(utf16_to_string(&send_key(&svc, 1, 1, key_enter(), &auth).commit) == commit);
 
-    for c in ['u', '4'] {
+    for c in keys {
         send_key(&svc, 1, 1, ch(c), &auth);
     }
     resume.send(()).unwrap();
@@ -331,7 +332,7 @@ fn poll_dispatches_prediction_after_rerank_and_replays_until_ack() {
 fn manual_selection_uses_the_presented_candidate_order() {
     let auth = ConnAuth::default();
     let me = Owner { conn: 1, ctx: 1 };
-    for (layout, keys, key, index) in [(3, "gongyuan", ch('2'), 1), (2, "gsyr", Key { kind: 16, ..ch('1') }, 0)] {
+    for (layout, keys, key, index) in [(3, "changxuan", ch('2'), 1), (2, "ihxr", Key { kind: 16, ..ch('1') }, 0)] {
         let (svc, _) = make_service(Settings { layout, ..Settings::default() });
         let rerank = || {
             let mut input = keys.chars();
@@ -434,10 +435,9 @@ fn send_key_ctx(svc: &InputService, conn: u64, ctx: u64, key: Key, left_context:
 
 #[test]
 fn left_context_preserved_on_subsequent_keys_and_cleared_on_commit_or_denied() {
-    let (svc, _) = make_service(Settings::default());
+    let (svc, store) = make_service(Settings::default());
     let auth = ConnAuth { allow_left_context: true, ..ConnAuth::default() };
 
-    // Key 1 carries left context; recur_pairs must become > 0.
     let _ = send_key_ctx(&svc, 1, 1, ch('s'), "今天天氣真好", &auth);
     let (recur1, ready1) = svc.test_recur_and_ready();
     assert!(recur1 > 0, "Key 1 must populate left-context recurrence");
@@ -461,9 +461,16 @@ fn left_context_preserved_on_subsequent_keys_and_cleared_on_commit_or_denied() {
     assert_eq!(recur_after, 0, "composition end must clear left context");
     assert!(!ready_after);
 
-    // Denied token gate must clear any prior left context even if client sends text.
+    store.write(SettingKey::Prediction, 0).unwrap();
+    svc.on_settings_changed();
+    let context = "今天這裡天氣真好".repeat(8);
+    let first = send_key_ctx(&svc, 1, 1, ch('s'), &context, &auth);
+    assert!(!first.pending);
+    let poll = svc.handle_poll(Owner { conn: 1, ctx: 1 }, 0);
+    assert!(!poll.pending && matches!(poll.what, PollResult::Idle));
     let denied = ConnAuth { allow_left_context: false, ..ConnAuth::default() };
-    let _ = send_key_ctx(&svc, 1, 2, ch('s'), "今天天氣真好", &denied);
+    let switched = send_key_ctx(&svc, 1, 2, ch('s'), &context, &denied);
+    assert!(switched.took_over && !switched.pending);
     let (recur_denied, _) = svc.test_recur_and_ready();
     assert_eq!(recur_denied, 0, "disallowed token gate must clear left context");
 }

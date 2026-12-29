@@ -11,10 +11,10 @@ use crate::tinylm::inference::dual::Worker;
 use crate::tinylm::inference::{ScratchSlot, WeightScratchSlot};
 use crate::tinylm::weights::{Layer, Matrix, SjtlBytes, Weights};
 use crate::tinylm::{
-    BackendFallback, HEADER, HEADER_V2, HEADER_V3, HEADER_V4, HEADER_V5, HEADER_V6, InferenceBackend, KnPairing, MAGIC,
-    MAGIC_V2, MAGIC_V3, MAGIC_V4, MAGIC_V5, MAGIC_V6, MAX_CTX, MAX_D, MAX_FILE, MAX_LAYERS, MAX_V, PRED_KEY_MAX,
-    PRED_KEY_STEP, RerankLevel, SEP_CHAR, TinyLmError, VERSION, VERSION_V2, VERSION_V3, VERSION_V4, VERSION_V5,
-    VERSION_V6, valid_params,
+    BackendFallback, FLAG_EOS, FLAG_SEP, HEADER, HEADER_V2, HEADER_V3, HEADER_V4, HEADER_V5, HEADER_V6, HEADER_V7,
+    InferenceBackend, KnPairing, MAGIC, MAGIC_V2, MAGIC_V3, MAGIC_V4, MAGIC_V5, MAGIC_V6, MAGIC_V7, MAX_CTX, MAX_D,
+    MAX_FILE, MAX_LAYERS, MAX_V, PRED_KEY_MAX, PRED_KEY_STEP, RerankLevel, SEP_CHAR, TinyLmError, VERSION, VERSION_V2,
+    VERSION_V3, VERSION_V4, VERSION_V5, VERSION_V6, VERSION_V7, valid_params,
 };
 use std::path::Path;
 
@@ -75,8 +75,10 @@ pub struct TinyLm {
     kn_sha: Option<[u8; 32]>,
     /// Version 5: the declared left-context length L (characters); `None` for versions 1 to 4.
     pub(in crate::tinylm) left_len: Option<usize>,
-    /// Version 6 with the boundary flag: the policy-key threshold K (Han characters); `None` otherwise. [SEP] is then id V - 1.
+    /// Policy-key threshold in Han characters for boundary-format models.
     pub(in crate::tinylm) boundary_k: Option<usize>,
+    /// Version 7 (`SJTL0007`, flags = 3) appends and scores `[EOS]` on rerank sequences.
+    pub(in crate::tinylm) use_eos: bool,
     pub(in crate::tinylm) ids: CharIdTable,
     /// The vocabulary size V (rows of `emb`).
     pub(in crate::tinylm) v: usize,
@@ -224,6 +226,7 @@ struct ParsedSjtl {
     kn_sha: Option<[u8; 32]>,
     left_len: Option<usize>,
     boundary_k: Option<usize>,
+    use_eos: bool,
     ids: CharIdTable,
     v: usize,
     emb: Matrix,
@@ -368,13 +371,15 @@ impl TinyLm {
         // choose, in this one match, the header length (the one length the vocabulary start, the tensor start and `want` use),
         // whether the deltas are there, whether the levels are and whether the side file hash is; the file must hold the whole
         // header before any field past the version is read.
-        let (header, deltas, levels, kn) = match (&bytes[..8], u32_at(8)) {
+        let version = u32_at(8);
+        let (header, deltas, levels, kn) = match (&bytes[..8], version) {
             (m, VERSION) if m == MAGIC => (HEADER, false, false, false),
             (m, VERSION_V2) if m == MAGIC_V2 => (HEADER_V2, true, false, false),
             (m, VERSION_V3) if m == MAGIC_V3 => (HEADER_V3, true, true, false),
             (m, VERSION_V4) if m == MAGIC_V4 => (HEADER_V4, true, true, true),
             (m, VERSION_V5) if m == MAGIC_V5 => (HEADER_V5, true, true, true),
             (m, VERSION_V6) if m == MAGIC_V6 => (HEADER_V6, true, true, true),
+            (m, VERSION_V7) if m == MAGIC_V7 => (HEADER_V7, true, true, true),
             _ => return Err(bad),
         };
         if bytes.len() < header {
@@ -405,23 +410,25 @@ impl TinyLm {
             return Err(bad);
         }
         // docs/spec/semantic-rerank.md §5.2: 1 <= L <= ctx - 2 (ctx >= 2 was checked above).
-        let left_len = (header >= HEADER_V5).then(|| u32_at(HEADER_V4) as usize);
+        let left_len = (version >= VERSION_V5).then(|| u32_at(HEADER_V4) as usize);
         if left_len.is_some_and(|l| l == 0 || l > ctx - 2) {
             return Err(bad);
         }
-        // docs/spec/semantic-rerank.md §2.1: version 6's flags (bit 0 only) and K (1 <= K <= ctx - 2 with bit 0, else 0).
-        let boundary_k = if header == HEADER_V6 {
+        let use_eos = version == VERSION_V7;
+        let boundary_k = if version >= VERSION_V6 {
             let (flags, k) = (u32_at(HEADER_V5), u32_at(HEADER_V5 + 4) as usize);
-            match flags {
-                0 if k == 0 => None,
-                1 if (1..=ctx - 2).contains(&k) => Some(k),
-                _ => return Err(bad),
+            let required = if use_eos { FLAG_SEP | FLAG_EOS } else { FLAG_SEP };
+            if !use_eos && flags == 0 && k == 0 {
+                None
+            } else if flags == required && (1..=ctx - 2).contains(&k) {
+                Some(k)
+            } else {
+                return Err(bad);
             }
         } else {
             None
         };
-        // PAD, UNK, BOS and (boundary format) [SEP] are ids too: fewer than that cannot even hold the specials.
-        let specials = 3 + boundary_k.is_some() as usize;
+        let specials = 3 + usize::from(boundary_k.is_some()) + usize::from(use_eos);
         if v < specials {
             return Err(bad);
         }
@@ -470,6 +477,7 @@ impl TinyLm {
             kn_sha,
             left_len,
             boundary_k,
+            use_eos,
             ids,
             v,
             emb,
@@ -493,6 +501,7 @@ impl TinyLm {
             kn_sha: p.kn_sha,
             left_len: p.left_len,
             boundary_k: p.boundary_k,
+            use_eos: p.use_eos,
             ids: p.ids,
             v: p.v,
             emb: p.emb,
@@ -525,7 +534,7 @@ impl TinyLm {
         self.raw.is_file()
     }
 
-    /// The context window in characters (a candidate longer than `ctx - 1` is `TooLong`).
+    /// Context window in tokens, including special tokens.
     pub fn ctx(&self) -> usize {
         self.ctx
     }
@@ -563,8 +572,7 @@ impl TinyLm {
 
     /// The key a stretch is scored with, `before` being the text in front of it (the left context, then the display before the
     /// stretch): for a model declaring L (SJTL0005) its last L characters as they are; for versions 1 to 4 `learn::context_key` of it.
-    /// The one rule of the engine's rerank jobs and the evaluation CLI (docs/spec/semantic-rerank.md §5.2). Of a declared key
-    /// the model sees at most ctx - 1 - |candidate| characters (`ll_many`'s window), i.e. min(L, ctx - 1 - |c|).
+    /// Boundary-format models also apply `key_for_len` before scoring.
     pub fn key_for(&self, before: &str) -> String {
         match self.left_len {
             Some(l) => last_chars(before, l),
@@ -572,22 +580,50 @@ impl TinyLm {
         }
     }
 
-    /// The policy-key threshold K of a version 6 file with the boundary flag; `None` for every other file.
+    /// The policy-key threshold K for models with the boundary flag.
     pub fn boundary_k(&self) -> Option<usize> {
         self.boundary_k
+    }
+
+    pub fn use_eos(&self) -> bool {
+        self.use_eos
+    }
+
+    pub(in crate::tinylm) fn sep_id(&self) -> Option<u32> {
+        self.boundary_k.map(|_| (self.v - 1 - usize::from(self.use_eos)) as u32)
+    }
+
+    pub(in crate::tinylm) fn max_rerank_cand_len(&self) -> usize {
+        self.ctx - 1 - usize::from(self.use_eos)
     }
 
     /// The key a stretch is scored with when the longest candidate of its pool has `n` characters (docs/spec/semantic-rerank.md §5.2). Versions
     /// 1 to 5 and a version 6 without the boundary flag ignore `n`: `key_for`. With the boundary flag (the research side's
     /// `keys.policy_key_b(before[-L:], n, K)`): the last L characters of `before`, each run of non-Han characters one `SEP_CHAR`
-    /// (a leading one dropped), cut to the last 63 - n tokens (then a leading `SEP_CHAR` dropped; empty when n >= 63); when that holds at
+    /// (a leading one dropped), cut in 16-token steps to fit the longest candidate and special tokens (exactly when less than one step fits); when that holds at
     /// least K Han characters it is the key, else the shipped key (`context_key` of those L characters, `SENTINEL` being empty) cut the same way.
     pub fn key_for_len(&self, before: &str, n: usize) -> String {
+        self.boundary_key(before, self.max_rerank_cand_len().saturating_sub(n), PRED_KEY_STEP)
+    }
+
+    pub fn key_for_pred_chain(&self, before: &str, n: usize) -> String {
+        self.boundary_key(before, (self.ctx - 1).saturating_sub(n), 1)
+    }
+
+    fn boundary_key(&self, before: &str, keep: usize, step: usize) -> String {
         let (Some(k), Some(l)) = (self.boundary_k, self.left_len) else { return self.key_for(before) };
         let raw = last_chars(before, l);
+        // Anchor the cut to the start of the job, including earlier stretches already outside L.
+        let skipped = before.len() - raw.len();
+        let skipped = before[..skipped].chars().count() % step;
         let fit = |mut t: Vec<char>| -> Vec<char> {
-            let keep = (self.ctx - 1).saturating_sub(n);
-            t.drain(..t.len().saturating_sub(keep));
+            let overflow = t.len().saturating_sub(keep);
+            let cut = if keep < step || t.len() < step {
+                overflow
+            } else {
+                ((overflow + skipped).div_ceil(step) * step - skipped).min(t.len())
+            };
+            t.drain(..cut);
             if t.first() == Some(&SEP_CHAR) {
                 t.remove(0);
             }
@@ -609,14 +645,14 @@ impl TinyLm {
         fit(if ship == SENTINEL { Vec::new() } else { ship.chars().collect() }).into_iter().collect()
     }
 
-    /// docs/spec/prediction.md §3.3 step 8: the key the prediction row scores a start with, `before` being the text before the start: `key_for_len` of
+    /// docs/spec/prediction.md §3.3 step 8: the key the prediction row scores a start with, `before` being the text before the start: `key_for_pred_chain` of
     /// `before` with its front cut first when it is longer than `PRED_KEY_MAX` characters, by the fewest whole `PRED_KEY_STEP`s that bring it to
     /// `PRED_KEY_MAX` or fewer. The rerank jobs keep `key_for_len` of the whole text.
     pub fn key_for_pred(&self, before: &str, n: usize) -> String {
         let len = before.chars().count();
         let cut = if len > PRED_KEY_MAX { (len - PRED_KEY_MAX).div_ceil(PRED_KEY_STEP) * PRED_KEY_STEP } else { 0 };
         let at = before.char_indices().nth(cut).map_or(before.len(), |(i, _)| i);
-        self.key_for_len(&before[at..], n)
+        self.key_for_pred_chain(&before[at..], n)
     }
 
     /// SHA-256 (hex) of the `.sjtl` bytes `load_paired` parsed (empty for `parse` and `load`).

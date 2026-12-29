@@ -74,6 +74,7 @@ mod pool_recur_tests {
             layer,
             shown: 0,
             gap: String::new(),
+            omit_eos: false,
         }
     }
     /// docs/spec/decoder.md §7: the Han part of a mixed word the decoder's first path took protects itself for the one job: the candidates that do not
@@ -372,7 +373,7 @@ mod pool_recur_tests {
             let _: crate::tinylm::RerankPending = pending;
         }
         fn stretch_fields(s: Stretch) {
-            let Stretch { at, paths, ng, bonus, order, masked, broken_curated, b, layer, shown, gap } = s;
+            let Stretch { at, paths, ng, bonus, order, masked, broken_curated, b, layer, shown, gap, omit_eos } = s;
             let _: (
                 usize,
                 Vec<Vec<JobWord>>,
@@ -385,7 +386,8 @@ mod pool_recur_tests {
                 SinitLayer,
                 usize,
                 String,
-            ) = (at, paths, ng, bonus, order, masked, broken_curated, b, layer, shown, gap);
+                bool,
+            ) = (at, paths, ng, bonus, order, masked, broken_curated, b, layer, shown, gap, omit_eos);
         }
         let _ = (job_fields, stretch_fields);
     }
@@ -597,7 +599,27 @@ mod async_rerank_tests {
     }
 
     #[test]
-    fn flypy_apply_rerank_syncs_candidates_and_space_commits_reranked_text() {
+    fn clearing_external_context_retires_warmup() {
+        use std::sync::atomic::AtomicU64;
+
+        let model = Arc::new(TinyLm::parse(&random_file_v6(Store::Int8, 1, 2, 16, 64, 120, 62, 4)).unwrap());
+        let mut e = context_engine(Layout::Standard, model.clone());
+        let live = Arc::new(AtomicU64::new(1));
+        assert!(e.rerank_warmup(None).is_none());
+        e.set_left_context(&"一".repeat(64));
+        e.rerank_warmup(None).unwrap().run_cancellable(live.clone(), 0).unwrap();
+        assert!(!model.has_scratch());
+        let stale = e.rerank_warmup(None).unwrap();
+        e.set_left_context("");
+        stale.run_cancellable(live.clone(), 1).unwrap();
+        assert!(!model.has_scratch());
+        e.set_left_context(&"一".repeat(64));
+        e.rerank_warmup(None).unwrap().run_cancellable(live, 1).unwrap();
+        assert!(model.has_scratch());
+        assert!(!model.rerank_pending());
+    }
+
+    fn tiny_bigram() -> Arc<Lm> {
         let mut lm_bytes = b"SJLM0001".to_vec();
         lm_bytes.extend(4u32.to_le_bytes());
         lm_bytes.extend(10u64.to_le_bytes());
@@ -627,7 +649,43 @@ mod async_rerank_tests {
         for c in [3u32, 2, 2] {
             lm_bytes.extend(c.to_le_bytes());
         }
-        let lm = Arc::new(Lm::parse(&lm_bytes).unwrap());
+        Arc::new(Lm::parse(&lm_bytes).unwrap())
+    }
+
+    #[test]
+    fn learned_zhuyin_rerank_matches_cold_second_pass() {
+        let run = |cold: bool| {
+            let mut e = context_engine(Layout::Standard, toy_tinylm());
+            e.set_learning(true);
+            e.set_today(Some(100));
+            let coarse = crate::learn::record_key(SENTINEL.to_owned(), Some("ㄏㄠˇ"));
+            e.learner.teach(&coarse, &["ㄋㄧˇ".into()], "妳", "你", 100);
+            let mut pools = Vec::new();
+            let mut lifted = 0;
+            for key in "su3cl3cl3cl3cl3cl3".chars().map(|c| Key::ch(c, 0)) {
+                if cold {
+                    e.lift_caches.clear();
+                }
+                e.key(key).unwrap();
+                if let Some(job) = e.take_rerank_job() {
+                    lifted += e.sinit_stats().stretches;
+                    pools.push((job.candidates(), job.sinit_weights()));
+                    e.apply_rerank(job.run()).unwrap();
+                }
+            }
+            assert!(lifted > 1);
+            assert_eq!(e.lift_caches.len(), 1);
+            let committed = e.key(Key::new(KeyKind::Enter)).unwrap().commit;
+            assert!(!committed.is_empty());
+            assert!(e.lift_caches.is_empty());
+            (pools, committed)
+        };
+        assert!(run(false) == run(true));
+    }
+
+    #[test]
+    fn flypy_apply_rerank_syncs_candidates_and_space_commits_reranked_text() {
+        let lm = tiny_bigram();
 
         let lex_text = "\
 ㄋㄧˇ 你 -1.5
@@ -678,36 +736,7 @@ mod async_rerank_tests {
 
     #[test]
     fn flypy_rerank_respects_demote_flag() {
-        let mut lm_bytes = b"SJLM0001".to_vec();
-        lm_bytes.extend(4u32.to_le_bytes());
-        lm_bytes.extend(10u64.to_le_bytes());
-        lm_bytes.extend(4u64.to_le_bytes());
-        lm_bytes.extend(0.75f64.to_le_bytes());
-        for w in ["<s>", "</s>", "a", "b"] {
-            lm_bytes.extend((w.len() as u16).to_le_bytes());
-            lm_bytes.extend(w.as_bytes());
-        }
-        for u in [0u64, 0, 6, 4] {
-            lm_bytes.extend(u.to_le_bytes());
-        }
-        lm_bytes.extend(2u32.to_le_bytes());
-        for c in [0u32, 2] {
-            lm_bytes.extend(c.to_le_bytes());
-        }
-        for t in [5u64, 4] {
-            lm_bytes.extend(t.to_le_bytes());
-        }
-        for o in [0u32, 2, 3] {
-            lm_bytes.extend(o.to_le_bytes());
-        }
-        lm_bytes.extend(3u32.to_le_bytes());
-        for n in [2u32, 3, 1] {
-            lm_bytes.extend(n.to_le_bytes());
-        }
-        for c in [3u32, 2, 2] {
-            lm_bytes.extend(c.to_le_bytes());
-        }
-        let lm = Arc::new(Lm::parse(&lm_bytes).unwrap());
+        let lm = tiny_bigram();
         let lex_text = "\
 ㄋㄧˇ 你 -1.5
 ㄏㄠˇ 好 -1.4
@@ -735,36 +764,7 @@ mod async_rerank_tests {
 
     #[test]
     fn flypy_rerank_applies_two_pass_sinit_learning() {
-        let mut lm_bytes = b"SJLM0001".to_vec();
-        lm_bytes.extend(4u32.to_le_bytes());
-        lm_bytes.extend(10u64.to_le_bytes());
-        lm_bytes.extend(4u64.to_le_bytes());
-        lm_bytes.extend(0.75f64.to_le_bytes());
-        for w in ["<s>", "</s>", "a", "b"] {
-            lm_bytes.extend((w.len() as u16).to_le_bytes());
-            lm_bytes.extend(w.as_bytes());
-        }
-        for u in [0u64, 0, 6, 4] {
-            lm_bytes.extend(u.to_le_bytes());
-        }
-        lm_bytes.extend(2u32.to_le_bytes());
-        for c in [0u32, 2] {
-            lm_bytes.extend(c.to_le_bytes());
-        }
-        for t in [5u64, 4] {
-            lm_bytes.extend(t.to_le_bytes());
-        }
-        for o in [0u32, 2, 3] {
-            lm_bytes.extend(o.to_le_bytes());
-        }
-        lm_bytes.extend(3u32.to_le_bytes());
-        for n in [2u32, 3, 1] {
-            lm_bytes.extend(n.to_le_bytes());
-        }
-        for c in [3u32, 2, 2] {
-            lm_bytes.extend(c.to_le_bytes());
-        }
-        let lm = Arc::new(Lm::parse(&lm_bytes).unwrap());
+        let lm = tiny_bigram();
         // Enough 1-syllable alternatives for ㄋㄧ + ㄏㄠ so the SINIT single char "霓" falls outside
         // the unlifted TOPK pool and must be swapped in by the second pass.
         let lex_text = "\
@@ -819,36 +819,7 @@ mod async_rerank_tests {
 
     #[test]
     fn pinyin_async_rerank_promotes_index_ge_4_and_preserves_sentence_data_and_guards() {
-        let mut lm_bytes = b"SJLM0001".to_vec();
-        lm_bytes.extend(4u32.to_le_bytes());
-        lm_bytes.extend(10u64.to_le_bytes());
-        lm_bytes.extend(4u64.to_le_bytes());
-        lm_bytes.extend(0.75f64.to_le_bytes());
-        for w in ["<s>", "</s>", "a", "b"] {
-            lm_bytes.extend((w.len() as u16).to_le_bytes());
-            lm_bytes.extend(w.as_bytes());
-        }
-        for u in [0u64, 0, 6, 4] {
-            lm_bytes.extend(u.to_le_bytes());
-        }
-        lm_bytes.extend(2u32.to_le_bytes());
-        for c in [0u32, 2] {
-            lm_bytes.extend(c.to_le_bytes());
-        }
-        for t in [5u64, 4] {
-            lm_bytes.extend(t.to_le_bytes());
-        }
-        for o in [0u32, 2, 3] {
-            lm_bytes.extend(o.to_le_bytes());
-        }
-        lm_bytes.extend(3u32.to_le_bytes());
-        for n in [2u32, 3, 1] {
-            lm_bytes.extend(n.to_le_bytes());
-        }
-        for c in [3u32, 2, 2] {
-            lm_bytes.extend(c.to_le_bytes());
-        }
-        let lm = Arc::new(Lm::parse(&lm_bytes).unwrap());
+        let lm = tiny_bigram();
         let lex_text = "\
 ㄋㄧˇ-ㄏㄠˇ 你好 -1.0
 ㄋㄧˇ-ㄏㄠˇ 擬好 -1.2

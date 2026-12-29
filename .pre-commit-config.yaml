@@ -57,7 +57,7 @@ repos:
           - "-i"
           - "--"
           - '(^|/)(\.env(\..+)?|.*\.(pfx|p12|pem|key|jks|keystore|kdbx|snk|cer|der)|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?)$'
-          - '\.sj(lm|kn|t3|tl|tp|c|lx|pi|li|ea)$'
+          - '\.sj(lm|kn|t3|tl|tp|c|lx|pi|li|ea|pk)$'
         exclude: '(^|/)\.env\.(example|sample|template)$'
         stages: [pre-commit]
         groups: [hygiene]

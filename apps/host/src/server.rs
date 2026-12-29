@@ -268,13 +268,12 @@ const PREFETCH_BASE_FILES: [&str; 6] = [
     r"lm\classes.sjc",
     r"lm\kn.sjkn",
     r"lm\tinylm.sjtl",
-    r"lm\colloquial.sjlm",
+    r"lm\trigram.sjt3",
 ];
 
-fn prefetch_models(dir: &Path, profile_mode: u8) {
+fn prefetch_models(dir: &Path) {
     let data = dir.join("data");
-    let active_tri = if profile_mode == 2 { r"lm\trigram.sjt3" } else { r"lm\trigram-chat.sjt3" };
-    for rel in PREFETCH_BASE_FILES.into_iter().chain(std::iter::once(active_tri)) {
+    for rel in PREFETCH_BASE_FILES {
         let path = data.join(rel);
         let Ok(f) = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ.0).open(&path) else {
             continue;
@@ -312,9 +311,9 @@ fn prefetch_models(dir: &Path, profile_mode: u8) {
     }
 }
 
-fn spawn_prefetch_models(dir: PathBuf, profile_mode: u8) {
+fn spawn_prefetch_models(dir: PathBuf) {
     let _ = std::thread::Builder::new().name("prefetch".into()).spawn(move || {
-        guard::run((), || prefetch_models(&dir, profile_mode));
+        guard::run((), || prefetch_models(&dir));
     });
 }
 
@@ -389,7 +388,6 @@ pub fn run(launch: Launch, force_debug_trace: bool) -> ! {
 
     let t_svc = Instant::now();
     let asset_mode = assets.mode();
-    let profile_mode = initial.profile_mode;
     let service = Arc::new(
         InputService::new_with_tracer(
             assets,
@@ -419,7 +417,7 @@ pub fn run(launch: Launch, force_debug_trace: bool) -> ! {
     }));
 
     trim_process_working_set();
-    spawn_prefetch_models(dir, profile_mode);
+    spawn_prefetch_models(dir);
     run_memory_trim_loop(&service, asset_mode);
 }
 

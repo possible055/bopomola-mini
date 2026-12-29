@@ -12,6 +12,14 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 impl Lm {
+    pub(crate) fn embedded_index(&self) -> bool {
+        matches!(self.layout, super::LmLayout::V2(_))
+    }
+
+    fn tri_profile(&self, profile: Profile) -> Profile {
+        if self.embedded_index() { Profile::Formal } else { profile }
+    }
+
     /// The model at `path` and the `classes.sjc` beside it (docs/spec/models.md §2.2). A missing or mismatching class
     /// file is an error, never a silent fallback. A `kn.sjkn` beside the model switches the Kneser-Ney term on
     /// (docs/spec/decoder.md §3.3); one that does not match the model is an error too.
@@ -74,8 +82,13 @@ impl Lm {
         mode: AssetMode,
     ) -> Result<Lm, LmError> {
         let model = staged_or_empty(path, mode)?;
+        let is_v2 = model.starts_with(super::MAGIC_V2);
         let idx = match idx {
             None => None,
+            Some(LmIdxFrom::Beside) if is_v2 => None,
+            Some(LmIdxFrom::File(_)) | Some(LmIdxFrom::Image(_)) if is_v2 => {
+                return Err(LmError::Index(lmidx::LmIdxError::UnsupportedModel));
+            }
             Some(LmIdxFrom::Image(b)) => Some(StagedBytes::Mem(b)),
             Some(LmIdxFrom::File(f)) => Some(lmidx::open(f, model.len() as u64, mode).map_err(LmError::Index)?),
             Some(LmIdxFrom::Beside) => {
@@ -108,7 +121,8 @@ impl Lm {
             let staged = unsafe { StagedBytes::open_staged_mode(&side, None, mode) }.map_err(|_| LmError::KnSide)?;
             lm.add_kn_staged(staged)?;
         }
-        for &profile in tri {
+        let profiles = if is_v2 && !tri.is_empty() { &[Profile::Formal][..] } else { tri };
+        for &profile in profiles {
             // Validated via TempMapped then switched to BlockFile + BlockCache (docs/spec/decoder.md §3.5), or speed first kept mapped. The same "exists" test as `beside`.
             if let Some(side) = beside(path, tri_file(profile)).map_err(|_| LmError::TriTable)? {
                 // SAFETY: nothing rewrites this file in place while `TempMapped` is alive. The App's Resources and a user's data/lm are
@@ -167,7 +181,7 @@ impl Lm {
     /// with (`kn_beta`); `None` when the Kneser-Ney term is off. The side file's hash is computed eagerly in `add_kn_staged` before `into_cached()`.
     pub fn kn_tag(&self, profile: Profile) -> Option<String> {
         let k = self.kn.as_ref()?;
-        Some(format!("+kn:{}:θ{}:β{}", k.hashed().1, k.theta, fmt_g(kn_beta(k, Some(profile)))))
+        Some(format!("+kn:{}:θ{}:β{}", k.hashed().1, k.theta, fmt_g(self.kn_beta_of(self.scoring(profile))?)))
     }
 
     /// SHA-256 of the whole side file, from the bytes `add_kn` checked (never read again); `None` when no `kn.sjkn` is
@@ -217,6 +231,9 @@ impl Lm {
         mode: AssetMode,
     ) -> Result<Lm, LmError> {
         let mut lm = Lm::load_full(path, classes, kn, &[active], idx, mode)?;
+        if lm.embedded_index() {
+            return Ok(lm);
+        }
         let other = match active {
             Profile::Chat => Profile::Formal,
             Profile::Formal => Profile::Chat,
@@ -233,7 +250,7 @@ impl Lm {
     /// A missing file (`NotFound`) resolves cleanly to `None` (trigram off for that profile); an existing but corrupt,
     /// mismatched, or dangling-symlink file caches the failure and returns `Err(LmError::TriTable)`.
     pub fn ensure_tri(&self, profile: Profile) -> Result<(), LmError> {
-        let slot = match profile {
+        let slot = match self.tri_profile(profile) {
             Profile::Chat => &self.tri_chat,
             Profile::Formal => &self.tri_formal,
         };
@@ -267,7 +284,7 @@ impl Lm {
 
     fn add_tri_staged(&mut self, profile: Profile, table: StagedBytes) -> Result<(), LmError> {
         let t = TriSlot::Loaded(Some(Tri::parse_staged(table, self.v, &self.sha)?));
-        match profile {
+        match self.tri_profile(profile) {
             Profile::Chat => self.tri_chat = t,
             Profile::Formal => self.tri_formal = t,
         }
@@ -276,7 +293,7 @@ impl Lm {
 
     /// The table `profile` scores with; `None` when none is loaded (or still deferred).
     pub(in crate::lm) fn tri_of_profile(&self, profile: Profile) -> Option<&Tri> {
-        let slot = match profile {
+        let slot = match self.tri_profile(profile) {
             Profile::Chat => &self.tri_chat,
             Profile::Formal => &self.tri_formal,
         };
@@ -293,7 +310,7 @@ impl Lm {
 
     /// Whether `profile`'s trigram table is still deferred and has not been opened or mapped yet.
     pub fn tri_deferred_pending(&self, profile: Profile) -> bool {
-        let slot = match profile {
+        let slot = match self.tri_profile(profile) {
             Profile::Chat => &self.tri_chat,
             Profile::Formal => &self.tri_formal,
         };
@@ -327,12 +344,17 @@ impl Lm {
     /// decoding, `Engine::total_score`, the prediction row (`word_by_id`) and the digit scores (`unigram_back`) take this; the last two use
     /// its lambda and beta, never the table.
     pub fn scoring(&self, profile: Profile) -> Scoring {
-        Scoring { lam: profile.lambda(), profile: Some(profile) }
+        let lam = if self.embedded_index() { 0.75 } else { profile.lambda() };
+        Scoring { lam, profile: Some(profile) }
     }
 
     /// The Kneser-Ney beta `cfg` applies; `None` without a side file.
     pub(in crate::lm) fn kn_beta_of(&self, cfg: Scoring) -> Option<f64> {
-        self.kn.as_ref().map(|k| kn_beta(k, cfg.profile))
+        let kn = self.kn.as_ref()?;
+        if self.embedded_index() && cfg.profile == Some(Profile::Formal) {
+            return Some(1.0);
+        }
+        Some(kn_beta(kn, cfg.profile))
     }
 
     /// Model bytes plus classes.sjc bytes: magic, the model's SHA-256, the vocabulary size and the exact length must match.
@@ -384,7 +406,8 @@ impl Lm {
             }
             (k3, mu, cls_off, emit_off, pc_off)
         };
-        self.classes = Some(Classes { raw: classes.into_cached(), k3, mu, cls_off, emit_off, pc_off });
+        let sha = sha256(&classes);
+        self.classes = Some(Classes { sha, raw: classes.into_cached(), k3, mu, cls_off, emit_off, pc_off });
         Ok(())
     }
 }

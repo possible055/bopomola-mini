@@ -9,6 +9,8 @@ param(
     [long]$Seed = 1,
     [ValidateSet('chat', 'formal')]
     [string]$WritingMode = 'chat',
+    [ValidateSet('off', 'fresh')]
+    [string]$Learning,
     [string]$KitDir = '',
     [string]$OutDir = '',
     [string]$Factor = '',
@@ -89,6 +91,7 @@ foreach ($interval in $intervals) {
         'run', '--dataset', $Dataset, '--sentences', $Sentences, '--rounds', $Rounds, '--interval-ms', $interval,
         '--seed', $Seed, '--profile', $WritingMode, '--out', $paceOut
     )
+    if ($Learning) { $runArgs += @('--learning', $Learning) }
     if ($A) { $runArgs += @('--a', $A) }
     foreach ($spec in $B -split '\s*;\s*' | Where-Object { $_ }) { $runArgs += @('--b', $spec) }
     Invoke-Checked (Join-Path $kit 'typing-bench.exe') $runArgs

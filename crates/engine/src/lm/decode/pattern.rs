@@ -1,8 +1,8 @@
 use super::beam::decode_segment_impl;
-use super::{DecodedWord, End, LEARN_EPS, Learn, Scored, Sinit};
+use super::{DecodedWord, End, Learn, Scored, Sinit};
 use crate::Error;
 use crate::learn::{Level, NEXT_PREFIX, context_key, is_single, record_key};
-use crate::lm::{CappedLexicon, Ctx, Lm, Profile, Scoring, pow10, word_term};
+use crate::lm::{CappedLexicon, Ctx, Lm, Profile, Scoring, pow10};
 use crate::trigram::{TriCtx, TriMemo};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -342,7 +342,7 @@ pub(crate) fn decode_segment_pattern_cached<'a>(
                             src.picked.iter().map(|&p| (p, false)).chain(src.extra_picked.iter().map(|&p| (p, true)))
                         {
                             let (word, lp0) = lex.cent_entry(p);
-                            let wid = lex.model_id(lm, &word);
+                            let wid = lex.model_id_at(lm, Some(p), &word);
                             let pb0 = pow10(lp0);
                             let mut delta = dl.iter().find(|&&(q, _)| q == p).map_or(0.0, |x| x.1) + src.pen;
                             if let Some((pos, v)) = boost
@@ -351,7 +351,7 @@ pub(crate) fn decode_segment_pattern_cached<'a>(
                                 delta -= v;
                             }
                             let rd_term = match (reading, l) {
-                                (Some(rd), 1) if !span_names.is_empty() => rd.term(base, &span_names[0], &word),
+                                (Some(rd), 1) if !span_names.is_empty() => lex.term_at(rd, p, &span_names[0], &word),
                                 _ => 0.0,
                             };
                             entries.push(CachedPatternEntry { pos: p, extra, lp0, wid, pb0, delta, rd_term });
@@ -394,7 +394,7 @@ pub(crate) fn decode_segment_pattern_cached<'a>(
                                 let (lv, ws, sentence_start) = &hits[hits_of[hi]];
                                 let rule10 = *sentence_start && is_single(&word);
                                 let r10_hit = rule10 && ws.iter().any(|(w, _)| *w == word);
-                                let eps = if *lv == Level::Global { ln.eps_global } else { LEARN_EPS };
+                                let eps = if *lv == Level::Global { ln.eps_global } else { lex.learn_eps() };
                                 match ws.iter().find(|(w, _)| *w == word) {
                                     _ if r10_hit => {
                                         if ent.extra {
@@ -418,7 +418,7 @@ pub(crate) fn decode_segment_pattern_cached<'a>(
                             } else {
                                 lm.prob_tri(cfg, h.tri, h.ctx, wid, pb)
                             };
-                            let term = word_term(lam, prob, lp);
+                            let term = lm.decode_word_term(lam, prob, lp);
                             let sc = h.score + (term - delta) + if was_boosted { 0.0 } else { rd_term };
                             if beam > 0 && sc < floor {
                                 continue;
@@ -515,7 +515,7 @@ pub(crate) fn decode_segment_pattern_cached<'a>(
         .into_iter()
         .map(|h| {
             let tri = if start != "<s>" && h.words.len() == 1 { None } else { h.tri };
-            let term = lam * lm.prob_tri(cfg, tri, h.ctx, Some(1), lm.p_eos).log10();
+            let term = lm.decode_eos_term(lam, lm.prob_tri(cfg, tri, h.ctx, Some(1), lm.p_eos), false);
             let mut ws: Vec<DecodedWord<'a>> = Vec::with_capacity(h.words.len());
             let mut rs: Vec<usize> = Vec::with_capacity(h.words.len());
             for (_, w, lp, delta, len, r) in h.words {

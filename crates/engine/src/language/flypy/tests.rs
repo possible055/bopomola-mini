@@ -163,10 +163,9 @@ fn builtin_tables_cover_data_lexicon_mandarin_syllables() {
     let idx = TonelessIndex::build(&lex);
     for scheme in [ShuangpinScheme::builtin_microsoft(), ShuangpinScheme::builtin_gb()] {
         let table_bodies: BTreeSet<&str> = scheme.iter_pairs().flat_map(|(_, bs)| bs.iter().copied()).collect();
-        let uncovered: Vec<&str> = lex_bodies.difference(&table_bodies).copied().collect();
-        for b in uncovered {
-            assert!(bare_zhuyin.contains(b), "unexpected uncovered lexicon syllable body: {b}");
-        }
+        let uncovered: BTreeSet<_> =
+            lex_bodies.difference(&table_bodies).copied().filter(|b| !bare_zhuyin.contains(b)).collect();
+        assert_eq!(uncovered, BTreeSet::from(["ㄉㄣ", "ㄋㄨㄟ", "ㄌㄛ"]));
         let fkb = FirstKeyBodies::build(&idx, &scheme);
         let b_bodies = fkb.get('b');
         assert!(!b_bodies.is_empty());

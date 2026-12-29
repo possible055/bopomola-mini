@@ -133,20 +133,25 @@ fn parse_accepts_unaligned_slice_and_odd_dims() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Only the paired loader records the shipped model's identity for colloquial reranking.
 #[test]
-fn load_paired_preserves_colloquial_pairing() {
+fn load_paired_uses_the_unified_bundle_without_legacy_colloquial_scores() {
     use crate::storage::backing::AssetMode;
     let lm_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/lm");
     let lm = Lm::load(&lm_dir.join("bigram.sjlm")).unwrap();
     let path = lm_dir.join("tinylm.sjtl");
     let m = TinyLm::load_paired(&path, &lm).unwrap();
-    assert_eq!(m.file_sha256(), colloquial::PAIRED_TINYLM_SHA256);
-    assert!(colloquial::applies(Profile::Chat, &m));
+    let manifest = include_str!("../../../../../data/models.tsv");
+    let expected = manifest.lines().find_map(|s| s.strip_prefix("tinylm.sjtl\t")).unwrap().split('\t').next().unwrap();
+    assert_eq!(m.file_sha256(), expected);
+    assert!(m.use_eos());
+    assert!(!colloquial::applies(Profile::Chat, &m));
+    assert_eq!(lm.scoring(Profile::Chat).lam, 0.75);
+    assert_eq!(lm.scoring(Profile::Formal).lam, 0.75);
+    assert_eq!(lm.tri_tag(Profile::Chat).unwrap(), lm.tri_tag(Profile::Formal).unwrap());
     let mapped = TinyLm::load_paired_mode(&path, &lm, AssetMode::SpeedFirst).unwrap();
     assert!(mapped.is_mapped() && !mapped.is_file_backed());
-    assert_eq!(mapped.file_sha256(), colloquial::PAIRED_TINYLM_SHA256);
-    assert!(colloquial::applies(Profile::Chat, &mapped));
+    assert_eq!(mapped.file_sha256(), expected);
+    assert!(!colloquial::applies(Profile::Chat, &mapped));
     assert!(TinyLm::load(&path).unwrap().file_sha256().is_empty(), "`load` pairs with nothing");
 }
 

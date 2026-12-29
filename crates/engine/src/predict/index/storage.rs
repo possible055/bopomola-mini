@@ -208,6 +208,15 @@ impl Ents {
             },
         }
     }
+    pub(in crate::predict) fn startup<'a>(&'a self, mapped: Option<&'a [u8]>) -> EntsView<'a> {
+        match (self, mapped) {
+            (Ents::Mapped { off, n, .. }, Some(b)) => {
+                EntsView::Le(b[*off..off + n * ENT_BYTES].as_chunks::<ENT_BYTES>().0)
+            }
+            _ => self.view(),
+        }
+    }
+
     pub(crate) fn iter(&self) -> impl Iterator<Item = Ent> + '_ {
         self.view().iter()
     }
@@ -316,6 +325,10 @@ pub(crate) struct U32StartupView<'a> {
 }
 
 impl U32StartupView<'_> {
+    pub(in crate::predict) fn mapping(&self) -> Option<&[u8]> {
+        self.tmp.as_deref()
+    }
+
     #[inline]
     pub(crate) fn get(&self, i: usize) -> u32 {
         match (self.src, &self.tmp) {

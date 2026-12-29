@@ -241,8 +241,6 @@ fn apply_rerank_protect(lex: Lexicon, data_dir: &Path, packs: Option<(&Path, u32
     Ok(lex)
 }
 
-/// Engine-only lexicon load (`Engine::build`): streams enabled pack files line by line into `LayerBuilder`
-/// without allocating the concatenated `extra` text string that `Engine::build` discards.
 pub(crate) fn load_lexicon_engine(
     core: Option<&Lexicon>,
     data_dir: &Path,
@@ -258,7 +256,10 @@ pub(crate) fn load_lexicon_engine(
         }
     };
     let lex_res = match packs {
-        Some((dir, mask)) => stream_packs_into_layer(core, dir, mask)?,
+        Some((dir, mask)) => match crate::lexbin::packimg::load(core, data_dir, dir, mask)? {
+            Some(lex) => Ok(lex),
+            None => stream_packs_into_layer(core, dir, mask)?,
+        },
         None => Ok(core.core_view()),
     };
     let lex = lex_res.map_err(|e| {
@@ -350,10 +351,10 @@ pub(crate) fn stretch_broken_curated<W: AsRef<str>, P: AsRef<[W]>>(
         return vec![0; paths.len()];
     }
     if order.is_empty() {
-        return crate::tinylm::broken_curated_counts(paths, |w| capped.is_curated(w));
+        return capped.broken_curated_counts(paths);
     }
     let view_paths: Vec<&[W]> = order.iter().filter_map(|&i| paths.get(i).map(AsRef::as_ref)).collect();
-    let counts = crate::tinylm::broken_curated_counts(&view_paths, |w| capped.is_curated(w));
+    let counts = capped.broken_curated_counts(&view_paths);
     let mut out = vec![0u16; paths.len()];
     for (&idx, &c) in order.iter().zip(&counts) {
         if idx < out.len() {

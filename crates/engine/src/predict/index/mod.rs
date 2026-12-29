@@ -3,6 +3,7 @@ pub mod binary;
 mod binary_tests;
 mod core;
 mod layer;
+pub(in crate::predict) mod order;
 mod storage;
 
 pub(crate) use self::core::Hit;

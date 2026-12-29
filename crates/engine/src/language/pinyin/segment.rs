@@ -1,5 +1,3 @@
-//! Cutting a continuous pinyin string into syllables.
-
 /// The longest pinyin syllable, in letters (`zhuang`, `shuang`, `chuang`).
 pub const MAX_SYLLABLE: usize = 6;
 
@@ -30,110 +28,110 @@ pub fn segmentations_tail(
     is_tail: &dyn Fn(&str) -> bool,
     limit: usize,
 ) -> Vec<Vec<String>> {
-    let runs: Vec<&str> = input.split(|c: char| c == '\'' || c.is_whitespace()).filter(|s| !s.is_empty()).collect();
-    if runs.is_empty() {
-        return vec![];
-    }
-    let never = |_: &str| false;
-    let mut per_run: Vec<Vec<Vec<String>>> = Vec::with_capacity(runs.len());
-    for (k, run) in runs.iter().enumerate() {
-        let tail: &dyn Fn(&str) -> bool = if k + 1 == runs.len() { is_tail } else { &never };
-        let cuts = cut_run(run, is_syl, tail);
-        if cuts.is_empty() {
-            return vec![];
-        }
-        per_run.push(cuts);
-    }
-    let mut out: Vec<Vec<String>> = vec![vec![]];
-    for cuts in per_run {
-        if cuts.len() == 1 {
-            let only = &cuts[0];
-            for a in &mut out {
-                a.extend(only.iter().cloned());
-            }
-            continue;
-        }
-        let mut next: Vec<Vec<String>> = Vec::new();
-        for a in &out {
-            for b in &cuts {
-                if next.len() >= MAX_GENERATED {
-                    break;
-                }
-                let mut v = a.clone();
-                v.extend(b.iter().cloned());
-                next.push(v);
-            }
-            if next.len() >= MAX_GENERATED {
-                break;
-            }
-        }
-        out = next;
-    }
-    out.sort_by_key(|v| v.len());
-    out.truncate(limit);
-    out
+    let mut cuts = Vec::new();
+    visit_segmentations(input, is_syl, is_tail, limit, |pieces| {
+        cuts.push(pieces.iter().map(|p| (*p).to_owned()).collect());
+        true
+    });
+    cuts
 }
 
-/// Every way to cut one separator-free run into syllables that `is_syl` accepts (the run's last piece: `is_syl` or `is_tail`),
-/// longest-first DFS order, at most `MAX_GENERATED`.
-fn cut_run(run: &str, is_syl: &dyn Fn(&str) -> bool, is_tail: &dyn Fn(&str) -> bool) -> Vec<Vec<String>> {
-    let n = run.len();
-    // Precompute ok_tab[i][l] once so `reach` and `dfs` never re-evaluate `is_syl` / `is_tail`.
-    let mut ok_tab = vec![[false; MAX_SYLLABLE + 1]; n];
-    for i in 0..n {
-        if !run.is_char_boundary(i) {
+#[derive(Clone, Copy, Default)]
+struct Suffix {
+    start: usize,
+    lengths: [bool; MAX_SYLLABLE + 1],
+    count: usize,
+    shortest: usize,
+    longest: usize,
+}
+
+fn suffixes(input: &str, is_syl: &dyn Fn(&str) -> bool, is_tail: &dyn Fn(&str) -> bool) -> Vec<Suffix> {
+    let end = input.len();
+    let mut table = vec![Suffix::default(); end + 1];
+    table[end] = Suffix { start: end, count: 1, ..Suffix::default() };
+    let mut boundary = end;
+    for (i, c) in input.char_indices().rev() {
+        if c == '\'' || c.is_whitespace() {
+            boundary = i;
+            table[i] = table[i + c.len_utf8()];
             continue;
         }
-        let max_l = MAX_SYLLABLE.min(n - i);
-        for l in 1..=max_l {
-            if !run.is_char_boundary(i + l) {
+        let mut suffix = Suffix { start: i, shortest: usize::MAX, ..Suffix::default() };
+        for len in 1..=MAX_SYLLABLE.min(boundary - i) {
+            let next = &table[i + len];
+            if next.count == 0 {
                 continue;
             }
-            let piece = &run[i..i + l];
-            ok_tab[i][l] = is_syl(piece) || (i + l == n && is_tail(piece));
+            let piece = &input[i..i + len];
+            if is_syl(piece) || (next.start == end && is_tail(piece)) {
+                suffix.lengths[len] = true;
+                suffix.count = (suffix.count + next.count).min(MAX_GENERATED);
+                suffix.shortest = suffix.shortest.min(1 + next.shortest);
+                suffix.longest = suffix.longest.max(1 + next.longest);
+            }
         }
+        table[i] = suffix;
     }
+    table
+}
 
-    // reach[i]: the suffix starting at `i` can be fully cut.
-    let mut reach = vec![false; n + 1];
-    reach[n] = true;
-    for i in (0..n).rev() {
-        let max_l = MAX_SYLLABLE.min(n - i);
-        reach[i] = (1..=max_l).any(|l| reach[i + l] && ok_tab[i][l]);
+/// Visit cuts in stable syllable-count order. Skipped subtrees still consume their original
+/// longest-first DFS positions: the generation cap applies before sorting, not after it.
+pub(super) fn visit_segmentations<'a>(
+    input: &'a str,
+    is_syl: &dyn Fn(&str) -> bool,
+    is_tail: &dyn Fn(&str) -> bool,
+    limit: usize,
+    mut visit: impl FnMut(&[&'a str]) -> bool,
+) {
+    let table = suffixes(input, is_syl, is_tail);
+    let root = &table[0];
+    let limit = limit.min(root.count);
+    if limit == 0 || root.start == input.len() {
+        return;
     }
-    if !reach[0] {
-        return vec![];
-    }
-
-    fn dfs(
-        i: usize,
-        run: &str,
-        reach: &[bool],
-        ok_tab: &[[bool; MAX_SYLLABLE + 1]],
-        cur: &mut Vec<String>,
-        out: &mut Vec<Vec<String>>,
-    ) {
-        if out.len() >= MAX_GENERATED {
-            return;
-        }
-        let n = run.len();
-        if i == n {
-            out.push(cur.clone());
-            return;
-        }
-        for l in (1..=MAX_SYLLABLE.min(n - i)).rev() {
-            if reach[i + l] && ok_tab[i][l] {
-                cur.push(run[i..i + l].to_string());
-                dfs(i + l, run, reach, ok_tab, cur, out);
-                cur.pop();
+    let mut pieces = Vec::with_capacity(root.shortest);
+    let mut stack = Vec::with_capacity(root.shortest);
+    let mut emitted = 0;
+    for target in root.shortest..=root.longest {
+        pieces.clear();
+        stack.clear();
+        stack.push((root.start, MAX_SYLLABLE));
+        let mut visited = 0;
+        while let Some((start, remaining)) = stack.last_mut() {
+            if visited >= MAX_GENERATED {
+                break;
+            }
+            if *remaining == 0 {
+                stack.pop();
+                pieces.pop();
+                continue;
+            }
+            let len = *remaining;
+            *remaining -= 1;
+            if !table[*start].lengths[len] {
+                continue;
+            }
+            let end = *start + len;
+            let next = &table[end];
+            let needed = target - pieces.len() - 1;
+            if needed < next.shortest || needed > next.longest {
+                visited += next.count;
+                continue;
+            }
+            pieces.push(&input[*start..end]);
+            if needed == 0 {
+                visited += 1;
+                emitted += 1;
+                if !visit(&pieces) || emitted == limit {
+                    return;
+                }
+                pieces.pop();
+            } else {
+                stack.push((next.start, MAX_SYLLABLE));
             }
         }
     }
-
-    let mut out = Vec::new();
-    let mut cur = Vec::new();
-    dfs(0, run, &reach, &ok_tab, &mut cur, &mut out);
-    out
 }
 
 #[cfg(test)]
@@ -182,6 +180,16 @@ mod tests {
         }
         assert_eq!(all[0], vec!["jin", "tian"]);
         assert_eq!(seg("jintian", 1).len(), 1);
+    }
+
+    #[test]
+    fn generation_cap_precedes_shortest_first_ordering() {
+        let input = ["abcd"; 11].join("'");
+        let accepts = |s: &str| matches!(s, "ab" | "c" | "d" | "a" | "bcd");
+        let cuts = segmentations(&input, &accepts, 6);
+        assert_eq!(cuts.iter().map(Vec::len).collect::<Vec<_>>(), [23, 23, 23, 23, 23, 24]);
+        assert_eq!(&cuts[0][..5], ["ab", "c", "d", "a", "bcd"]);
+        assert_eq!(&cuts[1][..5], ["a", "bcd", "ab", "c", "d"]);
     }
 
     #[test]

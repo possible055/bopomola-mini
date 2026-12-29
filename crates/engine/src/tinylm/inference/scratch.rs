@@ -69,6 +69,7 @@ impl std::ops::DerefMut for ScratchBuf {
 /// The high-water mark is retained between calls. Do not derive Debug for input-bearing scratch data.
 #[derive(Default)]
 pub(in crate::tinylm) struct Scratch {
+    pub(super) tree: Option<super::tree::TreeCache>,
     pub(in crate::tinylm) x: ScratchBuf,
     pub(in crate::tinylm) ln: ScratchBuf,
     pub(in crate::tinylm) proj: ScratchBuf,
@@ -78,6 +79,14 @@ pub(in crate::tinylm) struct Scratch {
     /// docs/spec/prediction.md §3.3 step 8: the prediction row's prefix cache, made by `ll_pred_at` in the row's scratch only; `None` in the rerank
     /// jobs' scratch and in a temporary one.
     pub(in crate::tinylm) pred: Option<PredCache>,
+}
+
+impl Scratch {
+    pub(in crate::tinylm) fn sync_tree(&mut self, now: u64) {
+        if self.tree.as_ref().is_some_and(|t| t.epoch != now || std::thread::panicking()) {
+            self.tree = None;
+        }
+    }
 }
 
 /// docs/spec/prediction.md §3.3 step 8: the prefix the row's last call computed, kept for the next call. Its tokens (`f32::from_bits`), `len` of them;
@@ -139,6 +148,9 @@ pub(in crate::tinylm) fn pc(p: &mut Option<PredCache>) -> &mut PredCache {
 
 /// docs/spec/privacy.md §5.2: the row's cache keeps only the text of the current epoch `now`; after a panic nothing in it is trusted.
 fn sync_pred(g: &mut Option<Scratch>, now: u64) {
+    if let Some(s) = g.as_mut() {
+        s.sync_tree(now);
+    }
     if let Some(c) = g.as_mut().and_then(|s| s.pred.as_mut())
         && (c.epoch != now || std::thread::panicking())
     {
@@ -169,6 +181,9 @@ pub(in crate::tinylm) fn forget_pred_in_with_hook(
         }
         Err(std::sync::TryLockError::WouldBlock) => return,
     };
+    if let Some(s) = g.as_mut() {
+        s.tree = None;
+    }
     if let Some(c) = g.as_mut().and_then(|s| s.pred.as_mut()) {
         c.forget();
         c.epoch = epoch.load(std::sync::atomic::Ordering::SeqCst);
@@ -192,13 +207,18 @@ pub(in crate::tinylm) fn ensure_len(buf: &mut ScratchBuf, need: usize) -> &mut [
 /// or until it is dropped unrun (replaced, discarded, or a panic unwinding it), so the prediction row gives the rerank the model first.
 pub struct RerankPending {
     model: std::sync::Arc<TinyLm>,
+    epoch: u64,
     held: std::sync::atomic::AtomicBool,
 }
 
 impl RerankPending {
+    pub(crate) fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
     pub fn new(model: &std::sync::Arc<TinyLm>) -> Self {
         model.rerank_pending.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Self { model: model.clone(), held: std::sync::atomic::AtomicBool::new(true) }
+        Self { model: model.clone(), epoch: model.pred_epoch(), held: std::sync::atomic::AtomicBool::new(true) }
     }
 
     /// The job has run: no longer counted. Once; later calls and the drop do nothing.

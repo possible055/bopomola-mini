@@ -1,0 +1,8 @@
+Google Books Ngram data, English 1-grams, version 20120701, https://storage.googleapis.com/books/ngrams/books/datasetsv2.html
+Copyright Google Inc. Licensed under the Creative Commons Attribution 3.0 Unported license, https://creativecommons.org/licenses/by/3.0/
+
+Used only to rank the words of the ESDB word list by how often they occur in print; no count of it is in any file of this program.
+
+Attribution: Jean-Baptiste Michel, Yuan Kui Shen, Aviva Presser Aiden, Adrian Veres, Matthew K. Gray, The Google Books Team, Joseph P. Pickett,
+Dale Hoiberg, Dan Clancy, Peter Norvig, Jon Orwant, Steven Pinker, Martin A. Nowak, and Erez Lieberman Aiden,
+Quantitative Analysis of Culture Using Millions of Digitized Books, Science 331(6014):176-182 (2011).

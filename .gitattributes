@@ -3,3 +3,7 @@
 * text=auto eol=lf
 # Preserve the upstream notice byte for byte.
 LICENSES/oneDNN-THIRD-PARTY-PROGRAMS.txt whitespace=-blank-at-eol
+# Upstream TSV rows use empty final fields.
+data/lexicon/names-sources.tsv whitespace=-blank-at-eol
+data/lexicon/reading-refill.tsv whitespace=-blank-at-eol
+data/packs/acgmeme-manual.tsv whitespace=-blank-at-eol

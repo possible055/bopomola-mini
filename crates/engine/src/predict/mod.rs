@@ -176,7 +176,7 @@ pub fn units_of(keys: &str) -> Vec<Unit> {
     out
 }
 
-#[derive(PartialEq, Debug)]
+#[derive(PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(crate) struct Syl {
     pub(crate) chars: Vec<char>,
     tone: Option<char>,

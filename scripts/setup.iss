@@ -2,7 +2,7 @@
 #if AppVersion == "" || AppVersion == "0.0.0"
   #error Set SHANJIE_VERSION before running scripts\build.ps1 so the installer has a release version
 #endif
-#if !FileExists("..\dist\data\lm\bigram.sjli") || !FileExists("..\dist\data\lexicon\lexicon-core.sjlx") || !FileExists("..\dist\data\lexicon\predidx-core.sjpi") || !FileExists("..\dist\dnnl.dll")
+#if !FileExists("..\dist\data\models.tsv") || !FileExists("..\dist\data\lexicon\lexicon-core.sjlx") || !FileExists("..\dist\data\lexicon\predidx-core.sjpi") || !FileExists("..\dist\data\lexicon\packs-default.sjpk") || !FileExists("..\dist\dnnl.dll")
   #error Build the full distribution (including scripts\build-onednn.ps1 and scripts\build.ps1) before packaging
 #endif
 #if FileExists("..\dist\data\lexicon\english.tsv") && !FileExists("..\dist\data\lexicon\english-auto.sjea")

@@ -3,7 +3,7 @@ use crate::learn::SENTINEL;
 use crate::tinylm::inference::{PredCache, Scratch, ScratchLoan, WeightScratch, WeightScratchLoan, forget_pred_in};
 use crate::tinylm::load::TinyLm;
 use crate::tinylm::rerank::learning::{GAMMA_SPLIT, Learning};
-use crate::tinylm::{Backend, TOPK, TinyLmError, valid_params};
+use crate::tinylm::{Backend, RerankContext, TOPK, TinyLmError, valid_params};
 
 impl TinyLm {
     /// The S7a rerank of one n-best list, the one rule the CLI measures and the engine will use: the first `TOPK` candidates,
@@ -11,7 +11,7 @@ impl TinyLm {
     /// `SENTINEL`, no Han character before the cursor, is the empty k as in tinylm.row_key), for a model declaring `left_len` the last
     /// L characters as they are ("^" included; docs/spec/semantic-rerank.md §5.2), the caller's (alpha, tau, delta) (`params` of the profile and level), then `pick`. Returns the chosen index and, when the model ran (two or more
     /// candidates and not a confident span: ng[0] - ng[1] >= tau with no learning bias skips the forward pass and returns (0, None),
-    /// docs/spec/semantic-rerank.md §3.3), the LLs. A candidate longer than ctx - 1 characters is `TooLong`; the caller decides to keep the first.
+    /// docs/spec/semantic-rerank.md §3.3), the LLs. Candidates exceeding the model's rerank budget return `TooLong`.
     /// `masked` (same order as `cands`; empty, or a missing entry, is false) marks the candidates that cannot be chosen: the caller's
     /// `manual_mask`, made once with the decoder's first candidate as the base (docs/spec/decoder.md §7); the threshold and the scores still use the
     /// whole list.
@@ -24,7 +24,7 @@ impl TinyLm {
         masked: &[bool],
         learn: &Learning,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_inner(ng, cands, key, params, masked, learn, &[], true)
+        self.rerank_inner(ng, cands, key, params, masked, learn, &[], true, RerankContext::default())
     }
 
     /// Like [`TinyLm::rerank`], passing precomputed `broken_curated_counts` for anti-split soft margin (`GAMMA_SPLIT`).
@@ -39,7 +39,7 @@ impl TinyLm {
         learn: &Learning,
         broken: &[u16],
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_inner(ng, cands, key, params, masked, learn, broken, true)
+        self.rerank_inner(ng, cands, key, params, masked, learn, broken, true, RerankContext::default())
     }
 
     /// Like [`TinyLm::rerank`], but never skips the forward pass on confident spans so callers such as `--tinylm-scores` always get `ll`.
@@ -52,7 +52,7 @@ impl TinyLm {
         masked: &[bool],
         learn: &Learning,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_inner(ng, cands, key, params, masked, learn, &[], false)
+        self.rerank_inner(ng, cands, key, params, masked, learn, &[], false, RerankContext::default())
     }
 
     /// Like [`TinyLm::rerank_with_ll`], passing precomputed `broken_curated_counts` for anti-split soft margin (`GAMMA_SPLIT`).
@@ -67,11 +67,11 @@ impl TinyLm {
         learn: &Learning,
         broken: &[u16],
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_inner(ng, cands, key, params, masked, learn, broken, false)
+        self.rerank_inner(ng, cands, key, params, masked, learn, broken, false, RerankContext::default())
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn rerank_inner(
+    pub(crate) fn rerank_inner(
         &self,
         ng: &[f64],
         cands: &[&str],
@@ -81,6 +81,7 @@ impl TinyLm {
         learn: &Learning,
         broken: &[u16],
         skip_confident: bool,
+        context: RerankContext,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
         // The header's check, for every caller: a NaN alpha or a negative delta from outside the file must not reach `pick`.
         if !valid_params(params) {
@@ -90,14 +91,14 @@ impl TinyLm {
         if n < 2 {
             return Ok((0, None));
         }
-        if cands[..n].iter().any(|c| c.chars().count() > self.ctx - 1) {
+        if cands[..n].iter().any(|c| c.chars().count() > self.max_rerank_cand_len()) {
             return Err(TinyLmError::TooLong);
         }
         let (alpha, tau, delta) = params;
         if skip_confident && ng[0] - ng[1] >= tau && !learn.b.iter().take(n).any(|&x| x != 0.0) {
             return Ok((0, None));
         }
-        let Some(ll) = self.rerank_ll(&cands[..n], key)? else { return Ok((0, None)) };
+        let Some(ll) = self.rerank_ll_at(&cands[..n], key, context)? else { return Ok((0, None)) };
         let term = learn.term(&ll);
         Ok((pick_masked_penalized(&ng[..n], &ll, alpha, tau, delta, masked, &term, broken), Some(ll)))
     }
@@ -105,12 +106,22 @@ impl TinyLm {
     /// What `rerank` and `rerank_colloquial` share: the LLs of the (already cut to `TOPK`) candidates under the key (`key_for`; for versions
     /// 1 to 4 its `SENTINEL` is the empty k, as in tinylm.row_key, while a declared-length key is used as it is), or `None` when there are
     /// fewer than two and the model does not run.
-    pub(in crate::tinylm) fn rerank_ll(&self, cands: &[&str], key: &str) -> Result<Option<Vec<f64>>, TinyLmError> {
+    pub(in crate::tinylm) fn rerank_ll_at(
+        &self,
+        cands: &[&str],
+        key: &str,
+        context: RerankContext,
+    ) -> Result<Option<Vec<f64>>, TinyLmError> {
         if cands.len() < 2 {
             return Ok(None);
         }
         let k = if key == SENTINEL && self.left_len.is_none() { "" } else { key };
-        self.rerank_ll_with(self.logits_backend(), cands, k).map(Some)
+        self.score_tree(self.logits_backend(), cands, k, context, || {}).map(Some)
+    }
+
+    #[cfg(test)]
+    pub(in crate::tinylm) fn rerank_ll(&self, cands: &[&str], key: &str) -> Result<Option<Vec<f64>>, TinyLmError> {
+        self.rerank_ll_at(cands, key, RerankContext::default())
     }
 
     /// docs/spec/prediction.md §3.3 step 8: the LLs of any number of candidates under one key, through the rerank jobs' shared-prefix path on the
@@ -147,7 +158,7 @@ impl TinyLm {
         let k = if key == SENTINEL && self.left_len.is_none() { "" } else { key };
         let mut seqs = Vec::with_capacity(cands.len());
         for c in cands {
-            match self.sequence(k, c) {
+            match self.sequence_inner(k, c, false) {
                 Ok(q) => seqs.push(q),
                 Err(e) => return Some(Err(e)),
             }
@@ -215,8 +226,10 @@ impl TinyLm {
     pub fn forget_pred_prefix(&self) {
         self.pred_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         forget_pred_in(&self.pred_scratch, &self.pred_epoch);
+        forget_pred_in(&self.scratch, &self.pred_epoch);
     }
 
+    #[cfg(test)]
     pub(in crate::tinylm) fn rerank_ll_with(
         &self,
         be: Backend,
@@ -277,21 +290,21 @@ impl TinyLm {
     }
 
     pub(in crate::tinylm) fn borrow_scratch(&self) -> ScratchLoan<'_> {
-        match self.scratch.try_lock() {
-            Ok(mut g) => {
-                g.get_or_insert_with(Scratch::default);
-                ScratchLoan::Locked { slot: &self.scratch, guard: Some(g), pred_epoch: None }
-            }
+        let mut g = match self.scratch.try_lock() {
+            Ok(g) => g,
             Err(std::sync::TryLockError::Poisoned(e)) => {
                 let mut g = e.into_inner();
                 self.scratch.clear_poison();
-                g.get_or_insert_with(Scratch::default);
-                ScratchLoan::Locked { slot: &self.scratch, guard: Some(g), pred_epoch: None }
+                *g = None;
+                g
             }
-            Err(std::sync::TryLockError::WouldBlock) => ScratchLoan::Temp(Scratch::default()),
-        }
+            Err(std::sync::TryLockError::WouldBlock) => return ScratchLoan::Temp(Scratch::default()),
+        };
+        g.get_or_insert_with(Scratch::default).sync_tree(self.pred_epoch());
+        ScratchLoan::Locked { slot: &self.scratch, guard: Some(g), pred_epoch: Some(&self.pred_epoch) }
     }
 
+    #[cfg(test)]
     pub(in crate::tinylm) fn rerank_ll_with_hook(
         &self,
         be: Backend,
@@ -299,12 +312,44 @@ impl TinyLm {
         k: &str,
         between_passes: impl FnOnce(),
     ) -> Result<Vec<f64>, TinyLmError> {
-        let seqs = cands.iter().map(|c| self.sequence(k, c)).collect::<Result<Vec<_>, _>>()?;
+        self.score_tree(be, cands, k, RerankContext::default(), between_passes)
+    }
+
+    pub(crate) fn warm_rerank(&self, key: &str, epoch: u64) -> Result<(), TinyLmError> {
+        if self.rerank_pending() || epoch != self.pred_epoch() {
+            return Ok(());
+        }
+        let mut loan = self.borrow_scratch();
+        if !matches!(loan, ScratchLoan::Locked { .. }) || epoch != self.pred_epoch() {
+            return Ok(());
+        }
+        let (mut tokens, start) = self.sequence(key, "")?;
+        // A lookahead target requests the last prefix logit; the target itself is never cached.
+        tokens.push(crate::tinylm::BOS);
+        let mut seqs = [(tokens, start)];
+        let context = RerankContext { epoch: Some(epoch), ..Default::default() };
+        let result = self.prefix_tree_ll(self.logits_backend(), &seqs, loan.as_mut(), context, || {});
+        seqs[0].0.fill(0);
+        std::hint::black_box(&seqs);
+        result.map(|_| ())
+    }
+
+    pub(in crate::tinylm) fn score_tree(
+        &self,
+        be: Backend,
+        cands: &[&str],
+        k: &str,
+        context: RerankContext,
+        between_passes: impl FnOnce(),
+    ) -> Result<Vec<f64>, TinyLmError> {
+        let append_eos = self.use_eos && !context.omit_eos;
+        let seqs = cands.iter().map(|c| self.sequence_inner(k, c, append_eos)).collect::<Result<Vec<_>, _>>()?;
         if seqs.iter().all(|(q, st)| q.len() <= *st) {
             return Ok(vec![0.0; seqs.len()]);
         }
         let mut loan = self.borrow_scratch();
-        self.prefix_tree_ll(be, &seqs, loan.as_mut(), between_passes)
+        let epoch = context.epoch.filter(|&e| e == self.pred_epoch() && matches!(loan, ScratchLoan::Locked { .. }));
+        self.prefix_tree_ll(be, &seqs, loan.as_mut(), RerankContext { epoch, ..context }, between_passes)
     }
 }
 

@@ -1,17 +1,15 @@
 use crate::lm::Lm;
+use crate::predict::index::order::{Data, Packing};
 use crate::predict::index::{Ent, EntsView, Hit, Index, IndexCore, IndexLayer, PrefixesView, U32View};
 use crate::predict::{PagedF64, PagedU32, Syl, syl_in};
 use std::collections::HashMap;
 
-/// `LpzCore::first_by_wix`, `pos_by_wid`: the word has no entry.
 pub(in crate::predict) const NO_ENT: u32 = u32::MAX;
-/// `LpzCore::leaf_by_wid`: the word has no entry in the core part / has more than one (the entry of the lookup is its best, the others are on the chain).
 pub(in crate::predict) const LEAF_NONE: u16 = 0xFFFF;
 pub(in crate::predict) const LEAF_MULTI: u16 = 0x8000;
 
 /// Fixed-size scalar sums over the words of one prefix, for the two profiles `[chat or none, formal]`
-/// (the Kneser-Ney beta `Lm::unigram_back` blends with differs). Per-class emit sums are stored in flat
-/// `tab_off`/`ecw`/`ev` arrays on `LpzCore` and `LayerLpz` (H1/H4, zero per-prefix heap allocations).
+/// (the Kneser-Ney beta `Lm::unigram_back` blends with differs).
 #[derive(Default, Clone, Copy)]
 pub(in crate::predict) struct PrefixTabHead {
     /// Compatible words (signed delta in `LayerLpz`).
@@ -51,36 +49,24 @@ pub(crate) struct LpzCore {
     pub(in crate::predict) parent: Box<[u32]>,
     pub(in crate::predict) depth: Box<[u16]>,
     pub(in crate::predict) tabs: Box<[PrefixTabHead]>,
-    /// Flat per-prefix CSR offsets into `ecw`/`ev` (`len == tabs.len() + 1` when `fast`, empty when `default()`).
     pub(in crate::predict) tab_off: Box<[u32]>,
-    pub(in crate::predict) ecw: Box<[u16]>,
-    pub(in crate::predict) ev: Box<[f64]>,
-    /// By model id (the successor ids of the model's rows are ascending, so a scan reads these in address order): the number of the full first
-    /// syllable of the word's best entry (`LEAF_NONE`: no entry), `LEAF_MULTI` set when the word has more entries, and that entry's position.
-    pub(in crate::predict) leaf_by_wid: Box<[u16]>,
-    pub(in crate::predict) pos_by_wid: Box<[u32]>,
-    /// By `wix`: the position of the word's best entry (`NO_ENT`: none); `chain` links the entries of a word with several, `(position, the next
-    /// position)` sorted by position (the next entry has the same or a lower score).
-    pub(in crate::predict) first_by_wix: Box<[u32]>,
+    pub(in crate::predict) classes: Data,
+    pub(in crate::predict) packing: Packing,
+    pub(in crate::predict) by_model: Data,
+    pub(in crate::predict) first_by_wix: Data,
     pub(in crate::predict) chain: Box<[(u32, u32)]>,
-    /// By the index of `chain`: the number of the full first syllable of the entry the link leads to (`leaf_by_wid`'s numbering), so walking a
-    /// word's chain tests an entry's first syllable without reading its reading (PERKEY-LOOKUP-1 §1.5; 2 bytes a link, about 42 KiB shipped).
     pub(in crate::predict) chain_leaf: Box<[u16]>,
     /// False when the prefixes do not fit the lookups' numbers; `Scorer::lp_z` then sums the whole bucket.
     pub(in crate::predict) fast: bool,
 }
 
 impl LpzCore {
-    #[inline]
-    pub(in crate::predict) fn class_slice(&self, pid: usize) -> (&[u16], &[f64]) {
+    pub(in crate::predict) fn class_slice(&self, pid: usize) -> (Vec<u16>, Vec<f64>) {
         let (Some(&s), Some(&e)) = (self.tab_off.get(pid), self.tab_off.get(pid + 1)) else {
-            return (&[], &[]);
+            return Default::default();
         };
-        let (s, e) = (s as usize, e as usize);
-        if s > e || e > self.ecw.len() || e > self.ev.len() {
-            return (&[], &[]);
-        }
-        (&self.ecw[s..e], &self.ev[s..e])
+        let bytes = self.classes.range(s as usize * 10, e as usize * 10);
+        bytes.chunks_exact(10).map(|b| (u16::from_le_bytes([b[0], b[1]]), f64::from_bits(crate::le64(b, 2)))).unzip()
     }
 
     fn is_prefix(&self, p: u32, leaf: u32) -> bool {
@@ -105,6 +91,13 @@ impl LpzCore {
         self.chain.binary_search_by_key(&pos, |c| c.0).ok().map(|i| (self.chain[i].1, self.chain_leaf[i] as u32))
     }
 
+    pub(in crate::predict) fn prefixes(keys: Vec<Vec<char>>) -> Self {
+        let ids: HashMap<Vec<char>, u32> = keys.iter().enumerate().map(|(i, k)| (k.clone(), i as u32)).collect();
+        let parent = keys.iter().map(|k| if k.len() > 1 { ids[&k[..k.len() - 1]] } else { NO_ENT }).collect();
+        let depth = keys.iter().map(|k| k.len() as u16).collect();
+        Self { ids, parent, depth, ..Default::default() }
+    }
+
     pub(crate) fn build_from_with_view(
         base: &crate::LexStartupView<'_>,
         ents: EntsView<'_>,
@@ -124,21 +117,12 @@ impl LpzCore {
         let Some(total_dense) = np.checked_mul(slots) else {
             return LpzCore::default();
         };
-        let mut ids: HashMap<Vec<char>, u32> = HashMap::with_capacity(np);
-        for (i, k) in keys.iter().enumerate() {
-            ids.insert(k.clone(), i as u32);
-        }
-        ids.shrink_to_fit();
-        let parent: Box<[u32]> = keys
-            .iter()
-            .map(|k| if k.len() > 1 { ids.get(&k[..k.len() - 1]).copied().unwrap_or(NO_ENT) } else { NO_ENT })
-            .collect();
-        let depth: Box<[u16]> = keys.iter().map(|k| k.len() as u16).collect();
+        let mut me = Self::prefixes(keys);
         // The number of an entry's full first syllable (without tone): every prefix of it is a key of `by_prefix`.
         // `keys.len() < 0x7FFF` above guarantees every valid leaf id fits in `u16` (halving `leaf_of` to ~1.08 MiB < 2 MiB).
         const NO_LEAF: u16 = u16::MAX;
         let syl_leaf: Vec<u16> =
-            syls.iter().map(|y| y.as_ref().and_then(|y| ids.get(&y.chars)).map_or(NO_LEAF, |&i| i as u16)).collect();
+            syls.iter().map(|y| y.as_ref().and_then(|y| me.ids.get(&y.chars)).map_or(NO_LEAF, |&i| i as u16)).collect();
         let leaf_of: Vec<u16> = ents
             .iter()
             .map(|e| {
@@ -176,21 +160,12 @@ impl LpzCore {
                 leaf_by_wid[w] |= LEAF_MULTI;
             }
         }
-        let mut me = LpzCore {
-            ids,
-            parent,
-            depth,
-            tabs: Box::new([]),
-            tab_off: Box::new([]),
-            ecw: Box::new([]),
-            ev: Box::new([]),
-            leaf_by_wid: leaf_by_wid.into_boxed_slice(),
-            pos_by_wid: pos_by_wid.into_boxed_slice(),
-            first_by_wix: first_by_wix.into_boxed_slice(),
-            chain: chain.into_boxed_slice(),
-            chain_leaf,
-            fast: true,
-        };
+        me.packing = Packing::new(ents.len(), np);
+        me.first_by_wix = me.packing.pack_words(&first_by_wix);
+        me.by_model = me.packing.pack_model(&pos_by_wid, &leaf_by_wid);
+        me.chain = chain.into_boxed_slice();
+        me.chain_leaf = chain_leaf;
+        me.fast = true;
         // The tables: every entry, in index order, is the first of its word in the bucket of each of its prefixes that no earlier entry of the word
         // has, so each prefix's sums come out in bucket order.
         // H1 (`SEC-3A-06`): single `PagedF64` (1 MiB/page) replaces 430 separate `Vec<f64>` allocations; skipped when `slots == 0`.
@@ -200,7 +175,7 @@ impl LpzCore {
         for (pos, e) in ents.iter().enumerate() {
             let leaf = u32::from(leaf_of[pos]);
             earlier.clear();
-            let mut q = me.first_by_wix[e.wix as usize];
+            let mut q = first_by_wix[e.wix as usize];
             while q != pos as u32 {
                 earlier.push(u32::from(leaf_of[q as usize]));
                 q = me.next(q).expect("an entry after the first of its word is on the chain");
@@ -227,19 +202,18 @@ impl LpzCore {
             }
         }
         let mut tab_off: Vec<u32> = Vec::with_capacity(np + 1);
-        let mut ecw: Vec<u16> = Vec::new();
-        let mut ev: Vec<f64> = Vec::new();
+        let mut classes = Vec::new();
         tab_off.push(0);
         for pid in 0..np {
             let base_idx = pid * slots;
             for cw in 0..slots {
                 let v = dense.get(base_idx + cw);
                 if v != 0.0 {
-                    ecw.push(cw as u16);
-                    ev.push(v);
+                    classes.extend((cw as u16).to_le_bytes());
+                    classes.extend(v.to_le_bytes());
                 }
             }
-            let Ok(off) = u32::try_from(ecw.len()) else {
+            let Ok(off) = u32::try_from(classes.len() / 10) else {
                 return LpzCore::default();
             };
             tab_off.push(off);
@@ -247,8 +221,8 @@ impl LpzCore {
         drop(dense);
         me.tabs = tabs.into_boxed_slice();
         me.tab_off = tab_off.into_boxed_slice();
-        me.ecw = ecw.into_boxed_slice();
-        me.ev = ev.into_boxed_slice();
+        classes.shrink_to_fit();
+        me.classes = Data::built(classes);
         me
     }
 }
@@ -333,11 +307,13 @@ impl LayerLpz {
             wid_bits[w as usize / 64] |= 1 << (w % 64);
         }
         // The words whose contribution changes: the layer's words and the words of the core entries the layer replaces.
+        let rd_view = core.rd_to_lex.startup_view();
+        let entries = core.ents.startup(rd_view.mapping());
         let mut affected: Vec<u32> = ents.iter().map(|e| e.wix).collect();
         for (k, &word) in dead_ents.iter().enumerate() {
             let mut bits = word;
             while bits != 0 {
-                affected.push(core.ents.get(k * 64 + bits.trailing_zeros() as usize).wix);
+                affected.push(entries.get(k * 64 + bits.trailing_zeros() as usize).wix);
                 bits &= bits - 1;
             }
         }
@@ -354,7 +330,6 @@ impl LayerLpz {
             }
         };
         let sv = lm.startup_view();
-        let rd_view = core.rd_to_lex.startup_view();
         let core_rd_get = |i: usize| rd_view.get(i) as usize;
         let slots = lm.class_slots();
         let mut acc: HashMap<u32, (PrefixTabHead, Vec<f64>)> = HashMap::new();
@@ -367,10 +342,10 @@ impl LayerLpz {
             old.clear();
             new.clear();
             let mut wid = None;
-            if let Some(&f) = c.first_by_wix.get(w as usize).filter(|&&f| f != NO_ENT) {
+            if let Some(f) = c.first_at_load(w, rd_view.mapping()) {
                 let mut pos = f;
                 loop {
-                    let e = &core.ents.get(pos as usize);
+                    let e = &entries.get(pos as usize);
                     wid = wid.or((e.wid != u32::MAX).then_some(e.wid));
                     let dead = dead_ents[pos as usize / 64] >> (pos % 64) & 1 == 1;
                     let chars = &lex
@@ -462,7 +437,7 @@ pub(crate) struct PSums<'a> {
     pub all: f64,
     pub nocls: f64,
     pub cls: f64,
-    core_e: (&'a [u16], &'a [f64]),
+    core_e: (Vec<u16>, Vec<f64>),
     layer_e: (&'a [u16], &'a [f64]),
 }
 
@@ -499,6 +474,63 @@ impl PSums<'_> {
 }
 
 impl Index {
+    pub(in crate::predict) fn sentence_start_sums(&self, lm: &Lm) -> Box<[[f64; 2]]> {
+        let mut sums = vec![[0.0; 2]; self.n_pids()];
+        let ctx = lm.plain_ctx(lm.context_of("<s>"));
+        let sv = lm.startup_view();
+        let (m1, mu) = ctx.mix();
+        let pc = ctx.cv.map(|_| (0..lm.class_slots()).map(|c| ctx.pc(c).unwrap()).collect::<Vec<_>>());
+        let c = &self.core.lpz;
+        let view = self.core.rd_to_lex.startup_view();
+        let entries = self.core.ents.startup(view.mapping());
+        let mut best = Vec::<(u32, f64)>::new();
+        for (wid, k) in ctx.seen() {
+            best.clear();
+            let mut add = |pid: u32, lp: f64| {
+                if let Some(item) = best.iter_mut().find(|x| x.0 == pid) {
+                    item.1 = item.1.max(lp);
+                } else {
+                    best.push((pid, lp));
+                }
+            };
+            if let Some((mut pos, tag)) = c.model(wid) {
+                let mut leaf = u32::from(tag & !LEAF_MULTI);
+                loop {
+                    let i = pos as usize;
+                    if !self.layer.as_ref().is_some_and(|l| l.dead_ents[i / 64] >> (i % 64) & 1 != 0) {
+                        let lp = entries.get(i).lp;
+                        while leaf != NO_ENT {
+                            add(leaf, lp);
+                            leaf = c.parent[leaf as usize];
+                        }
+                    }
+                    if tag & LEAF_MULTI == 0 {
+                        break;
+                    }
+                    let Some(next) = c.next_leaf(pos) else { break };
+                    (pos, leaf) = next;
+                }
+            }
+            if let Some(l) = self.layer.as_ref().filter(|l| l.lpz.has_wid(wid)) {
+                for i in l.lpz.of_wid(wid) {
+                    let e = l.ents[i as usize];
+                    let syl = self.hsyl_ids(Hit(e, true)).first().and_then(|s| self.syl(s)).expect("listed syllable");
+                    for n in 1..=syl.chars.len() {
+                        add(self.pid(&syl.chars[..n]).expect("indexed prefix"), e.lp);
+                    }
+                }
+            }
+            let class = pc.as_ref().and_then(|row| sv.class_emit(Some(wid)).map(|(cw, emit)| (row[cw], emit)));
+            for &(pid, lp) in &best {
+                for (sum, pb) in sums[pid as usize].iter_mut().zip(sv.unigram_back_both(Some(wid), lp)) {
+                    let base = class.map_or(pb, |(p, emit)| m1 * pb + mu * p * emit);
+                    *sum += ctx.kept(k) + ctx.back * (pb - base);
+                }
+            }
+        }
+        sums.into_boxed_slice()
+    }
+
     /// Whether the `lp_z` tables could be built (see `LpzCore::fast`).
     pub(crate) fn lpz_fast(&self) -> bool {
         self.core.lpz.fast
@@ -601,13 +633,13 @@ impl Index {
     pub(crate) fn seen_lp(&self, wid: u32, p: &[char], pid: u32) -> Option<f64> {
         let c = &self.core.lpz;
         let mut best = None;
-        if let Some(&v) = c.leaf_by_wid.get(wid as usize).filter(|&&v| v != LEAF_NONE) {
+        if let Some((pos, v)) = c.model(wid) {
             // Without further entries only the best can match, and its leaf says so.
             // The leaf is the first syllable of the word's best entry, so `is_prefix` is `core_lp`'s syllable test for that entry; with one
             // entry nothing follows it on the chain (PERKEY-LOOKUP-1: the entry's `rd_to_lex`, reading and key are not read).
             let leaf_ok = pid < c.tabs.len() as u32 && c.is_prefix(pid, (v & !LEAF_MULTI) as u32);
             if pid < c.tabs.len() as u32 && (v & LEAF_MULTI != 0 || leaf_ok) {
-                best = self.core_lp_from(c.pos_by_wid[wid as usize], leaf_ok, v & LEAF_MULTI != 0, pid);
+                best = self.core_lp_from(pos, leaf_ok, v & LEAF_MULTI != 0, pid);
             }
         }
         if let Some(l) = self.layer.as_ref().filter(|l| l.lpz.has_wid(wid))
@@ -620,8 +652,7 @@ impl Index {
 
     /// Whether the word `wix` has a live entry whose first syllable starts with `p`.
     pub(crate) fn word_compat(&self, wix: u32, p: &[char]) -> bool {
-        let core =
-            self.core.lpz.first_by_wix.get(wix as usize).filter(|&&f| f != NO_ENT).and_then(|&f| self.core_lp(f, p));
+        let core = self.core.lpz.first(wix).and_then(|f| self.core_lp(f, p));
         core.is_some() || self.layer.as_ref().is_some_and(|l| self.layer_lp(l, l.lpz.of_wix(wix), p).is_some())
     }
 
@@ -638,7 +669,7 @@ impl Index {
                 }
             }
         };
-        if let Some(&f) = self.core.lpz.first_by_wix.get(wix as usize).filter(|&&f| f != NO_ENT) {
+        if let Some(f) = self.core.lpz.first(wix) {
             let mut pos = f;
             loop {
                 let dead = self.layer.as_ref().is_some_and(|l| l.dead_ents[pos as usize / 64] >> (pos % 64) & 1 == 1);
@@ -663,15 +694,12 @@ impl Index {
     pub fn lpz_bytes(&self) -> (Vec<(&'static str, usize)>, Vec<(&'static str, usize)>) {
         let c = &self.core.lpz;
         let keys: usize = c.ids.keys().map(|k| k.capacity() * 4 + 24 + 8).sum();
-        let core_tabs_bytes = c.tabs.len() * std::mem::size_of::<PrefixTabHead>()
-            + c.tab_off.len() * 4
-            + c.ecw.len() * 2
-            + c.ev.len() * 8;
+        let core_tabs_bytes =
+            c.tabs.len() * std::mem::size_of::<PrefixTabHead>() + c.tab_off.len() * 4 + c.classes.resident();
         let core = vec![
             ("core: prefix tables (sums, class sums)", core_tabs_bytes + keys + c.parent.len() * 4 + c.depth.len() * 2),
-            ("core: by model id, leaf of the best entry (u16)", c.leaf_by_wid.len() * 2),
-            ("core: by model id, position of the best entry (u32)", c.pos_by_wid.len() * 4),
-            ("core: by word, position of the best entry (u32)", c.first_by_wix.len() * 4),
+            ("core: by model id, leaf and position of the best entry", c.by_model.resident()),
+            ("core: by word, position of the best entry", c.first_by_wix.resident()),
             ("core: by word, chain of further entries", c.chain.len() * 8),
             ("core: by chain link, leaf of the entry it leads to (u16)", c.chain_leaf.len() * 2),
         ];

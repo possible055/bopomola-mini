@@ -6,7 +6,7 @@ use crate::{
     write_json_output,
 };
 use bopomola_engine::api::Assets;
-use bopomola_engine::engine::{AssetMode, Layout};
+use bopomola_engine::engine::AssetMode;
 use bopomola_engine::tinylm::{IsaOverride, RerankThreads};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -300,7 +300,7 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
     let mut sentences_opt: Option<Option<usize>> = None;
     let mut rerank = "each".to_string();
     let mut base_exe: Option<PathBuf> = None;
-    let mut upstream_exe: Option<PathBuf> = None;
+    let mut upstream_exes = Vec::new();
     let mut upstream_modes = vec![AssetMode::MemoryFirst, AssetMode::SpeedFirst];
 
     let mut it = args.iter();
@@ -315,7 +315,7 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
             "--sentences" => sentences_opt = Some(parse_sentences(&val()?)?),
             "--rerank" => rerank = val()?,
             "--base-exe" => base_exe = Some(PathBuf::from(val()?)),
-            "--upstream-exe" => upstream_exe = Some(PathBuf::from(val()?)),
+            "--upstream-exe" => upstream_exes.push(PathBuf::from(val()?)),
             "--upstream-modes" => {
                 upstream_modes = val()?.split(',').map(parse_asset_mode).collect::<Result<_, _>>()?;
             }
@@ -338,7 +338,7 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
         }
     }
 
-    if upstream_exe.is_some() && pred != "off" {
+    if !upstream_exes.is_empty() && pred != "off" {
         return Err("--upstream-exe measures without prediction; use --pred off".into());
     }
 
@@ -386,13 +386,7 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
     if datasets.is_empty() {
         datasets.push(default_dataset(&data_root));
     }
-    if !skip_replay && upstream_exe.is_some() {
-        for dataset in &datasets {
-            if crate::replay::load_script(dataset, sentences_opt)?.layout != Layout::Standard {
-                return Err("--upstream-exe supports only standard Zhuyin datasets".into());
-            }
-        }
-    }
+    unique("--upstream-exe", &upstream_exes)?;
 
     let dll_path = dll_path.unwrap_or_else(|| default_dll_path(&data_root));
     let has_dll = dll_path.is_file();
@@ -597,15 +591,20 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
             }
 
             // Upstream has one backend and its host always uses one thread. A mode given twice measures the noise.
-            if let Some(exe) = &upstream_exe {
+            for (version, exe) in upstream_exes.iter().enumerate() {
+                let root = exe.parent().ok_or("upstream executable has no parent")?.to_string_lossy();
                 for (idx, &mode) in upstream_modes.iter().enumerate() {
                     for aff in &affinities {
                         let mode = asset_mode_str(mode);
-                        let tag = format!("replay_ds{ds_idx}_upstream{idx}_{mode}_1t_{}", sanitize_tag(&aff.label()));
+                        let tag = format!(
+                            "replay_ds{ds_idx}_upstream{version}_{idx}_{mode}_1t_{}",
+                            sanitize_tag(&aff.label())
+                        );
                         let out_file = runs_dir.join(format!("{tag}.json"));
                         let out = out_file.to_string_lossy();
                         let mut args = vec!["--stepped".to_string()];
                         let options = [
+                            ("--data", root.as_ref()),
                             ("--dataset", ds.as_str()),
                             ("--sentences", &sentences),
                             ("--rerank", &rerank),

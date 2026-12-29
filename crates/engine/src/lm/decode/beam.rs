@@ -1,13 +1,13 @@
 use super::history::{RECUR_BETA, RecurGrams};
 use super::zhuyin::{CachedWordRef, CachedZhuyinHyp, ZhuyinCacheTag, ZhuyinDecodeCache};
-use super::{DecodedWord, End, Hyp, LEARN_EPS, Learn, MixedEdges, Scored, Sinit, decode_segment_fuzzy};
+use super::{DecodedWord, End, Hyp, Learn, MixedEdges, Scored, Sinit, decode_segment_fuzzy};
+use crate::Error;
 use crate::learn::{
     Learner, Level, NEWWORD_MAX, NEWWORD_MIN, NEXT_PREFIX, context_key, fine_key, is_single, mid_key, newword_score,
     record_key,
 };
-use crate::lm::{CappedLexicon, Lm, Profile, Scoring, pow10, word_term};
+use crate::lm::{CappedLexicon, Lm, Profile, Scoring, pow10};
 use crate::trigram::TriMemo;
-use crate::{Error, PER_KEY};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -281,12 +281,13 @@ pub(super) fn decode_segment_impl<'a>(
                 let reading_best = if range.is_empty() { 0.0 } else { lex.cent(range.start).score };
                 let best = src.span_best.map_or(reading_best, |sb| sb.max(reading_best));
                 let dl = if demote { lex.deltas_in(&range) } else { &[] };
-                // Entries to try: the top PER_KEY, plus learned words ranked below it (`extra`: only
+                // Entries to try: the top entries, plus learned words ranked below it (`extra`: only
                 // usable on a path whose context has a learned record for them). A tolerant source has its chosen words and no
-                // extras (ponytail: a learned word ranked below its top PER_KEY is not reached through a tolerant reading);
+                // extras (ponytail: a learned word ranked below its cutoff is not reached through a tolerant reading);
                 // pattern sources carry their learned extras in `src.extra_picked`.
+                let per_key = lex.per_key(l);
                 let mut entries: Vec<(usize, bool)> = match src.names {
-                    None => range.clone().take(PER_KEY).map(|p| (p, false)).collect(),
+                    None => range.clone().take(per_key).map(|p| (p, false)).collect(),
                     Some(_) => src
                         .picked
                         .iter()
@@ -298,7 +299,7 @@ pub(super) fn decode_segment_impl<'a>(
                     let words = ln.learner.words_of(span);
                     let mut seen: HashSet<crate::WordBuf<'_>> =
                         entries.iter().map(|&(p, _)| lex.word_of(&lex.cent(p))).collect();
-                    for p in range.clone().skip(PER_KEY) {
+                    for p in range.clone().skip(per_key) {
                         let w = lex.word_of(&lex.cent(p));
                         if words.binary_search(&w.as_str()).is_ok() && seen.insert(w) {
                             entries.push((p, true));
@@ -359,7 +360,7 @@ pub(super) fn decode_segment_impl<'a>(
                 for (p, extra, word, lp0) in
                     items.chain(fresh.iter().map(|&(w, lp)| (None, false, crate::WordBuf::Borrowed(w), lp)))
                 {
-                    let (wid, pb0) = (lex.model_id(lm, &word), pow10(lp0));
+                    let (wid, pb0) = (lex.model_id_at(lm, p, &word), pow10(lp0));
                     // Context recurrence (docs/spec/decoder.md §4.6): the pairs inside the word, once per word.
                     let (in_word, first) = recur.map_or((0, None), |r| (r.hits(&word), word.chars().next()));
                     // The tolerance penalty rides in the delta (subtracted from the word's term, kept in the path), so that
@@ -374,9 +375,9 @@ pub(super) fn decode_segment_impl<'a>(
                     };
                     // A single-character word of a lexicon entry adds its reading term to the path score, so the beam prunes on it (docs/spec/decoder.md §5).
                     // The reading is the one the entry is under (`span`: the typed syllable, or a tolerant source's lexicon reading). A word learning
-                    // lifted (`was_boosted`) does not take it: the term costs up to LAMBDA * CAP = 8, the lift gives at most 6, and a reading the user taught must stand.
+                    // lifted (`was_boosted`) does not take it: a reading the user taught must stand.
                     let rd_term = match (reading, p, l) {
-                        (Some(rd), Some(_), 1) => rd.term(base, &span[0], &word),
+                        (Some(rd), Some(p), 1) => lex.term_at(rd, p, &span[0], &word),
                         _ => 0.0,
                     };
                     for (hi, h) in hyps[i - l].iter().enumerate() {
@@ -387,7 +388,7 @@ pub(super) fn decode_segment_impl<'a>(
                             let rule10 = *sentence_start && is_single(&word);
                             let r10_hit =
                                 rule10 && (ws.iter().any(|(w, _)| *w == word) || fine.iter().any(|(w, _)| *w == word));
-                            let eps = if *lv == Level::Global { ln.eps_global } else { LEARN_EPS };
+                            let eps = if *lv == Level::Global { ln.eps_global } else { lex.learn_eps() };
                             // eps 0 switches the level off, for `extra` entries too: `best + 0` would
                             // still lift a word to a tie with the top.
                             match ws.iter().find(|(w, _)| *w == word) {
@@ -424,13 +425,13 @@ pub(super) fn decode_segment_impl<'a>(
                         } else {
                             lm.prob_tri(cfg, h.tri, h.ctx, wid, pb)
                         };
-                        let term = word_term(lam, prob, lp);
+                        let term = lm.decode_word_term(lam, prob, lp);
                         // A lifted word: what the lift added to its term, against the same word unlifted (lp0 and the probability from its pb), the
                         // only thing that separates the path's score from its `Sinit::Off` score.
                         if let Some(m) = sinit_mark.as_mut()
                             && lp > lp0
                         {
-                            m.1 = term - word_term(lam, lm.prob_tri(cfg, h.tri, h.ctx, wid, pb0), lp0);
+                            m.1 = term - lm.decode_word_term(lam, lm.prob_tri(cfg, h.tri, h.ctx, wid, pb0), lp0);
                         }
                         // The reading term (R1) rides on every path of every `Sinit` mode, a lifted word included (`was_boosted` is set only by a learned boost):
                         // it is the same in the lifted and the unlifted score, so the marker's gain above is the whole difference.
@@ -615,8 +616,14 @@ pub(super) fn decode_segment_impl<'a>(
             // (b') a one-word segment from an unknown start closes without the table.
             let tri = if start != "<s>" && h.words.len() == 1 { None } else { h.tri };
             let term = match closing {
-                None => lam * lm.prob_tri(cfg, tri, h.ctx, Some(1), lm.p_eos).log10(),
-                Some((wid, pb, lp, delta)) => word_term(lam, lm.prob_tri(cfg, tri, h.ctx, wid, pb), lp) - delta,
+                None => lm.decode_eos_term(
+                    lam,
+                    lm.prob_tri(cfg, tri, h.ctx, Some(1), lm.p_eos),
+                    mixed.is_some_and(|m| !m.0.is_empty()),
+                ),
+                Some((wid, pb, lp, delta)) => {
+                    lm.decode_word_term(lam, lm.prob_tri(cfg, tri, h.ctx, wid, pb), lp) - delta
+                }
             };
             (h.score + term, h.words, h.surface, h.boosted, h.word_readings)
         })

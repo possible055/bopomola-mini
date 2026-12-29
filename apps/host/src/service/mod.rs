@@ -573,6 +573,7 @@ impl InputService {
             let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
             lock_wait_us = t_lock.map_or(0, |t| t.elapsed().as_micros() as u64);
             let took_over = self.ensure_owner(&mut slot, me);
+            let start_with_context = !slot.composing && left_update.as_ref().is_some_and(|s| !s.is_empty());
             let allow_write = auth.may_learn_write && allow_learning;
             slot.ctx_allow_learning = allow_write;
             let cx = KeyContext { left_context: left_update.as_deref(), allow_learning: allow_write };
@@ -606,6 +607,9 @@ impl InputService {
                     (empty_out(cfg_gen, took_over, true), false, false)
                 }
             };
+            if start_with_context && slot.composing && !rq {
+                self.warmup_rerank(&slot, me);
+            }
             rerank_queued = rq;
             pred_queued = pq;
             finalize_us = t_fin.map_or(0, |t| t.elapsed().as_micros() as u64);

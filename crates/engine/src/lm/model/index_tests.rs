@@ -1,7 +1,3 @@
-//! docs/spec/models.md §2.4: the index image round trips and reads like the built tables; one bad file per check, the exact kind asserted (the
-//! file has no content hash: a case changes the bytes and nothing else); every single-bit change of an image is refused; who reads the file
-//! and who never does; the build; and the shipped model (built against mapped, element by element).
-
 use super::index::*;
 use crate::lm::tests::lm_bytes;
 use crate::lm::{Lm, LmError};
@@ -20,7 +16,7 @@ fn other_model() -> Vec<u8> {
 }
 
 fn image(m: &[u8]) -> Vec<u8> {
-    Lm::parse(m).unwrap().index_image()
+    Lm::parse(m).unwrap().index_image().unwrap()
 }
 
 /// Why `idx` is refused for the model `m` (`None`: it is accepted). Any error that is not about the index fails the test.
@@ -59,8 +55,8 @@ fn scratch(name: &str) -> std::path::PathBuf {
 fn an_image_round_trips_and_reads_like_the_built_tables() {
     let m = model();
     let built = Lm::parse(&m).unwrap();
-    let b = built.index_image();
-    assert_eq!(b, built.index_image(), "two encodings, the same bytes");
+    let b = built.index_image().unwrap();
+    assert_eq!(b, built.index_image().unwrap(), "two encodings, the same bytes");
     // The header, 5 offsets, 4 bytes of padding, 2 weights.
     assert_eq!((b.len(), le64(&b, V_AT), le64(&b, C_AT)), (HEADER_LEN + 20 + 4 + 16, 4, 2));
     assert_eq!((le64(&b, VOFF_AT), le64(&b, VOFF_AT + 8), le64(&b, BACK_AT), le64(&b, BACK_AT + 8)), (96, 20, 120, 16));
@@ -74,7 +70,7 @@ fn an_image_round_trips_and_reads_like_the_built_tables() {
         "an image in memory is not a mapped file"
     );
     built.index_same_as(&view).unwrap();
-    assert_eq!(view.index_image(), b, "serialize(load(f)) == f");
+    assert_eq!(view.index_image().unwrap(), b, "serialize(load(f)) == f");
     assert_eq!((view.sha256(), view.identity()), (built.sha256(), built.identity()));
     for w in ["<s>", "</s>", "a", "b", "", "aa", "c", "\u{1}"] {
         assert_eq!(view.word_id(w), built.word_id(w), "word_id {w:?}");
@@ -280,4 +276,110 @@ fn only_load_indexed_reads_the_file_beside_the_model() {
     std::fs::write(&self_sjli, model()).unwrap();
     assert_eq!(source(Lm::load_plain_indexed(&self_sjli, Beside)), Ok("text"));
     std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn dense_model_matches_sparse_scores_and_rejects_invalid_embedded_tables() {
+    use crate::lm::LmIdxFrom::{Beside, File, Image};
+    let words = ["<s>", "</s>", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p"];
+    let mut uni = [0u64; 18];
+    uni[2] = 300;
+    uni[3] = 4;
+    let edges: Vec<_> = (2..18).map(|i| (i, 1)).collect();
+    let sparse = lm_bytes(&words, &uni, &[(0, 20, &edges), (2, 400, &[(1, 300), (3, 4)])]);
+    let reference = Lm::parse(&sparse).unwrap();
+    let mut dense = b"SJLM0002".to_vec();
+    dense.extend([18u32, 2, 18, 0].into_iter().flat_map(u32::to_le_bytes));
+    dense.extend(20u64.to_le_bytes());
+    dense.extend(4u64.to_le_bytes());
+    dense.extend(0.75f64.to_le_bytes());
+    dense.extend([23u32, 1, 1, 1, 1].into_iter().flat_map(u32::to_le_bytes));
+    dense.resize(96, 0);
+    dense.extend([0u32, 3].into_iter().chain(7..=23).flat_map(u32::to_le_bytes));
+    dense.extend(words.concat().as_bytes());
+    dense.extend([0, 0, 255, 4]);
+    dense.extend([0; 14]);
+    dense.extend(2u32.to_le_bytes());
+    dense.extend(300u64.to_le_bytes());
+    dense.extend([0u32, 16, 16].into_iter().chain([18; 16]).flat_map(u32::to_le_bytes));
+    dense.extend([20, 0, 255]);
+    dense.extend([0; 15]);
+    dense.extend(2u32.to_le_bytes());
+    dense.extend(400u64.to_le_bytes());
+    dense.extend((2u32..18).map(|id| id | 1 << 24).flat_map(u32::to_le_bytes));
+    dense.extend([1u32 | 255 << 24, 3 | 4 << 24, 16, 300, 0].into_iter().flat_map(u32::to_le_bytes));
+    dense.extend(0.8f64.to_le_bytes());
+    let dir = scratch("dense");
+    let path = dir.join("bigram.sjlm");
+    std::fs::write(&path, &dense).unwrap();
+    std::fs::write(path.with_extension("sjli"), b"obsolete").unwrap();
+    let mapped = Lm::load_plain_indexed(&path, Beside).unwrap();
+    assert_eq!(mapped.index_source(), "mmap");
+    let mut text = String::from("ㄧ-ㄧ 一一 -1.0\n");
+    for c in "一二三四五六七八九十甲乙丙丁戊己庚辛壬癸零".chars() {
+        text.push_str(&format!("ㄧ {c} -1.0\n"));
+    }
+    let lex = std::sync::Arc::new(crate::Lexicon::parse(&text).unwrap());
+    let mut mask = crate::lm::CapMask::new(&lex);
+    mask.feed_line(&lex, &std::collections::HashSet::<&str>::new(), "ㄧ-ㄧ\t一一\t-1.0\tslang", false);
+    for (lm, count, split) in [(&reference, crate::PER_KEY, 1), (&mapped, 20, 0)] {
+        let cap = crate::lm::CappedLexicon::with_packs_ceil_curated(lex.clone(), "", "", lm, None, None, Some(&mask))
+            .unwrap();
+        let paths = crate::lm::decode_segment_learned(
+            &cap,
+            &["ㄧ".into()],
+            lm,
+            lm.scoring(crate::lm::Profile::Chat),
+            "<s>",
+            crate::lm::End::Eos,
+            64,
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(paths.len(), count);
+        assert_eq!(
+            cap.broken_curated_counts(&[&["一一"][..], &["一", "一"], &["一", "二"], &["二二"]]),
+            [0, split, 1, 0]
+        );
+    }
+    for lm in [Lm::parse(&dense).unwrap(), mapped] {
+        assert_eq!(lm.identity(), reference.identity());
+        let startup = lm.startup_view();
+        for word in words.into_iter().chain(["missing"]) {
+            assert_eq!(lm.word_id(word), reference.word_id(word));
+            assert_eq!(startup.count(word), reference.count(word));
+            assert_eq!(lm.count(word), reference.count(word));
+            let successors = lm.successor_ids(word);
+            let expected = reference.successor_ids(word);
+            assert!(successors.iter().eq(expected.iter()));
+            assert!(
+                lm.plain_ctx(lm.context_of(word)).seen().eq(reference.plain_ctx(reference.context_of(word)).seen())
+            );
+            let pred = lm.pred_ctx(word);
+            for next in words {
+                let id = reference.word_id(next).unwrap();
+                let found = pred.find_succ(&lm, id);
+                assert_eq!(found, expected.binary_search(&id).ok());
+                assert_eq!(successors.binary_search(&id), expected.binary_search(&id));
+                assert_eq!(lm.prob(word, next, 0.2).to_bits(), reference.prob(word, next, 0.2).to_bits());
+                assert_eq!(
+                    pred.word_by_id_found(&lm, 0.5.into(), Some(id), found, -1.0).to_bits(),
+                    reference.word(0.5, word, next, -1.0).to_bits()
+                );
+            }
+        }
+    }
+    let unsupported = Some(LmError::Index(LmIdxError::UnsupportedModel));
+    assert_eq!(Lm::parse_indexed(&dense, &[]).err(), unsupported);
+    assert_eq!(Lm::load_plain_indexed(&path, File(&dir.join("missing"))).err(), unsupported);
+    assert_eq!(Lm::load_plain_indexed(&path, Image(vec![])).err(), unsupported);
+    assert!(build_image(&path).unwrap_err().contains("UnsupportedModel"));
+    for i in [20, 68, 96, dense.len() - 20, dense.len() - 12, dense.len() - 1] {
+        let mut invalid = dense.clone();
+        invalid[i] ^= 1;
+        assert_eq!(Lm::parse(&invalid).err(), Some(LmError::Format), "byte {i}");
+    }
+    assert_eq!(Lm::parse(&dense[..dense.len() - 1]).err(), Some(LmError::Format));
+    std::fs::remove_dir_all(dir).unwrap();
 }

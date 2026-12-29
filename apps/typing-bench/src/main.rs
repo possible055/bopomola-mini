@@ -17,10 +17,10 @@ fn main() {
             "         [--interval-ms N] [--seed N] [--profile chat|formal] [--learning off|fresh]\n",
             "       typing-bench continuous standard|eten|pinyin|shuangpin chat|formal traditional|simplified|regional INTERVAL_MS [off|C|D|E]\n",
             "  Zhuyin uses traditional output and Enter; zh-Hans Pinyin TSV uses simplified output and Space.\n",
-            "  Learning defaults to fresh per host for Zhuyin and off for Pinyin. Upstream supports only Zhuyin and fresh.\n",
+            "  Learning defaults to fresh per host for Zhuyin and off for Pinyin. Use --learning off to disable it for all arms.\n",
             "  SPEC is a comma-separated list of backend=onednn|rust|int8, threads=1|2, asset=speed|memory and kit=DIR.\n",
             "  Anything left out keeps the product default, and kit defaults to this program's folder.\n",
-            "  A kit from scripts/upstream-bench.ps1 runs upstream, which takes only asset=.\n",
+            "  An upstream v1.3.2 or v1.4.0 kit takes only asset=. Including one disables host traces for all arms.\n",
             "  Each --b adds another build or setting to compare with A, named B, C and so on. The order is A B C, then\n",
             "  C B A, and so on, with a new host for each.",
         )

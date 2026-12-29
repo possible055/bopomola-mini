@@ -25,6 +25,7 @@ impl<Q, D> Dropped<Q, D> {
 pub struct Slots<Q, D> {
     owner: Option<Owner>,
     generation: Option<u64>,
+    warmup: bool,
     /// The number of the newest job of `owner`; a job in the worker thread's hands is wanted only while its number is this one.
     token: u64,
     queued: Option<Q>,
@@ -35,7 +36,7 @@ pub struct Slots<Q, D> {
 
 impl<Q, D> Slots<Q, D> {
     pub const fn new() -> Self {
-        Slots { owner: None, generation: None, token: 0, queued: None, running: None, done: None }
+        Slots { owner: None, generation: None, warmup: false, token: 0, queued: None, running: None, done: None }
     }
 
     pub fn token(&self) -> u64 {
@@ -52,16 +53,23 @@ impl<Q, D> Slots<Q, D> {
         old
     }
 
+    pub fn put_warmup(&mut self, owner: Owner, generation: u64, job: Q) -> Dropped<Q, D> {
+        let old = self.put(owner, generation, job);
+        self.warmup = true;
+        old
+    }
+
     /// Nothing of the current owner is wanted any more (another owner, a release, a closed connection, a composition that ended).
     pub fn discard(&mut self) -> Dropped<Q, D> {
         self.owner = None;
         self.generation = None;
+        self.warmup = false;
         self.token += 1;
         Dropped { queued: self.queued.take(), done: self.done.take() }
     }
 
     pub fn discard_if_stale(&mut self, owner: Owner, live_gen: u64) -> Dropped<Q, D> {
-        if self.pending(owner) && self.generation != Some(live_gen) {
+        if self.owner == Some(owner) && self.generation != Some(live_gen) && (self.busy() || self.done.is_some()) {
             self.discard()
         } else {
             Dropped { queued: None, done: None }
@@ -108,9 +116,13 @@ impl<Q, D> Slots<Q, D> {
         self.owner == Some(owner) && self.done.is_some()
     }
 
-    /// A job of `owner` is waiting or running (and still wanted).
+    fn busy(&self) -> bool {
+        self.queued.is_some() || self.running == Some(self.token)
+    }
+
+    /// Only jobs that produce a result can delay a commit or trigger polling.
     pub fn in_flight(&self, owner: Owner) -> bool {
-        self.owner == Some(owner) && (self.queued.is_some() || self.running == Some(self.token))
+        self.owner == Some(owner) && !self.warmup && self.busy()
     }
 
     /// `owner` has a job that is not applied yet: waiting, running or finished.
@@ -270,6 +282,26 @@ mod tests {
         drop(stale);
         assert_eq!(s.token(), tok + 1);
         assert!(!s.pending(A) && b.all_freed_once());
+    }
+
+    #[test]
+    fn warmup_never_delays_a_commit_and_yields_to_new_work() {
+        let mut slots = Slots::<_, u32>::new();
+        assert!(slots.put_warmup(A, 1, 10).is_empty());
+        assert!(!slots.pending(A) && !slots.in_flight(A));
+        assert_eq!(slots.discard_if_stale(A, 2).take_queued(), Some(10));
+
+        assert!(slots.put_warmup(A, 2, 20).is_empty());
+        let (token, job) = slots.start().unwrap();
+        assert_eq!(job, 20);
+        assert!(!slots.pending(A) && !slots.in_flight(A));
+        assert!(slots.put(A, 2, 30).is_empty());
+        assert_ne!(slots.token(), token);
+        assert!(slots.finish(token, None).is_empty());
+        assert!(slots.pending(A) && slots.in_flight(A));
+        let (token, job) = slots.start().unwrap();
+        assert!(slots.finish(token, Some(job)).is_empty());
+        assert_eq!(slots.take_done(A), Some(30));
     }
 
     #[test]

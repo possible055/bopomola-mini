@@ -204,16 +204,17 @@ fn index_core_words_scans_unlocked_and_recovers_from_poison() {
     let cap = CappedLexicon::with_packs(core, "", "", &lm, None).unwrap();
     let idx = cap.predict_index(&lm);
 
-    // Verify `self.core.words` is NOT held while scanning `cpart.ents` (SEC-BC-03).
     let words = ["八", "拔"];
-    let saw_unlocked = std::cell::Cell::new(false);
-    let dw = idx.digit_words_shared_with(words.len(), words.iter().copied(), |w| {
-        let unlocked = idx.core.words.try_lock().is_ok();
-        assert!(unlocked, "IndexCore::words lock must be dropped before scanning cpart.ents");
-        saw_unlocked.set(true);
+    let checked = std::cell::Cell::new(0);
+    let iter = words.iter().copied().inspect(|_| {
+        assert!(idx.core.words.try_lock().is_ok(), "the word set is read outside the cache lock");
+        checked.set(checked.get() + 1);
+    });
+    let dw = idx.digit_words_shared_with(words.len(), iter, |w| {
+        assert!(idx.core.words.try_lock().is_ok(), "IndexCore::words lock must be dropped before scanning cpart.ents");
         words.contains(&w)
     });
-    assert!(saw_unlocked.get());
+    assert_eq!(checked.get(), 2 * words.len(), "both the cache key and the cache miss read the word set");
     assert_eq!(dw.rows().len(), 2);
 
     // Poison `self.core.words` and verify subsequent calls recover and clear poison.

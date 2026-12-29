@@ -231,8 +231,27 @@ impl Scorer<'_> {
     /// `lp_z`, with the kept successor list of the run (`PlainReuse`) when there is one: the same value bit for bit.
     pub(crate) fn lp_z_reusing(&self, c: &str, digit_ctx: bool, units: &[Unit], reuse: Option<&mut PlainReuse>) -> f64 {
         match self.split_unit(units) {
+            Some(p) if c == "<s>" && reuse.as_ref().is_none_or(|r| !r.off) => self.start_total(p, digit_ctx),
             Some(p) => self.split_total(self.split_find(c, digit_ctx, p, reuse)),
             None => self.lp_z_whole(c, digit_ctx, units),
+        }
+    }
+
+    fn start_total(&self, p: &[char], digit_ctx: bool) -> f64 {
+        let prof = usize::from(self.cfg.profile == Some(Profile::Formal));
+        let Some(sums) = self.idx.prefix_sums(p, prof) else { return f64::NEG_INFINITY };
+        let pid = self.idx.pid(p).expect("indexed prefix") as usize;
+        if digit_ctx {
+            self.split_total(Some(Found::Digit {
+                sums,
+                sum_nd: self.sums.sum_nd[pid],
+                sum_nv: self.sums.start_nv[pid],
+                q: self.table.q_count("<s>"),
+            }))
+        } else {
+            let ctx = self.lm.plain_ctx(self.lm.context_of("<s>"));
+            let tot = Self::plain_total(ctx, sums, self.sums.start_seen[pid][prof]);
+            if tot > 0.0 { tot.log10() } else { f64::NEG_INFINITY }
         }
     }
 
@@ -342,18 +361,22 @@ impl Scorer<'_> {
                     let pb = self.lm.unigram_back(self.cfg, Some(wid), lp);
                     tot_seen += ctx.kept(k) + ctx.back * (pb - ctx.base(Some(wid), pb));
                 }
-                let all_b = if ctx.cv.is_some() {
-                    let (m1, mu) = ctx.mix();
-                    let mut part = 0.0;
-                    sums.classes(|cw, e| part += ctx.pc(cw).unwrap_or(0.0) * e);
-                    sums.nocls + m1 * sums.cls + mu * part
-                } else {
-                    sums.all
-                };
-                tot_seen + ctx.back * all_b
+                Self::plain_total(ctx, sums, tot_seen)
             }
         };
         if tot > 0.0 { tot.log10() } else { f64::NEG_INFINITY }
+    }
+
+    fn plain_total(ctx: PlainCtx<'_>, sums: PSums<'_>, tot_seen: f64) -> f64 {
+        let all_b = if ctx.cv.is_some() {
+            let (m1, mu) = ctx.mix();
+            let mut part = 0.0;
+            sums.classes(|cw, e| part += ctx.pc(cw).unwrap_or(0.0) * e);
+            sums.nocls + m1 * sums.cls + mu * part
+        } else {
+            sums.all
+        };
+        tot_seen + ctx.back * all_b
     }
 
     /// The splits of `buf` (the keys in the buffer, the key just pressed included when it is an alphabet key) and the pick.

@@ -285,7 +285,7 @@ impl Engine {
         let idx = st.capped.predict_index(&st.lm);
         let legal = st.capped.legal(&st.lm);
         let words = idx.digit_words_shared_sharded(&table.all_words_sharded());
-        let sums = DigitSums::build(&table, idx, &words);
+        let sums = DigitSums::build(&table, idx, &words, &st.lm);
         let cache = Arc::new(DigitCache { key, legal, words, sums });
         self.digit_cache = Some(cache.clone());
         Some(DigitEnv { st, table, cache, profile: self.profile, reorder, reuse_on: self.digit_reuse })

@@ -1162,8 +1162,8 @@ TYPING_METRICS = {
     "key to text": "each key until the text in the editor changes",
     "key to revised text": "last text change before the next key, only when more than one change was observed",
     "key held": "each key until the text service returns control to the application",
-    "key to window": "each key until the candidate window is drawn, if it is",
-    "key to last window": "each key until the candidate window is drawn for the last time before the next key",
+    "key to window": "each key until the first candidate window notification arrives",
+    "key to last window": "each key until the last candidate window notification before the next key",
     "last key to last text change": "last observed text change before the commit key, if any",
     "commit key to return": "scheduled commit key until service return, not an observed commit timestamp",
 }
@@ -1217,16 +1217,18 @@ def validate_typing_cell(cell: dict[str, Any], traced: bool) -> None:
     if (not uint(host["pid"]) or not host["pid"] or host["cpu_slug"] != host["cpu_brand"]
             or settings["DebugTrace"] != int(traced) or not uint(cell["trace_events"])):
         raise ValueError("invalid host PID or trace mode")
-    if cfg["engine"] not in (None, "upstream") or cfg["asset_mode"] not in ("memory", "speed"):
+    if cfg["engine"] not in (None, "upstream v1.3.2", "upstream v1.4.0") or cfg["asset_mode"] not in ("memory", "speed"):
         raise ValueError("unknown engine or asset mode")
-    if "layout" in cfg:
-        identity = cfg["layout"], cfg["script"], pace["commit_key"], settings["Layout"], settings["SimplifiedOutput"]
-        if (identity not in (("zhuyin", "zh-Hant", "Enter", 0, 0), ("pinyin", "zh-Hans", "Space", 3, 1))
-                or cfg["learning"] not in ("off", "fresh") or settings["SimplifiedPhrases"] or settings["SimplifiedContextMode"]
-                or (cfg["layout"] == "pinyin" and not traced)):
-            raise ValueError("inconsistent typing layout, output or learning mode")
-    elif settings["Layout"] or settings["SimplifiedOutput"] or "commit_key" in pace or "script" in cfg:
-        raise ValueError("missing typing layout")
+    legacy = ("layout" not in cfg and cfg["engine"] is None and not any(k in cfg for k in ("script", "learning"))
+              and "commit_key" not in pace and "window_event" not in pace)
+    if legacy:
+        cfg.update(layout="zhuyin", script="zh-Hant", learning="unreported")
+        pace["commit_key"] = "Enter"
+    identity = cfg["layout"], cfg["script"], pace["commit_key"], settings["Layout"], settings["SimplifiedOutput"]
+    if (identity not in (("zhuyin", "zh-Hant", "Enter", 0, 0), ("pinyin", "zh-Hans", "Space", 3, 1))
+            or (not legacy and cfg["learning"] not in ("off", "fresh"))
+            or settings["SimplifiedPhrases"] or settings["SimplifiedContextMode"]):
+        raise ValueError("inconsistent typing layout, output or learning mode")
     if (cfg["profile"] not in ("chat", "formal") or settings["ProfileMode"] != (1 if cfg["profile"] == "chat" else 2)
             or cfg["pred"] != ("on" if settings["Prediction"] else "off") or cfg["rerank_mode"] != "each"):
         raise ValueError("invalid typing settings")
@@ -1234,12 +1236,11 @@ def validate_typing_cell(cell: dict[str, Any], traced: bool) -> None:
             or pace["warmup_sentences"] != 1 or pace["commit_ms"] != pace["interval_ms"] or pace["jitter"] != 0.25
             or not uint(cfg["warmup_keys"]) or cfg["warmup_keys"] < 2):
         raise ValueError("invalid typing pace")
-    hashes = ["dataset", "script", "build", "tinylm", "bigram"]
+    hashes = ["dataset", "script", "build", "data", "tinylm", "bigram"]
     if cfg["engine"] is None:
         if (cfg["requested_backend"] not in ("plain", "int8", "onednn") or not uint(cfg["requested_threads"])
                 or cfg["requested_threads"] not in (1, 2)):
             raise ValueError("invalid requested backend or threads")
-        hashes.append("data")
         if cfg["requested_backend"] == "onednn":
             hashes.append("dnnl")
     elif cfg["requested_backend"] is not None or cfg["requested_threads"] is not None:
@@ -1372,9 +1373,9 @@ def mark_abnormal_runs(cells: list[dict[str, Any]]) -> None:
             signs.append("the host used no CPU time")
         low = sum(n < best / 2 for n, best in zip(counts, most))
         if not any(counts):
-            signs.append("no candidate window draws")
+            signs.append("no candidate window notifications")
         elif low:
-            signs.append(f"less than half the usual candidate draws in {low} sentence(s)")
+            signs.append(f"less than half the usual candidate notifications in {low} sentence(s)")
         c["abnormal"] = "; ".join(signs)
 
 
@@ -1394,7 +1395,7 @@ def compare_typing_arms(arms: dict[str, list[dict[str, Any]]], tested: set[str] 
             refused[name] = "different rounds or warm-up"
         elif not base[0]["traces"] and not (base[0]["config"]["engine"] or g[0]["config"]["engine"]):
             refused[name] = "unverified Mini methods"
-        elif why := refusal(base[0], g[0], tested):
+        elif why := refusal(base[0], g[0], tested, whole_system=not base[0]["traces"] and not g[0]["traces"]):
             refused[name] = why
     kept = [(name, g) for name, g in rest_items if name not in refused]
     title_base = base_name.upper() if len(base_name) == 1 else base_name
@@ -1498,10 +1499,11 @@ def write_typing_csv(path: Path, cells: list[dict[str, Any]]) -> None:
             "rerank_mode": cfg["rerank_mode"],
             "warmup_keys": cfg["warmup_keys"],
             "dataset": art["dataset_name"],
-            "layout": cfg.get("layout", "zhuyin"),
-            "output_script": cfg.get("script", "zh-Hant"),
-            "commit_key": cfg["pace"].get("commit_key", "Enter"),
-            "learning": cfg.get("learning", ""),
+            "layout": cfg["layout"],
+            "output_script": cfg["script"],
+            "commit_key": cfg["pace"]["commit_key"],
+            "window_event": cfg["pace"].get("window_event", "in-context"),
+            "learning": cfg["learning"],
             "sentences": art["script_rows"],
             "exact": sum(typed["exact_rows"]),
         }
@@ -1559,7 +1561,7 @@ def load_typing_folder(folder: Path) -> list[dict[str, Any]]:
     rounds, count = first["rounds"], first["arm_count"]
     if not uint(rounds) or not uint(count) or not 1 <= count <= 26 or rounds * count != len(cells):
         raise ValueError("incomplete rounds or missing arms")
-    traced = not any(c["config"]["engine"] == "upstream" for c in cells)
+    traced = all(c["config"]["engine"] is None for c in cells)
     tag = folder.parent.name if folder.name == f"{first['config']['pace']['interval_ms']}ms" else folder.name
     arms = {}
     for order, c in enumerate(cells, 1):
@@ -1571,7 +1573,7 @@ def load_typing_folder(folder: Path) -> list[dict[str, Any]]:
         validate_typing_cell(c, traced)
         if (c["run_id"] != first["run_id"] or any(c["host"][k] != first["host"][k] for k in ("device_id", "cpu_brand", "cpu_slug"))
                 or any(c["artifacts"][k] != first["artifacts"][k] for k in ("script_sha256", "dataset_sha256", "script_rows"))
-                or any(c["config"][k] != first["config"][k] for k in ("pace", "warmup_keys", "profile"))
+                or any(c["config"][k] != first["config"][k] for k in ("pace", "warmup_keys", "profile", "layout", "script", "learning"))
                 or list(map(len, c["typed"]["sentences"])) != list(map(len, first["typed"]["sentences"]))):
             raise ValueError(f"mixed devices, runs or scripts at cell {order}")
         baseline = arms.setdefault(arm, c)
@@ -1605,18 +1607,31 @@ def render_typing_section(cells: list[dict[str, Any]], tested: set[str] | None) 
     header = (
         f"`{art['dataset_name']}` {art['script_rows']} sentences (`{art['script_sha256'][:12]}`), "
         f"{pace['interval_ms']} ms per key, seed {pace['seed']}, profile=`{cfg['profile']}`, "
-        f"{cfg.get('layout', 'zhuyin')}/{cfg.get('script', 'zh-Hant')}, learning={cfg.get('learning', 'unreported')}, "
+        f"{cfg['layout']}/{cfg['script']}, learning={cfg['learning']}, "
         f"{first['host']['cpu_brand']}"
     )
     lines = [f"## {run_label(first)}", "", header, ""]
     lines += [
         "Application latencies are p50 / p90 / p95 in ms from when each key was due, not physical input or display latency. "
-        f"Commit ({pace.get('commit_key', 'Enter')}) ends at service return. The last text change is observed only until the commit key begins. "
+        f"Window times measure {pace.get('window_event', 'in-context')} accessibility notification delivery. "
+        f"Commit ({pace['commit_key']}) ends at service return. The last text change is observed only until the commit key begins. "
         "Finished rerank measures host job duration, excluding warm-up.",
         "",
     ]
+    arms = typing_arms(cells)
     if not first["traces"]:
-        lines += ["Tracing disabled for the upstream control. Mini backend and threads are requests only.", ""]
+        lines += [
+            "Untraced application measurements for all arms. Host settings, including Mini backend and threads, "
+            "are requests, not trace-verified. Cross-engine comparisons include each kit's own models and lexicon.",
+            "",
+            "| Arm | Method | Data SHA-256 | TinyLM SHA-256 | Bigram SHA-256 |",
+            "|---|---|---|---|---|",
+        ]
+        for name, group in arms.items():
+            artifacts = group[0]["artifacts"]
+            digests = " | ".join(f"`{artifacts[k][:12]}`" for k in ("data_sha256", "tinylm_sha256", "bigram_sha256"))
+            lines.append(f"| {name.upper()} | {method_label(group[0]['config'])} | {digests} |")
+        lines.append("")
     for c in cells:
         if c["abnormal"]:
             lines.append(f"- **Cell {c['order']} ({c['arm'].upper()}): {c['abnormal']}. Its arm is excluded from comparisons.**")
@@ -1657,7 +1672,6 @@ def render_typing_section(cells: list[dict[str, Any]], tested: set[str] | None) 
         ]
         lines.append("| " + " | ".join(str(v) for v in row) + " |")
     lines.append("")
-    arms = typing_arms(cells)
     if len(arms) > 1:
         lines += compare_typing_arms(arms, tested)
     lines += typing_spread(arms)

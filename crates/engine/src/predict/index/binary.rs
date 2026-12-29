@@ -1,7 +1,7 @@
+use super::order;
 use crate::lm::{CAPPED_ENT_BYTES, CappedCore, CappedEnts, Demote, Lm, capped_ent_from_le};
 use crate::predict::{
-    ENT_BYTES, Ent, Ents, EntsView, IndexCore, LpzCore, Prefixes, PrefixesView, Syl, SylTables, U32View, U32s,
-    ent_order,
+    ENT_BYTES, Ent, Ents, EntsView, IndexCore, Prefixes, PrefixesView, Syl, SylTables, U32View, U32s, ent_order,
 };
 use crate::storage::sha256::{sha256, sha256_zeroed};
 use crate::{Lexicon, le32, le64};
@@ -10,22 +10,15 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub const MAGIC: &[u8; 8] = b"SJPI0001";
-/// 2: the capped entries and the overlay bits joined the file (two more sections, a longer header). A file of version 1 is refused (`Version`).
-pub const VERSION: u32 = 2;
+/// Mini keeps prefix buckets alongside the reading order; upstream format 5 does not.
+pub const VERSION: u32 = 6;
 /// The file's name in the lexicon's data folder, beside `lexicon-core.sjlx`.
 pub const FILE: &str = "predidx-core.sjpi";
 /// The builder's version string in the header (no date or host: two builds of one commit are the same bytes).
 pub const TOOL: &str = concat!("shanjie predidx ", env!("CARGO_PKG_VERSION"));
-/// The version of the derivation: of everything that decides the tables' content for given inputs. Add one when any of this changes: the
-/// file format; `IndexCore::new` (which readings are listed, their numbering, the entries' fields, `ent_order`, the buckets); `parse_syl`;
-/// `Lexicon::find_wix`'s numbering; and what decides the capped entries, which `main_list` reads to score a reading's entries: `cap_part`
-/// (the cap, the re-sort of every reading, then the variant-order step on the capped scores with its own re-sort, and `VARIANT_GAP`),
-/// `capped_score`, `UNSEEN_OVERLAY_PENALTY`, `CappedCore::with_word_masks`, and how the overlay words are read (`engine::capped_core_streamed`,
-/// `engine::stream_capping_word_bits`, `CapMask::feed_line`). A file of another version is refused. The test
-/// `the_fixed_input_builds_the_pinned_image` fails when the derivation changes and this does not.
-pub const DERIVE_VERSION: u32 = 3;
-/// The largest file accepted, 64 MiB: 2.26 times the shipped file (29,639,784 bytes when version 2 of the format was made).
-pub const MAX_FILE: u64 = 64 << 20;
+/// Bump when changing capping, entry order, syllable parsing, packed lookups or prefix sums.
+pub const DERIVE_VERSION: u32 = 7;
+pub const MAX_FILE: u64 = 192 << 20;
 // An entry position is a `u32` and `u32::MAX` is `LpzCore`'s "no entry": a file within the cap holds fewer entries than that.
 const _: () = assert!(MAX_FILE / (ENT_BYTES as u64) < u32::MAX as u64);
 /// The longest prefix key, in characters: a prefix of a syllable name, which the lexicon file holds to this many bytes.
@@ -40,9 +33,12 @@ pub(super) const CEIL_AT: usize = 84;
 pub(super) const LEX_HASH_AT: usize = 88;
 pub(super) const LM_HASH_AT: usize = 120;
 pub(super) const CAP_HASH_AT: usize = 152;
-pub(super) const SEGS_AT: usize = 184;
-pub(crate) const HASH_AT: usize = 296;
-pub(crate) const HEADER_LEN: usize = 328;
+pub(super) const KN_HASH_AT: usize = 184;
+pub(super) const CLASS_HASH_AT: usize = 216;
+pub(super) const PARAMS_AT: usize = 248;
+pub(super) const SEGS_AT: usize = 280;
+pub(crate) const HASH_AT: usize = SEGS_AT + NSEG * 16;
+pub(crate) const HEADER_LEN: usize = HASH_AT + 32;
 // The section table ends where the hash field starts, and the hash field ends the header.
 const _: () = assert!(SEGS_AT + NSEG * 16 == HASH_AT && HASH_AT + 32 == HEADER_LEN);
 
@@ -56,8 +52,18 @@ pub(crate) const SEG_BUCKETS: usize = 4;
 pub(crate) const SEG_CAPPED_ENTS: usize = 5;
 /// The capped core's overlay bits, one bit per entry position, in 64-bit words.
 pub(crate) const SEG_CAP_BITS: usize = 6;
-pub(crate) const NSEG: usize = 7;
-pub(crate) const ELEM: [usize; NSEG] = [ENT_BYTES, 4, 4, 16, 4, CAPPED_ENT_BYTES, 8];
+pub(super) const SEG_ORDER: usize = 7;
+pub(crate) const NSEG: usize = SEG_ORDER + order::COUNT;
+pub(crate) const ELEM: [usize; NSEG] = {
+    let mut widths = [0; NSEG];
+    let first = [ENT_BYTES, 4, 4, 16, 4, CAPPED_ENT_BYTES, 8];
+    let mut i = 0;
+    while i < NSEG {
+        widths[i] = if i < SEG_ORDER { first[i] } else { order::WIDTHS[i - SEG_ORDER] };
+        i += 1;
+    }
+    widths
+};
 
 /// Why an image or its file was refused: one kind per check of docs/spec/prediction-index-binary.md §4.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +93,13 @@ pub enum PredidxError {
     LexHash,
     /// Built with another n-gram model.
     LmHash,
+    KnHash,
+    ClassHash,
+    Params,
+    ReadingOrder,
+    Lookup,
+    WordChain,
+    Sums,
     /// `rd_to_lex`: an index that is no main reading.
     RdRange,
     /// `rd_to_lex`: a reading with a syllable that has no zhuyin character.
@@ -221,6 +234,9 @@ pub(crate) struct Bind {
     pub(crate) lex_hash: Option<[u8; 32]>,
     /// SHA-256 of the n-gram model file.
     pub(crate) lm_hash: [u8; 32],
+    kn_hash: [u8; 32],
+    class_hash: [u8; 32],
+    params: [u64; 4],
 }
 
 impl Bind {
@@ -231,7 +247,13 @@ impl Bind {
         for (i, pair) in lm.sha256().as_bytes().chunks_exact(2).take(32).enumerate() {
             lm_hash[i] = std::str::from_utf8(pair).ok().and_then(|h| u8::from_str_radix(h, 16).ok()).unwrap_or(0);
         }
-        Bind { lex_hash: base.core_image_hash(), lm_hash }
+        Bind {
+            lex_hash: base.core_image_hash(),
+            lm_hash,
+            kn_hash: lm.kn_sha256().unwrap_or([0; 32]),
+            class_hash: lm.class_sha256().unwrap_or([0; 32]),
+            params: lm.scoring_bits(),
+        }
     }
 }
 
@@ -249,7 +271,7 @@ pub(crate) fn content_hash(b: &[u8]) -> [u8; 32] {
 pub(crate) fn encode(capped: &CappedCore, idx: &IndexCore, bind: &Bind, tool: &str) -> Vec<u8> {
     let (ents, rd_to_lex, prefixes) = idx.tables();
     let (capped_ents, overlay_bits) = capped.tables();
-    encode_tables(ents, rd_to_lex, prefixes, capped_ents, overlay_bits, bind, tool)
+    encode_tables(ents, rd_to_lex, prefixes, (capped_ents, overlay_bits), &idx.sections(), bind, tool)
 }
 
 /// `encode` of the tables given. The header's field of the capping bits' hash (these overlay bits, no pack
@@ -258,12 +280,14 @@ pub(crate) fn encode_tables(
     ents: &Ents,
     rd_to_lex: &U32s,
     prefixes: &Prefixes,
-    capped_ents: &CappedEnts,
-    overlay_bits: &[u64],
+    capped: (&CappedEnts, &[u64]),
+    order: &order::Sections,
     bind: &Bind,
     tool: &str,
 ) -> Vec<u8> {
-    let lens: [usize; NSEG] = [
+    let (capped_ents, overlay_bits) = capped;
+    let mut lens = [0; NSEG];
+    lens[..SEG_ORDER].copy_from_slice(&[
         ents.len() * ENT_BYTES,
         rd_to_lex.len() * 4,
         prefixes.chars.len() * 4,
@@ -271,7 +295,10 @@ pub(crate) fn encode_tables(
         prefixes.pos.len() * 4,
         capped_ents.len() * CAPPED_ENT_BYTES,
         overlay_bits.len() * 8,
-    ];
+    ]);
+    for (len, section) in lens[SEG_ORDER..].iter_mut().zip(order) {
+        *len = section.len();
+    }
     let total = lens.iter().fold(HEADER_LEN, |at, len| at.next_multiple_of(8) + len);
     let mut out = Vec::with_capacity(total);
     out.resize(HEADER_LEN, 0);
@@ -285,6 +312,12 @@ pub(crate) fn encode_tables(
     out[LEX_HASH_AT..LEX_HASH_AT + 32].copy_from_slice(&bind.lex_hash.unwrap_or([0; 32]));
     out[LM_HASH_AT..LM_HASH_AT + 32].copy_from_slice(&bind.lm_hash);
     out[CAP_HASH_AT..CAP_HASH_AT + 32].copy_from_slice(&sha256(&crate::lm::cap_bits_bytes(overlay_bits, &[], &[])));
+    out[KN_HASH_AT..KN_HASH_AT + 32].copy_from_slice(&bind.kn_hash);
+    out[CLASS_HASH_AT..CLASS_HASH_AT + 32].copy_from_slice(&bind.class_hash);
+    for (i, value) in bind.params.iter().enumerate() {
+        let off = PARAMS_AT + i * 8;
+        out[off..off + 8].copy_from_slice(&value.to_le_bytes());
+    }
     let begin = |out: &mut Vec<u8>, i: usize| {
         let off = out.len().next_multiple_of(8);
         out.resize(off, 0);
@@ -310,6 +343,10 @@ pub(crate) fn encode_tables(
     }
     begin(&mut out, SEG_CAP_BITS);
     overlay_bits.iter().for_each(|w| out.extend_from_slice(&w.to_le_bytes()));
+    for (i, section) in order.iter().enumerate() {
+        begin(&mut out, SEG_ORDER + i);
+        out.extend_from_slice(section);
+    }
     debug_assert_eq!(out.len(), total, "the image is exactly the length computed up front");
     let hash = content_hash(&out);
     out[HASH_AT..HASH_AT + 32].copy_from_slice(&hash);
@@ -393,6 +430,15 @@ fn check_bind(b: &[u8], bind: &Bind) -> R<()> {
     }
     if field(LM_HASH_AT) != bind.lm_hash {
         return Err(E::LmHash);
+    }
+    if field(KN_HASH_AT) != bind.kn_hash {
+        return Err(E::KnHash);
+    }
+    if field(CLASS_HASH_AT) != bind.class_hash {
+        return Err(E::ClassHash);
+    }
+    if bind.params.iter().enumerate().any(|(i, &v)| le64(b, PARAMS_AT + i * 8) != v) {
+        return Err(E::Params);
     }
     Ok(())
 }
@@ -642,10 +688,10 @@ struct ValidatedPredidx {
     overlay_bits: Vec<u64>,
     deltas: Vec<(usize, f64)>,
     found: Vec<bool>,
-    lpz: LpzCore,
+    order: order::Checked,
 }
 
-/// Runs container, content hash, binding, all structural checks, overlay-bit extraction, `demote` resolution, and `LpzCore::build_from`
+/// Runs container, content hash, binding, all structural checks, overlay-bit extraction, `demote` resolution, and lookup validation
 /// purely over borrowed `&[u8]`, shared by both `load` (in-memory `Image::Owned`) and `open` (`&TempMapped` before unmapping into `BlockFile`).
 fn validate_and_precompute(b: &[u8], base: &Lexicon, lm: &Lm, demote: Option<&Demote>) -> R<ValidatedPredidx> {
     let segs = container(b)?;
@@ -670,10 +716,11 @@ fn validate_and_precompute(b: &[u8], base: &Lexicon, lm: &Lm, demote: Option<&De
     check_capped(capped_slice, bits_slice, &lv)?;
     let overlay_bits: Vec<u64> = bits_slice.as_chunks::<8>().0.iter().map(|w| u64::from_le_bytes(*w)).collect();
     let (deltas, found) = CappedCore::resolve_demote_le(&lv, capped_slice, demote);
-    let lpz = LpzCore::build_from_with_view(&lv, ents, &t.syls, rd_to_lex, prefixes, lm, &sv);
+    let src = order::Source { ents, readings: rd_to_lex, syls: &t.syls, base: &lv };
+    let order = src.check(b, segs[SEG_ORDER..].try_into().unwrap(), prefixes, lm.class_slots())?;
     drop(sv);
     drop(lv);
-    Ok(ValidatedPredidx { segs, syls: t.syls, overlay_bits, deltas, found, lpz })
+    Ok(ValidatedPredidx { segs, syls: t.syls, overlay_bits, deltas, found, order })
 }
 
 /// Attaches offset-only mapped table handles over `image` without touching any bytes of `image`.
@@ -683,10 +730,13 @@ fn finish_load(v: ValidatedPredidx, image: Arc<Image>, base: Arc<Lexicon>, lm: &
     let ents = Ents::Mapped { image: image.clone(), off: segs[SEG_ENTS].0, n: segs[SEG_ENTS].1 / ENT_BYTES };
     let rd_to_lex = table(SEG_RD_TO_LEX);
     let prefixes = Prefixes { chars: table(SEG_KEY_CHARS), tab: table(SEG_KEY_TAB), pos: table(SEG_BUCKETS) };
+    let (lpz, order) = v.order.attach(&image);
     let capped_ents =
         CappedEnts::Mapped { image, off: segs[SEG_CAPPED_ENTS].0, n: segs[SEG_CAPPED_ENTS].1 / CAPPED_ENT_BYTES };
     let capped = CappedCore::from_mapped_resolved(&base, capped_ents, v.overlay_bits, v.deltas, v.found, lm);
-    let fresh = capped.set_index(IndexCore::assemble_with_lpz(base, ents, v.syls, rd_to_lex, prefixes, v.lpz));
+    let mut core = IndexCore::assemble_with_lpz(base, ents, v.syls, rd_to_lex, prefixes, lpz);
+    core.order = Some(order);
+    let fresh = capped.set_index(core);
     debug_assert!(fresh, "a capped core just made has no index yet");
     capped
 }
@@ -694,8 +744,7 @@ fn finish_load(v: ValidatedPredidx, image: Arc<Image>, base: Arc<Lexicon>, lm: &
 /// The capped core over `image` (docs/spec/prediction-index-binary.md §4), with its part of the prediction index in it, for the lexicon
 /// core `base` (a lexicon without a layer) and the model `lm` that this run loaded: the header's bounds, the content hash, the binding, then
 /// every structural check, in this order and every time (a matching hash skips nothing); then the capped core is put together from the two
-/// checked sections (`demote`, this run's table, is resolved on them), and the index's small tables and `lp_z` tables are built from its
-/// checked tables. The caller gets the two only together, so a file's index is never on another capped core.
+/// checked sections (`demote`, this run's table, is resolved on them), and the index reads the validated lookups in place. The caller gets the two only together, so a file's index is never on another capped core.
 /// Nothing here panics or loops on any bytes.
 pub(crate) fn load(image: Arc<Image>, base: Arc<Lexicon>, lm: &Lm, demote: Option<&Demote>) -> R<CappedCore> {
     let Image::Owned(bytes) = &*image else {
@@ -706,7 +755,7 @@ pub(crate) fn load(image: Arc<Image>, base: Arc<Lexicon>, lm: &Lm, demote: Optio
 }
 
 /// `load` of the file at `path`, opened once and temporarily mapped read-only (`TempMapped`): all checks, `demote` resolution,
-/// and `LpzCore::build_from` run on `&TempMapped`, then `TempMapped` drops completely and the exact same open `File` handle is
+/// and lookup validation run on `&TempMapped`, then `TempMapped` drops completely and the exact same open `File` handle is
 /// wrapped in `Image::Cached(BlockFile)`.
 #[cfg(test)]
 pub(crate) fn open(path: &Path, base: Arc<Lexicon>, lm: &Lm, demote: Option<&Demote>) -> R<CappedCore> {

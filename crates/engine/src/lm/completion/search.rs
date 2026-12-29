@@ -2,7 +2,7 @@ use super::scoring::FlypyCompEnv;
 use crate::PER_KEY;
 use crate::learn::{context_key, is_single, record_key};
 use crate::lm::decode::{TonelessScoreEnv, cmp_bg_hit, newword_toneless_item, toneless_span_items, top_k_sorted};
-use crate::lm::{pow10, word_term};
+use crate::lm::pow10;
 use std::collections::HashMap;
 
 impl<'a> FlypyCompEnv<'a> {
@@ -439,8 +439,9 @@ impl<'a> FlypyCompEnv<'a> {
                         (Some(rd), 1) => rd.term(self.base, &r_tail[0], w_tail),
                         _ => 0.0,
                     };
-                    let tail_sc =
-                        word_term(self.scoring.lam, prob, lp) - (if self.scfg0.demote { delta } else { 0.0 }) + rd_term;
+                    let tail_sc = self.lm.decode_word_term(self.scoring.lam, prob, lp)
+                        - (if self.scfg0.demote { delta } else { 0.0 })
+                        + rd_term;
                     self.upsert(
                         map,
                         crate::flypy::FlypyCompletion {

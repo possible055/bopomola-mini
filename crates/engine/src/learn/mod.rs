@@ -720,9 +720,33 @@ impl Learner {
         }
         (Level::Global, Vec::new())
     }
-    /// Removes the records at positions `drop` with swap_remove, patching the index instead of
-    /// rebuilding it: every learning Enter on a full store trims one record, and a rebuild of
-    /// CAPACITY entries took about 5 ms of the 16 ms key budget. Record order is not kept.
+    fn remove_batch(&mut self, drop: &[usize]) {
+        // Apply the same swaps, then remap each bucket once without changing its tie order.
+        let mut source: Vec<_> = (0..self.records.len()).collect();
+        let mut dest = vec![usize::MAX; source.len()];
+        for &i in drop {
+            source.swap_remove(i);
+            self.new_count -= usize::from(self.records.swap_remove(i).context == NEWWORD);
+        }
+        for (i, old) in source.into_iter().enumerate() {
+            dest[old] = i;
+        }
+        let remap = |bucket: &mut Vec<usize>| {
+            bucket.retain_mut(|i| {
+                *i = dest[*i];
+                *i != usize::MAX
+            });
+            !bucket.is_empty()
+        };
+        self.index.retain(|_, bucket| remap(bucket));
+        self.by_first.retain(|_, readings| {
+            readings.retain(|r| self.index.contains_key(r));
+            !readings.is_empty()
+        });
+        self.by_last_han.retain(|_, bucket| remap(bucket));
+        remap(&mut self.sentence_end);
+    }
+
     fn remove_at(&mut self, mut drop: Vec<usize>) {
         if drop.is_empty() {
             return;
@@ -730,17 +754,31 @@ impl Learner {
         self.generation = self.generation.wrapping_add(1);
         // Highest first: whatever sits last is never a later victim.
         drop.sort_unstable_by(|a, b| b.cmp(a));
-        for i in drop {
+        let mut budget = self.records.len().saturating_mul(4);
+        for (n, &i) in drop.iter().enumerate() {
+            if budget == 0 {
+                return self.remove_batch(&drop[n..]);
+            }
             let last = self.records.len() - 1;
+            for pos in [i, last] {
+                let cost = match ctx_bucket(&self.records[pos].context) {
+                    Some(None) => self.sentence_end.len(),
+                    Some(Some(ch)) => self.by_last_han[&ch].len(),
+                    None => 0,
+                };
+                budget = budget.saturating_sub(cost + 1);
+            }
             self.new_count -= (self.records[i].context == NEWWORD) as usize;
             let key = self.records[i].reading.clone();
             let bucket = self.index.get_mut(key.as_slice()).expect("indexed");
+            budget = budget.saturating_sub(bucket.len());
             bucket.retain(|&j| j != i);
             if bucket.is_empty() {
                 self.index.remove(key.as_slice());
                 if let Some(firsts) = reading_firsts(&key)
                     && let Some(rkeys) = self.by_first.get_mut(&firsts)
                 {
+                    budget = budget.saturating_sub(rkeys.len());
                     rkeys.retain(|rk| rk != &key);
                     if rkeys.is_empty() {
                         self.by_first.remove(&firsts);
@@ -749,6 +787,7 @@ impl Learner {
             }
             if i != last {
                 let moved = self.index.get_mut(self.records[last].reading.as_slice()).expect("indexed");
+                budget = budget.saturating_sub(moved.len());
                 *moved.iter_mut().find(|j| **j == last).expect("indexed") = i;
             }
             self.remove_ctx_index(i, last);

@@ -117,7 +117,7 @@ pub(crate) fn syls_of(r: &str, err: LexbinError) -> R<Vec<String>> {
 }
 
 /// Whether `n` has the form of a syllable name (invariant 5): nonempty, at most `MAX_SYL_BYTES`, no `-`, no control character.
-fn name_ok(n: &str) -> bool {
+pub(super) fn name_ok(n: &str) -> bool {
     !n.is_empty() && n.len() <= MAX_SYL_BYTES && !n.contains('-') && !n.chars().any(char::is_control)
 }
 

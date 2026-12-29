@@ -26,6 +26,7 @@ pub struct IndexCore {
     /// Reading number `rd` (text order, readings with a `None` syllable left out) -> the lexicon's reading index.
     pub(in crate::predict) rd_to_lex: U32s,
     pub(in crate::predict) by_prefix: Prefixes,
+    pub(super) order: Option<super::order::ReadingOrder>,
     pub(in crate::predict) toneless: HashSet<Vec<char>>,
     /// `digit_words` of this part alone, per word set (`Index::digit_words_shared`'s key).
     pub(in crate::predict) words: std::sync::Mutex<Vec<((usize, u64, u64), Arc<CompactDigitWords>)>>,
@@ -91,7 +92,7 @@ impl IndexCore {
         lpz: LpzCore,
     ) -> IndexCore {
         let toneless: HashSet<Vec<char>> = syls.iter().flatten().map(|s| s.chars.clone()).collect();
-        IndexCore { base, ents, syls, rd_to_lex, by_prefix, toneless, words: Default::default(), lpz }
+        IndexCore { base, ents, syls, rd_to_lex, by_prefix, order: None, toneless, words: Default::default(), lpz }
     }
 
     /// Whether this index is backed by a `BlockFile` + `BlockCache` `predidx-core.sjpi`.
@@ -142,11 +143,9 @@ impl IndexCore {
         let tab = |t: &PrefixTabHead| (t.n, bits(&t.all), bits(&t.nocls), bits(&t.cls));
         eq("lpz.tabs", a.tabs.iter().map(tab).collect::<Vec<_>>(), b.tabs.iter().map(tab).collect::<Vec<_>>())?;
         eq("lpz.tab_off", &a.tab_off, &b.tab_off)?;
-        eq("lpz.ecw", &a.ecw, &b.ecw)?;
-        eq("lpz.ev", bits(&a.ev), bits(&b.ev))?;
-        eq("lpz.leaf_by_wid", &a.leaf_by_wid, &b.leaf_by_wid)?;
-        eq("lpz.pos_by_wid", &a.pos_by_wid, &b.pos_by_wid)?;
-        eq("lpz.first_by_wix", &a.first_by_wix, &b.first_by_wix)?;
+        eq("lpz.classes", a.classes.bytes(), b.classes.bytes())?;
+        eq("lpz.by_model", a.by_model.bytes(), b.by_model.bytes())?;
+        eq("lpz.first_by_wix", a.first_by_wix.bytes(), b.first_by_wix.bytes())?;
         eq("lpz.chain", &a.chain, &b.chain)?;
         eq("lpz.chain_leaf", &a.chain_leaf, &b.chain_leaf)?;
         eq("lpz.fast", a.fast, b.fast)

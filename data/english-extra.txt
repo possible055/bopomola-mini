@@ -44,7 +44,6 @@ Codex
 Sora
 NotebookLM
 Suno
-Ollama
 LangChain
 LlamaIndex
 PyTorch
@@ -120,16 +119,13 @@ Xbox
 GitHub
 GitLab
 Homebrew
-Docker
 Kubernetes
-Terraform
 Vercel
 Netlify
 Cloudflare
 AWS
 Firebase
 Supabase
-Neovim
 SQLite
 PostgreSQL
 MySQL
@@ -148,9 +144,6 @@ SDK
 CLI
 GUI
 URL
-HTTP
-HTTPS
-SSH
 SSL
 TLS
 DNS

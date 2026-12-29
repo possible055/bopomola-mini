@@ -64,6 +64,8 @@ impl Plan {
             "interval_ms": self.interval_ms,
             "jitter": JITTER,
             "commit_ms": self.interval_ms,
+            "window_event": "out-of-context",
+            "keyboard_state": "unmodified",
             "commit_key": if layout == Layout::Pinyin { "Space" } else { "Enter" },
             "seed": self.seed,
             "warmup_sentences": 1,

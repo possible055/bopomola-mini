@@ -1,6 +1,7 @@
 mod core;
 mod lexicon;
 mod mask;
+mod one_syllable;
 mod sources;
 mod weights;
 

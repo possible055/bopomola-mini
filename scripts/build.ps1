@@ -25,6 +25,7 @@ try {
     $x64Packages = @('-p', 'bopomola-host', '-p', 'bopomola-tip', '-p', 'bopomola-settings')
     if (-not $BinariesOnly) {
         Invoke-Checked 'pwsh' @('-NoProfile', '-NonInteractive', '-File', (Join-Path $PSScriptRoot 'verify-checksums.ps1'))
+        Invoke-Checked 'pwsh' @('-NoProfile', '-NonInteractive', '-File', (Join-Path $PSScriptRoot 'fetch-models.ps1'))
         $x64Packages += @('-p', 'bopomola-engine')
     }
     Invoke-Checked 'cargo' (@('build', '--locked', '--release') + $x64Packages)
@@ -112,7 +113,7 @@ try {
     }
     $lexOptional = @('word-boost.tsv', 'english.tsv', 'mixed-words.tsv', 'english-next.tsv')
     if ($SkipIndexes) {
-        $lexOptional = @('digits.tsv') + $lexOptional + @('lexicon-core.sjlx', 'predidx-core.sjpi')
+        $lexOptional = @('digits.tsv') + $lexOptional
     }
     foreach ($name in $lexOptional) {
         $src = Join-Path $lexSrc $name
@@ -122,15 +123,8 @@ try {
     }
 
     $lmSrc = Join-Path $root 'data\lm'
-    $lmRequired = @(
-        'bigram.sjlm',
-        'classes.sjc',
-        'kn.sjkn',
-        'trigram.sjt3',
-        'trigram-chat.sjt3',
-        'tinylm.sjtl',
-        'colloquial.sjlm'
-    )
+    Copy-Item -LiteralPath (Join-Path $root 'data\models.tsv') -Destination $distData
+    $lmRequired = Get-Content -LiteralPath (Join-Path $distData 'models.tsv') | ForEach-Object { ($_ -split '\t')[0] }
     foreach ($name in $lmRequired) {
         $src = Join-Path $lmSrc $name
         if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
@@ -138,16 +132,9 @@ try {
         }
         Copy-Item -LiteralPath $src -Destination (Join-Path $distLm $name) -Force
     }
-    if ($SkipIndexes) {
-        $lmIdxSrc = Join-Path $lmSrc 'bigram.sjli'
-        if (Test-Path -LiteralPath $lmIdxSrc -PathType Leaf) {
-            Copy-Item -LiteralPath $lmIdxSrc -Destination (Join-Path $distLm 'bigram.sjli') -Force
-        }
-    }
-
     $packsSrc = Join-Path $root 'data\packs'
     foreach ($pack in @('acg', 'quotes', 'it', 'meme', 'beauty', 'medical', 'legal', 'astro', 'acgmeme')) {
-        foreach ($suffix in @('-add.tsv', '-boost.tsv', '-protect.tsv')) {
+        foreach ($suffix in @('-add.tsv', '-boost.tsv', '-protect.tsv', '-sources.tsv', '.json')) {
             $name = "$pack$suffix"
             $src = Join-Path $packsSrc $name
             if (Test-Path -LiteralPath $src -PathType Leaf) {
@@ -185,11 +172,6 @@ try {
     Get-ChildItem -LiteralPath $licensesSrc -Force | Where-Object { $_.Name -ne 'upstream-rust' } | ForEach-Object {
         Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $distLicenses $_.Name) -Recurse -Force
     }
-    $colloqAttr = Join-Path $root 'data\lm\colloquial-attribution.tsv'
-    if (-not (Test-Path -LiteralPath $colloqAttr -PathType Leaf)) {
-        throw "Missing $colloqAttr (run scripts\fetch-models.ps1 first)."
-    }
-    Copy-Item -LiteralPath $colloqAttr -Destination (Join-Path $distLicenses 'colloquial-attribution.tsv') -Force
     Invoke-Checked 'pwsh' @('-NoProfile', '-NonInteractive', '-File', (Join-Path $PSScriptRoot 'generate-rust-notices.ps1'), '-Out', (Join-Path $distLicenses 'THIRD-PARTY-RUST-NOTICES.txt'))
 
     if (-not $SkipIndexes) {
@@ -211,11 +193,10 @@ try {
         Copy-Item -LiteralPath $sjlxOut -Destination $predSrc -Force
         try {
             Invoke-Checked $eval @('predidx', 'build', '--lexicon', $predSrc, '--lm', $bigram, '--out', (Join-Path $distData 'lexicon\predidx-core.sjpi'))
+            Invoke-Checked $eval @('packimg', 'build', '--lexicon', $predSrc, '--packs', $distPacks, '--out', (Join-Path $distLex 'packs-default.sjpk'))
         } finally {
             if (Test-Path -LiteralPath $predSrc) { Remove-Item -LiteralPath $predSrc -Recurse -Force }
         }
-
-        Invoke-Checked $eval @('lmidx', 'build', '--lm', $bigram, '--out', (Join-Path $distData 'lm\bigram.sjli'))
     }
 
     Write-Host "Build complete -> $dist"

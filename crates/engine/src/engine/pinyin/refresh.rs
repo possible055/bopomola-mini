@@ -32,15 +32,12 @@ impl Engine {
         self.invalidate();
         self.path.clear();
         st.rerank_pool.clear();
-        st.prefix_words.clear();
         st.cands.clear();
         st.sel = 0;
-        if st.letters.is_empty() {
-            st.cand_vertical = false;
-            st.cand_ms = false;
-            return;
-        }
-        let Some(index) = self.pattern_index() else {
+        let index = if st.letters.is_empty() { None } else { self.pattern_index() };
+        let Some(index) = index else {
+            st.prefix_cache = None;
+            st.prefix_words.clear();
             st.cand_vertical = false;
             st.cand_ms = false;
             return;
@@ -54,12 +51,11 @@ impl Engine {
 
         let mut pool_scores: Vec<f64> = Vec::new();
         let mut top_boosted = false;
-        let mut seen: HashSet<String> = HashSet::new();
         for d in self.decode_paths_from_ranked_cached(&front, &norm, &ranked, &mut st.decode_cache) {
             if st.rerank_pool.len() >= TOPK {
                 break;
             }
-            if d.text.is_empty() || !seen.insert(d.text.clone()) {
+            if d.text.is_empty() || st.rerank_pool.iter().any(|(text, _)| *text == d.text) {
                 continue;
             }
             if st.rerank_pool.is_empty() {
@@ -71,9 +67,9 @@ impl Engine {
 
         if let Some((pieces, units)) = ranked.first() {
             let k = MAX_PATTERN_LEN.min(units.len());
-            let p_keys: Vec<UnitKey> = units[..k].iter().map(UnitKey::of).collect();
-            let p_spans = piece_byte_spans(&norm, &pieces[..k]);
-            let p_tag = PrefixCacheTag {
+            let key = PrefixCacheTag {
+                units: units[..k].iter().map(UnitKey::of).collect(),
+                spans: piece_byte_spans(&norm, &pieces[..k]),
                 capped_ptr: self.lm.as_ref().map_or(0, |s| Arc::as_ptr(&s.capped) as usize),
                 left: self.left.clone(),
                 today: self.today(),
@@ -81,19 +77,13 @@ impl Engine {
                 learning_read: self.learning_read,
                 learn_gen: self.learner.generation(),
             };
-            let cached = st
-                .prefix_cache
-                .as_ref()
-                .filter(|(ct, ck, cs, _)| *ct == p_tag && *ck == p_keys && *cs == p_spans)
-                .map(|(_, _, _, words)| words.clone());
-            st.prefix_words = match cached {
-                Some(words) => words,
-                None => {
-                    let words = self.prefix_words_from_best(&norm, pieces, units, PINYIN_WORDS);
-                    st.prefix_cache = Some((p_tag, p_keys, p_spans, words.clone()));
-                    words
-                }
-            };
+            if st.prefix_cache.as_ref() != Some(&key) {
+                st.prefix_words = self.prefix_words_from_best(&key.spans, units, PINYIN_WORDS);
+                st.prefix_cache = Some(key);
+            }
+        } else {
+            st.prefix_cache = None;
+            st.prefix_words.clear();
         }
         st.front = Some((index, front));
         st.rebuild_cands();
@@ -170,6 +160,7 @@ impl Engine {
                     layer: SinitLayer::default(),
                     shown: 0,
                     gap: String::new(),
+                    omit_eos: false,
                 }];
                 // PROP-3AB-RERANK-PRED: no job for a confident no-op stretch (no `RerankPending`, the row may use the model).
                 if crate::engine::jobs::stretch_is_confident_noop(
@@ -223,9 +214,12 @@ impl Engine {
         pool.sort_by(|a, b| {
             b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal).then_with(|| b.boosted.cmp(&a.boosted))
         });
-        let mut seen: HashSet<String> = HashSet::new();
+        if !front.rerank {
+            return pool;
+        }
+        let mut seen = HashSet::new();
         pool.retain(|p| seen.insert(p.text.clone()));
-        if front.rerank && !(self.learn_guard_on() && pool.first().is_some_and(|p| p.boosted)) {
+        if !(self.learn_guard_on() && pool.first().is_some_and(|p| p.boosted)) {
             let cands: Vec<(String, f64)> = pool.iter().map(|p| (p.text.clone(), p.score)).collect();
             if let Some(idx) = self.rerank_pattern(&cands)
                 && idx < pool.len()
@@ -238,12 +232,10 @@ impl Engine {
 
     pub(in crate::engine) fn prefix_words_from_best(
         &mut self,
-        norm: &str,
-        pieces: &[String],
+        byte_spans: &[(usize, usize)],
         units: &[Unit],
         max: usize,
     ) -> Vec<PrefixWordReading> {
-        let byte_spans = piece_byte_spans(norm, pieces);
         let mut out: Vec<PrefixWordReading> = Vec::new();
         for n in (1..=MAX_PATTERN_LEN.min(units.len())).rev() {
             let words = self.pattern_words_with_readings(&units[..n], max);

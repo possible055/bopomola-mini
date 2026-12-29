@@ -10,7 +10,6 @@ pub(crate) use lexicon::{
     load_capped_core_mode, load_lexicon_core_text, load_lexicon_engine, stream_capping_word_bits,
     stream_curated_word_bits, stretch_broken_curated,
 };
-#[cfg(test)]
 pub(crate) use packs::stream_packs_into_layer;
 pub use packs::{read_packs_detailed, read_packs_split};
 pub use tables::{load_digit_table, load_reading_decode, load_word_boost, load_word_boosts};
@@ -29,6 +28,7 @@ pub const PACK_MEDICAL: u32 = 32;
 pub const PACK_LEGAL: u32 = 64;
 pub const PACK_ASTRO: u32 = 128;
 pub const PACK_ACGMEME: u32 = 256;
+pub const PACK_DEFAULT: u32 = PACK_ACG | PACK_IT | PACK_MEME | PACK_BEAUTY;
 pub const PACK_ALL: u32 =
     PACK_ACG | PACK_QUOTES | PACK_IT | PACK_MEME | PACK_BEAUTY | PACK_MEDICAL | PACK_LEGAL | PACK_ASTRO | PACK_ACGMEME;
 /// The packs whose rows `CappedLexicon::with_packs` reads (docs/spec/decoder.md §2.5): rows tagged `lm::PACK_OOV_TAG` are

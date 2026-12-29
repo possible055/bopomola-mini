@@ -647,8 +647,8 @@ impl PredJob {
             }
             let words: Vec<&str> = unlearned_next.iter().map(|h| h.word.as_str()).collect();
             let n = words.iter().map(|w| w.chars().count()).max().unwrap_or(1);
-            let key = tl.key_for_len(&next_q.before, n);
-            let Some(ll_res) = tl.ll_pred(&words, &key) else {
+            let key = tl.key_for_pred_chain(&next_q.before, n);
+            let Some(ll_res) = tl.ll_pred_at(&words, &key, self.plan.epoch) else {
                 *skip_reason = "scratch_busy";
                 return None;
             };

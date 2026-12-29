@@ -226,7 +226,7 @@ fn digit_queries(t: &crate::digits::DigitTable, lm: &Lm, capped: &CappedLexicon)
     }
     let idx = capped.predict_index(lm);
     let (legal, words) = (capped.legal(lm), idx.digit_words_shared(&t.all_words()));
-    let sums = DigitSums::build(t, idx, &words);
+    let sums = DigitSums::build(t, idx, &words, lm);
     let sc = Scorer { table: t, lm, idx, legal: &legal, sums: &sums, cfg: lm.scoring(crate::lm::Profile::Chat) };
     // `1` is the key of ㄅ and `8` of ㄚ: after a digit sent, the buffer reads as more digits or as the start of ㄅㄚ.
     for c in ctxs {

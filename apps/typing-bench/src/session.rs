@@ -32,8 +32,6 @@ const FACTORS: [SettingKey; 3] = [SettingKey::InferenceBackend, SettingKey::Rera
 
 /// Where a build keeps what a run touches. Both are benchmark identities, apart from any installed product.
 struct Product {
-    /// `None` for BopoMola Mini.
-    engine: Option<&'static str>,
     clsid: u128,
     host_exe: &'static str,
     tip_dll: &'static str,
@@ -43,7 +41,6 @@ struct Product {
 }
 
 const MINI: Product = Product {
-    engine: None,
     clsid: IDS.clsid,
     host_exe: IDS.host_exe,
     tip_dll: IDS.tip_dll,
@@ -54,7 +51,6 @@ const MINI: Product = Product {
 
 /// The identity that `apps/upstream-bench/typing-bench.patch` gives upstream's development build.
 const UPSTREAM: Product = Product {
-    engine: Some("upstream"),
     clsid: 0x3e71b7b0_e549_4c6e_b73b_36ddce57fb30,
     host_exe: "shanjie-host.exe",
     tip_dll: "shanjie_tip.dll",
@@ -66,6 +62,7 @@ const UPSTREAM: Product = Product {
 struct Arm {
     name: char,
     product: &'static Product,
+    engine: Option<&'static str>,
     kit: PathBuf,
     settings: Settings,
     learning: bool,
@@ -93,20 +90,26 @@ impl Arm {
                 _ => return Err(format!("invalid setting {part:?} for --{name}")),
             }
         }
-        let product = if kit.join(UPSTREAM.host_exe).is_file() { &UPSTREAM } else { &MINI };
-        if product.engine.is_some() {
-            if !learning {
-                return Err("upstream does not support disabling learning".into());
-            }
+        let (product, engine) = if kit.join(UPSTREAM.host_exe).is_file() {
             if let Some(part) = mini_only {
                 return Err(format!("upstream has no {part:?} setting"));
             }
+            let path = kit.join("version.txt");
+            let version = fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+            let engine = match version.trim_end() {
+                "v1.3.2" => "upstream v1.3.2",
+                "v1.4.0" => "upstream v1.4.0",
+                _ => return Err(format!("unsupported upstream version in {}", path.display())),
+            };
             settings.inference_backend = 1;
             // Upstream's default. An asset= in the spec replaces it.
             if !spec.contains("asset=") {
                 settings.asset_mode = 0;
             }
-        }
+            (&UPSTREAM, Some(engine))
+        } else {
+            (&MINI, None)
+        };
         let mut build = Vec::new();
         for file in [product.host_exe, product.tip_dll] {
             let path = kit.join(file);
@@ -126,7 +129,7 @@ impl Arm {
             }
             build.push(sha256_hex(&bytes));
         }
-        Ok(Self { name, product, kit, settings, learning, build_sha256: sha256_hex(build.concat().as_bytes()) })
+        Ok(Self { name, product, engine, kit, settings, learning, build_sha256: sha256_hex(build.concat().as_bytes()) })
     }
 
     fn pipe(&self, sid: &str, session: u32) -> HSTRING {
@@ -165,17 +168,33 @@ impl Arm {
             "dataset_sha256": script.dataset_sha256,
             "script_sha256": script.sha256,
             "script_rows": script.rows.len(),
+            "data_sha256": bench_data_sha256(&self.kit)?,
             "tinylm_sha256": hash("data/lm/tinylm.sjtl")?,
             "bigram_sha256": hash("data/lm/bigram.sjlm")?,
         });
-        if self.product.engine.is_none() {
-            artifacts["data_sha256"] = bench_data_sha256(&self.kit)?.into();
-            if self.backend() == "onednn" {
-                artifacts["dnnl_sha256"] = hash("dnnl.dll")?.into();
-            }
+        if self.backend() == "onednn" {
+            artifacts["dnnl_sha256"] = hash("dnnl.dll")?.into();
         }
         Ok(artifacts)
     }
+}
+
+fn verify_upstream_opencc(kit: &Path) -> Result<(), String> {
+    let data = kit.join("data");
+    let dir = data.join("opencc");
+    let _data = winfs::open_plain_base_dir(&data).ok_or("invalid upstream data directory")?;
+    let _opencc = winfs::open_plain_base_dir(&dir).ok_or("invalid upstream OpenCC directory")?;
+    // Both releases pin these two tables in data/opencc/SHA256SUMS, without Mini's extra conversion layers.
+    for (name, expected) in [
+        ("TSCharacters.txt", "737c21c66f55a419dd6956cb3089476cdefc5a36877452631617696df1e5d925"),
+        ("TSPhrases.txt", "362fa1b9a7d6edd04b462a32e12c9fef3adae822ab1dee9c83561cc37c06cb1f"),
+    ] {
+        let path = dir.join(name);
+        if bench_file_sha256(&path)? != expected {
+            return Err(format!("wrong upstream OpenCC table: {}", path.display()));
+        }
+    }
+    Ok(())
 }
 
 /// Ends the host and the typing process with this one, even if it is closed early.
@@ -293,7 +312,10 @@ impl<'a> Host<'a> {
     }
 
     /// Turns tracing off so the host writes the end of its trace, then ends the host and returns the trace files.
-    fn finish(self) -> Result<Vec<PathBuf>, String> {
+    fn finish(mut self) -> Result<Vec<PathBuf>, String> {
+        if let Some(status) = self.child.try_wait().map_err(|e| format!("host: {e}"))? {
+            return Err(format!("the measured host ended early: {status}"));
+        }
         if !self.arm.settings.debug_trace {
             return Ok(Vec::new());
         }
@@ -646,7 +668,7 @@ fn run_cell(arm: &Arm, run: &Run, artifacts: &Value, order: usize, out: &Path) -
         .map(|key| (key.reg_name().to_string(), arm.settings.get(key).into()))
         .collect();
     let brand = cpu_brand();
-    let mini = arm.product.engine.is_none();
+    let mini = arm.engine.is_none();
     let pinyin = run.script.layout == Layout::Pinyin;
     let doc = json!({
         "schema_version": 4,
@@ -661,7 +683,7 @@ fn run_cell(arm: &Arm, run: &Run, artifacts: &Value, order: usize, out: &Path) -
         "host": {"cpu_brand": brand, "cpu_slug": brand, "device_id": run.device, "pid": pid},
         "artifacts": artifacts,
         "config": {
-            "engine": arm.product.engine,
+            "engine": arm.engine,
             "requested_backend": mini.then(|| arm.backend()),
             "requested_threads": mini.then(|| arm.threads()),
             "backend": session["backend"],
@@ -740,17 +762,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .collect::<Result<Vec<_>, _>>()?;
     for arm in &mut arms {
         if pinyin {
-            if arm.product.engine.is_some() {
-                return Err("zh-Hans Pinyin requires a Mini benchmark kit".into());
+            if arm.engine.is_some() {
+                verify_upstream_opencc(&arm.kit)?;
+            } else {
+                crate::simplified::SimplifiedConverter::load_from_install_dir(&arm.kit)
+                    .map_err(|_| format!("missing or invalid simplified conversion tables in {}", arm.kit.display()))?;
             }
-            crate::simplified::SimplifiedConverter::load_from_install_dir(&arm.kit)
-                .map_err(|_| format!("missing or invalid simplified conversion tables in {}", arm.kit.display()))?;
         }
         arm.settings.layout = script.layout as u8;
         arm.settings.simplified_output = pinyin;
     }
     // Upstream has no such trace, and writing one would slow only the Mini runs.
-    if arms.iter().any(|arm| arm.product.engine.is_some()) {
+    if arms.iter().any(|arm| arm.engine.is_some()) {
         arms.iter_mut().for_each(|arm| arm.settings.debug_trace = false);
     }
     let user = current_user()?;

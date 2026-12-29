@@ -170,14 +170,24 @@ impl OutputUpdate {
     }
 }
 
+impl EngineSlot {
+    fn context_map(&self) -> Option<&HashMap<char, char>> {
+        self.simplified.as_ref().map(|output| &output.context).filter(|map| !map.is_empty())
+    }
+}
+
 impl InputService {
+    pub(super) fn warmup_rerank(&self, slot: &EngineSlot, owner: Owner) {
+        if let Some(warmup) = slot.engine.rerank_warmup(slot.context_map()) {
+            self.rerank_worker.warmup(owner, slot.engine.rerank_generation(), warmup);
+        }
+    }
+
     pub(super) fn sync_rerank(&self, slot: &mut EngineSlot) -> bool {
         let Some(owner) = slot.owner else { return false };
         if let Some(mut job) = slot.engine.take_rerank_job() {
-            if let Some(output) = &slot.simplified
-                && !output.context.is_empty()
-            {
-                let mapped = job.normalize_external_context(&output.context);
+            if let Some(map) = slot.context_map() {
+                let mapped = job.normalize_external_context(map);
                 if bopomola_protocol::ids::BENCH_BUILD && mapped {
                     self.tracer.count_mapped_job();
                 }

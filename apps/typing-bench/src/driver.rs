@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{FILETIME, GENERIC_ALL, HANDLE, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IClassFactory};
 use windows::Win32::System::LibraryLoader::{
-    GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 use windows::Win32::System::Ole::OleInitialize;
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
@@ -20,7 +20,9 @@ use windows::Win32::System::Threading::{
     TIMER_ALL_ACCESS,
 };
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
-use windows::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC, MapVirtualKeyW, SetActiveWindow, SetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    MAPVK_VK_TO_VSC, MapVirtualKeyW, SetActiveWindow, SetFocus, SetKeyboardState,
+};
 use windows::Win32::UI::TextServices::{
     CLSID_TF_ThreadMgr, ITfClientId, ITfContext, ITfEditRecord, ITfKeyEventSink, ITfSource, ITfTextEditSink,
     ITfTextEditSink_Impl, ITfTextInputProcessor, ITfThreadMgrEx, TF_TMAE_NOACTIVATEKEYBOARDLAYOUT,
@@ -30,7 +32,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DispatchMessageW, ES_MULTILINE, EVENT_OBJECT_IME_CHANGE, EVENT_OBJECT_IME_SHOW,
     GetWindowTextLengthW, GetWindowTextW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE,
     PeekMessageW, QS_ALLINPUT, SendMessageW, SetWindowTextW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WINEVENT_INCONTEXT, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    WINEVENT_OUTOFCONTEXT, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 use windows::core::{GUID, HRESULT, HSTRING, Interface, PCWSTR, Ref, implement, s, w};
 
@@ -235,15 +237,15 @@ impl Editor {
                 .cast::<ITfSource>()
                 .and_then(|source| source.AdviseSink(&ITfTextEditSink::IID, &sink))
                 .or_else(win("text notifications"))?;
-            // In context, so the callback runs before the text service's drawing call returns.
+            // The callback lives in the executable, not a hook DLL. Measure notification delivery on this thread.
             let hook = SetWinEventHook(
                 EVENT_OBJECT_IME_SHOW,
                 EVENT_OBJECT_IME_CHANGE,
-                Some(GetModuleHandleW(None).or_else(win("this program"))?),
+                None,
                 Some(candidate_window_event),
                 GetCurrentProcessId(),
                 GetCurrentThreadId(),
-                WINEVENT_INCONTEXT,
+                WINEVENT_OUTOFCONTEXT,
             );
             if hook.is_invalid() {
                 return Err("candidate window notifications".into());
@@ -313,14 +315,21 @@ impl Editor {
         }
     }
 
-    /// Hands one key to the text service as the text framework does. Returns whether the service took it.
-    fn press(&self, key: u16) -> Result<bool, String> {
+    fn press(&self, key: u16) -> Result<(), String> {
         let wparam = WPARAM(usize::from(key));
+        let mut state = [0u8; 256];
+        state[usize::from(key)] = 0x80;
         // SAFETY: live interfaces on their own thread; the scan code goes in bits 16 to 23.
         unsafe {
+            SetKeyboardState(&state).or_else(win("set driver thread keyboard state"))?;
             let lparam = LPARAM(1 | (MapVirtualKeyW(u32::from(key), MAPVK_VK_TO_VSC) << 16) as isize);
-            Ok(self.sink.OnTestKeyDown(&self.context, wparam, lparam).or_else(win("test key"))?.as_bool()
-                && self.sink.OnKeyDown(&self.context, wparam, lparam).or_else(win("key"))?.as_bool())
+            if !self.sink.OnTestKeyDown(&self.context, wparam, lparam).or_else(win("test key"))?.as_bool() {
+                return Err("text service declined OnTestKeyDown".into());
+            }
+            if !self.sink.OnKeyDown(&self.context, wparam, lparam).or_else(win("key"))?.as_bool() {
+                return Err("text service declined OnKeyDown after accepting OnTestKeyDown".into());
+            }
+            SetKeyboardState(&[0; 256]).or_else(win("release driver thread keyboard state"))
         }
     }
 
@@ -365,9 +374,7 @@ fn type_sentence(editor: &Editor, pump: &Pump, sentence: &Sentence) -> Result<Ty
         close(open.take());
         editor.seen.start_key();
         let start = Instant::now();
-        if !editor.press(key)? {
-            return Err("the text service did not take a key; is the benchmark host running?".into());
-        }
+        editor.press(key)?;
         open = Some((start - (base + due), start, start.elapsed()));
     }
     pump.wait(Duration::from_millis(50))?;
@@ -457,9 +464,7 @@ pub fn type_continuous(
                 picked = Some(editor.second_candidate()?);
             }
             editor.seen.start_key();
-            if !editor.press(vk)? {
-                return Err("unhandled key during continuous replay".into());
-            }
+            editor.press(vk)?;
             keys += 1;
         }
         pump.wait(Duration::from_millis(50))?;
@@ -532,15 +537,19 @@ pub fn drive(args: &[String]) -> Result<(), String> {
     let editor = Editor::open(&dll, clsid, &pump)?;
 
     let (warmup, measured) = sentences.split_first().ok_or("empty script")?;
-    type_sentence(&editor, &pump, warmup)?;
+    let initial = type_sentence(&editor, &pump, warmup).map_err(|e| format!("warm-up: {e}"))?;
+    if script.layout == bopomola_engine::engine::Layout::Pinyin && !initial.committed.contains('气') {
+        return Err("Pinyin warm-up did not confirm simplified output".into());
+    }
+    drop(initial);
     // SAFETY: the current process's pseudo handle.
     let app = unsafe { GetCurrentProcess() };
     let cpu = (cpu_ms(host.0)?, cpu_ms(app)?);
     let start = Instant::now();
     let mut rows = Vec::with_capacity(measured.len());
     let (mut commits, mut exact, mut working_sets) = (Vec::new(), Vec::new(), Vec::new());
-    for sentence in measured {
-        let typed = type_sentence(&editor, &pump, sentence)?;
+    for (index, sentence) in measured.iter().enumerate() {
+        let typed = type_sentence(&editor, &pump, sentence).map_err(|e| format!("sentence {}: {e}", index + 1))?;
         exact.push(u8::from(typed.committed == sentence.gold));
         let [a, b, c, d, ..] = sha256(typed.committed.as_bytes());
         commits.push(u32::from_be_bytes([a, b, c, d]));

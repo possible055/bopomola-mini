@@ -1,8 +1,18 @@
-use crate::lm::model::{IdxTab, KN_N, Lm, NO_CLASS, io_panic};
+use crate::lm::model::{IdxTab, KN_N, Lm, LmLayout, NO_CLASS, io_panic};
 use crate::lm::{Profile, Scoring, pow10};
 use crate::storage::backing::MappedBytes;
 
 impl Lm {
+    pub(crate) fn class_sha256(&self) -> Option<[u8; 32]> {
+        self.classes.as_ref().map(|c| c.sha)
+    }
+
+    pub(crate) fn scoring_bits(&self) -> [u64; 4] {
+        let [chat, formal] = [Profile::Chat, Profile::Formal].map(|p| self.scoring(p));
+        let beta = |cfg| self.kn_beta_of(cfg).map_or(0, f64::to_bits);
+        [chat.lam.to_bits(), formal.lam.to_bits(), beta(chat), beta(formal)]
+    }
+
     /// Transient load-time direct views (`TempMapped` over the same open regular `File` handles,
     /// unmapped immediately on drop) used inside `predidx::open` / `LpzCore::build_from` so one-shot
     /// startup sweeps never populate or fragment the global `BlockCache`.
@@ -22,8 +32,8 @@ impl Lm {
             unsafe { crate::mmap::TempMapped::from_open_file(bf.file_ref(), bf.len()) }.ok().map(SliceOrTemp::Temp)
         }
         let raw = map_opt(&self.raw);
-        let voff_img = match &self.layout.voff {
-            IdxTab::Mapped { img, .. } => map_opt(img),
+        let voff_img = match &self.layout {
+            LmLayout::V1 { voff: IdxTab::Mapped { img, .. }, .. } => map_opt(img),
             _ => None,
         };
         let classes = self.classes.as_ref().and_then(|c| map_opt(&c.raw));
@@ -60,7 +70,13 @@ impl<'a> LmStartupView<'a> {
     /// Returns `(start, end)` byte offsets inside `raw` for vocabulary word `i` (`0 <= i < lm.v`).
     #[inline]
     fn word_range_in_raw(&self, i: usize) -> (usize, usize) {
-        let voff = &self.lm.layout.voff;
+        let voff = match &self.lm.layout {
+            LmLayout::V1 { voff, .. } => voff,
+            LmLayout::V2(v2) => {
+                let Some(raw) = self.raw.as_ref() else { return self.lm.word_byte_range(i) };
+                return v2.word_range(crate::le64(raw.as_slice(), v2.voff_off + 4 * i));
+            }
+        };
         let (v0, v1) = match (voff, &self.voff_img) {
             (IdxTab::Heap(v), _) => (v[i] as usize, v[i + 1] as usize),
             (IdxTab::Mapped { off, .. }, Some(img)) => {
@@ -108,7 +124,26 @@ impl<'a> LmStartupView<'a> {
         let Some(raw) = self.raw.as_ref().map(SliceOrTemp::as_slice) else {
             return self.lm.uni(id as usize);
         };
-        crate::le64(raw, self.lm.layout.uni_off + 8 * id as usize)
+        match &self.lm.layout {
+            LmLayout::V1 { uni_off, .. } => crate::le64(raw, uni_off + 8 * id as usize),
+            LmLayout::V2(v2) => {
+                let low = raw[v2.uni_low_off + id as usize];
+                if low < 255 {
+                    return low as u64;
+                }
+                let indices = &raw[v2.uni_ov_idx_off..v2.uni_ov_val_off];
+                let pos = indices
+                    .as_chunks::<4>()
+                    .0
+                    .binary_search_by_key(&id, |&b| u32::from_le_bytes(b))
+                    .unwrap_or_else(|_| io_panic());
+                let value = crate::le64(raw, v2.uni_ov_val_off + 8 * pos);
+                if value < 255 {
+                    io_panic();
+                }
+                value
+            }
+        }
     }
 
     pub(crate) fn word_ids_iter<'s, W: std::borrow::Borrow<str>, I: Iterator<Item = W>>(

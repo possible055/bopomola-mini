@@ -6,21 +6,29 @@ use crate::tinylm::trace;
 use crate::tinylm::{BATCH, BOS, Backend, LN10, PAD, SEP_CHAR, TinyLmError, UNK};
 
 impl TinyLm {
-    /// LL of each (k, c): the sum over the characters of c of log10 P(c_i | [BOS] + k + c_<i), as `tinylm.ll_many`
-    /// (characters outside the table are UNK; the oldest characters of k are dropped when [BOS] + k + c exceeds the context, so the
-    /// model sees the last min(|k|, ctx - 1 - |c|) characters of k;
-    /// a c longer than ctx - 1 characters is an error; an empty c is 0).
+    /// Sum of log10 probabilities for the candidate tokens, including trailing `[EOS]` on SJTL0007.
+    /// Empty candidates score zero. The oldest key tokens are dropped to fit the context.
     pub fn ll_many(&self, items: &[(&str, &str)]) -> Result<Vec<f64>, TinyLmError> {
         self.ll_many_with(Backend::DEFAULT, items)
     }
 
-    /// The token sequence `ll_many` scores for (k, c): ([BOS] + k + c, index of the first token of c). A version 6 boundary-format model reads
-    /// `SEP_CHAR` in k (and only in k) as [SEP], id V - 1; every character outside the table, a candidate's NUL included, is UNK. The oldest
-    /// tokens of k are dropped when the whole exceeds the context; a c longer than ctx - 1 is `TooLong`.
+    /// The token sequence scores `[BOS] + k + c`, appending `[EOS]` for non-empty SJTL0007 candidates.
     pub fn sequence(&self, k: &str, c: &str) -> Result<(Vec<u32>, usize), TinyLmError> {
-        let sep = self.boundary_k.map(|_| (self.v - 1) as u32);
+        self.sequence_inner(k, c, self.use_eos)
+    }
+
+    pub(in crate::tinylm) fn sequence_inner(
+        &self,
+        k: &str,
+        c: &str,
+        append_eos: bool,
+    ) -> Result<(Vec<u32>, usize), TinyLmError> {
+        let sep = self.sep_id();
         let id = |c: char| self.ids.get(c).unwrap_or(UNK);
-        let c: Vec<u32> = c.chars().map(id).collect();
+        let mut c: Vec<u32> = c.chars().map(id).collect();
+        if append_eos && !c.is_empty() {
+            c.push((self.v - 1) as u32);
+        }
         if c.len() > self.ctx - 1 {
             return Err(TinyLmError::TooLong);
         }

@@ -90,6 +90,8 @@ pub(in crate::engine) struct PendingStep {
 /// Self-invalidating key for `PinyinState::prefix_cache` (captures every `Engine` field that `pattern_words_with_readings` reads).
 #[derive(PartialEq, Eq)]
 pub(in crate::engine) struct PrefixCacheTag {
+    pub(in crate::engine) units: Vec<UnitKey>,
+    pub(in crate::engine) spans: Vec<(usize, usize)>,
     pub(in crate::engine) capped_ptr: usize,
     pub(in crate::engine) left: String,
     pub(in crate::engine) today: i64,
@@ -132,9 +134,8 @@ pub(in crate::engine) struct PinyinState {
     pub(in crate::engine) front: Option<(Arc<PatternIndex>, Frontend)>,
     /// Composition-scoped span & prefix-DP cache for `decode_segment_pattern_cached`.
     pub(in crate::engine) decode_cache: PatternDecodeCache,
-    /// Cached `prefix_words` for the first `<= MAX_PATTERN_LEN` units & byte spans of `ranked[0]`, tagged with active context/settings.
-    pub(in crate::engine) prefix_cache:
-        Option<(PrefixCacheTag, Vec<UnitKey>, Vec<(usize, usize)>, Vec<PrefixWordReading>)>,
+    /// Cache key for the current `prefix_words`, including active context and settings.
+    pub(in crate::engine) prefix_cache: Option<PrefixCacheTag>,
 }
 
 impl PinyinState {
@@ -169,14 +170,14 @@ impl PinyinState {
     /// followed by non-duplicate prefix words from `prefix_words`).
     pub(in crate::engine) fn rebuild_cands(&mut self) {
         self.cands.clear();
-        let mut taken: HashSet<String> = HashSet::new();
+        let mut taken = HashSet::with_capacity(PINYIN_SENTENCES + self.prefix_words.len());
         for (text, data) in self.rerank_pool.iter().take(PINYIN_SENTENCES) {
-            if !text.is_empty() && taken.insert(text.clone()) {
+            if !text.is_empty() && taken.insert(text.as_str()) {
                 self.cands.push(Cand { text: text.clone(), cover: Cover::Sentence(data.clone()) });
             }
         }
         for w in &self.prefix_words {
-            if taken.insert(w.word.clone()) {
+            if taken.insert(w.word.as_str()) {
                 self.cands.push(Cand {
                     text: w.word.clone(),
                     cover: Cover::Word { letters: w.letters, reading: w.reading.clone() },

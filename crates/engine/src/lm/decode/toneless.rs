@@ -1,10 +1,10 @@
 use super::history::{RECUR_BETA, RecurGrams};
 use super::toneless_span::{DecodedTonelessWord, ScoredToneless, flypy_sstart_layer, toneless_span_items};
-use super::{DecodedWord, End, LEARN_EPS, Learn, Sinit, SinitLayer, TonelessMixedEdges};
+use super::{DecodedWord, End, Learn, Sinit, SinitLayer, TonelessMixedEdges};
+use crate::Error;
 use crate::learn::{Level, NEWWORD_MAX, NEXT_PREFIX, context_key, is_single, record_key};
-use crate::lm::{CappedLexicon, Ctx, Lm, Profile, Scoring, pow10, word_term};
+use crate::lm::{CappedLexicon, Ctx, Lm, Profile, Scoring, pow10};
 use crate::trigram::{TriCtx, TriMemo};
-use crate::{Error, PER_KEY};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -356,7 +356,7 @@ fn decode_segment_toneless_impl<'a>(
                 fuzzy,
                 delta_sound,
                 colloq,
-                Some(PER_KEY * 2),
+                Some(lex.per_key(l) * 2),
             );
             if items.is_empty() {
                 continue;
@@ -364,7 +364,7 @@ fn decode_segment_toneless_impl<'a>(
             for item in items {
                 let p = item.pos;
                 let dl = if demote && p.is_some() { lex.deltas_in(&item.range) } else { &[] };
-                let (wid, pb0) = (lex.model_id(lm, &item.word), pow10(item.lp0));
+                let (wid, pb0) = (lex.model_id_at(lm, p, &item.word), pow10(item.lp0));
                 let (in_word, first) = recur.map_or((0, None), |r| (r.hits(&item.word), item.word.chars().next()));
                 let delta = p.and_then(|q| dl.iter().find(|&&(x, _)| x == q)).map_or(0.0, |x| x.1) + item.pen;
                 let delta = match (boost, p) {
@@ -372,7 +372,7 @@ fn decode_segment_toneless_impl<'a>(
                     _ => delta,
                 };
                 let rd_term = match (reading, p, l) {
-                    (Some(rd), Some(_), 1) => rd.term(base, &item.r_span[0], &item.word),
+                    (Some(rd), Some(p), 1) => lex.term_at(rd, p, &item.r_span[0], &item.word),
                     _ => 0.0,
                 };
                 let has_read_learn =
@@ -425,7 +425,7 @@ fn decode_segment_toneless_impl<'a>(
                             let r10_hit = rule10
                                 && (coarse_hits.iter().any(|(w, _)| *w == item.word)
                                     || fine_hits.iter().any(|(w, _)| *w == item.word));
-                            let eps = if best_lv == Level::Global { ln.eps_global } else { LEARN_EPS };
+                            let eps = if best_lv == Level::Global { ln.eps_global } else { lex.learn_eps() };
                             match coarse_hits.iter().filter(|(w, _)| *w == item.word).max_by(|a, b| a.1.total_cmp(&b.1))
                             {
                                 _ if r10_hit && ln.sinit == Sinit::Off => {
@@ -453,7 +453,7 @@ fn decode_segment_toneless_impl<'a>(
                             }
                         } else {
                             let (lv, ws) = ln.learner.lookup(&ctx_key, &item.r_span, ln.today);
-                            let eps = if lv == Level::Global { ln.eps_global } else { LEARN_EPS };
+                            let eps = if lv == Level::Global { ln.eps_global } else { lex.learn_eps() };
                             match ws.iter().find(|(w, _)| *w == item.word) {
                                 Some(&(_, w)) if eps > 0.0 => {
                                     let boosted = item.best + eps * (w / (w + 1.0));
@@ -476,11 +476,11 @@ fn decode_segment_toneless_impl<'a>(
                     } else {
                         lm.prob_tri(cfg, h.tri, h.ctx, wid, pb)
                     };
-                    let term = word_term(lam, prob, lp);
+                    let term = lm.decode_word_term(lam, prob, lp);
                     if let Some(m) = sinit_mark.as_mut()
                         && lp > item.lp0
                     {
-                        m.1 = term - word_term(lam, lm.prob_tri(cfg, h.tri, h.ctx, wid, pb0), item.lp0);
+                        m.1 = term - lm.decode_word_term(lam, lm.prob_tri(cfg, h.tri, h.ctx, wid, pb0), item.lp0);
                     }
                     let delta = match (recur, first, h.surface.chars().next_back()) {
                         (Some(r), Some(f), Some(last_ch)) => {
@@ -620,8 +620,14 @@ fn decode_segment_toneless_impl<'a>(
         .map(|h| {
             let tri = if start != "<s>" && h.words.len() == 1 { None } else { h.tri };
             let term = match closing {
-                None => lam * lm.prob_tri(cfg, tri, h.ctx, Some(1), lm.p_eos).log10(),
-                Some((wid, pb, lp, delta)) => word_term(lam, lm.prob_tri(cfg, tri, h.ctx, wid, pb), lp) - delta,
+                None => lm.decode_eos_term(
+                    lam,
+                    lm.prob_tri(cfg, tri, h.ctx, Some(1), lm.p_eos),
+                    mixed.is_some_and(|m| !m.0.is_empty()),
+                ),
+                Some((wid, pb, lp, delta)) => {
+                    lm.decode_word_term(lam, lm.prob_tri(cfg, tri, h.ctx, wid, pb), lp) - delta
+                }
             };
             let words = h.words.into_iter().map(|(dw, _, r_arc)| (dw, r_arc.to_vec())).collect();
             (h.score + term, words, h.surface)

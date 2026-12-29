@@ -119,6 +119,7 @@ impl IdxTab<f64> {
 }
 
 pub(super) const MAGIC_V1: &[u8; 8] = b"SJLM0001";
+pub(super) const MAGIC_V2: &[u8; 8] = b"SJLM0002";
 
 /// Static pathless fail-closed panic for runtime model corruption or out-of-bounds reads (Privacy R2).
 #[cold]
@@ -171,6 +172,7 @@ pub struct Successors<'a> {
     pub(in crate::lm) raw: &'a MappedBytes,
     pub(in crate::lm) off: usize,
     pub(in crate::lm) len: usize,
+    pub(in crate::lm) low24: bool,
 }
 
 impl<'a> Successors<'a> {
@@ -186,34 +188,123 @@ impl<'a> Successors<'a> {
 
     #[inline]
     pub fn get(&self, i: usize) -> Option<u32> {
-        (i < self.len).then(|| self.raw.read_u32_le(self.off + 4 * i))
+        (i < self.len).then(|| {
+            let x = self.raw.read_u32_le(self.off + 4 * i);
+            if self.low24 { x & 0x00ff_ffff } else { x }
+        })
     }
 
     #[inline]
     pub fn binary_search(&self, key: &u32) -> Result<usize, usize> {
-        self.raw.binary_search_u32_le(self.off, self.len, *key)
+        if !self.low24 {
+            return self.raw.binary_search_u32_le(self.off, self.len, *key);
+        }
+        let mut lo = 0;
+        let mut hi = self.len;
+        while lo < hi {
+            let m = lo + (hi - lo) / 2;
+            if (self.raw.read_u32_le(self.off + 4 * m) & 0x00ff_ffff) < *key {
+                lo = m + 1;
+            } else {
+                hi = m;
+            }
+        }
+        if lo < self.len && (self.raw.read_u32_le(self.off + 4 * lo) & 0x00ff_ffff) == *key { Ok(lo) } else { Err(lo) }
     }
 
     #[inline]
     pub fn iter(&self) -> impl Iterator<Item = u32> + '_ {
-        U32ChunkIter::new(self.raw, self.off, self.len)
+        U32ChunkIter::new(self.raw, self.off, self.len).map(move |x| if self.low24 { x & 0x00ff_ffff } else { x })
     }
 }
 
-/// Binary layout of a loaded `.sjlm` bigram model (`SJLM0001`).
-pub(in crate::lm) struct LmLayout {
-    /// Where each word's record starts in `raw` (V of them), then where the unigram counts start.
-    pub(in crate::lm) voff: IdxTab<u32>,
-    pub(in crate::lm) uni_off: usize,
-    pub(in crate::lm) ctx_id_off: usize,
-    pub(in crate::lm) ctx_tot_off: usize,
-    pub(in crate::lm) off_off: usize,
-    pub(in crate::lm) nxt_off: usize,
-    pub(in crate::lm) cnt_off: usize,
-    /// The back-off weight of each context row.
-    pub(in crate::lm) ctx_back: IdxTab<f64>,
-    /// Built only for a model read through `BlockCache`.
-    pub(in crate::lm) fences: Option<LmFences>,
+pub(in crate::lm) struct LmV2Layout {
+    pub(in crate::lm) voff_off: usize,
+    pub(in crate::lm) vocab_off: usize,
+    pub(in crate::lm) vocab_bytes: usize,
+    pub(in crate::lm) uni_low_off: usize,
+    pub(in crate::lm) uni_ov_idx_off: usize,
+    pub(in crate::lm) uni_ov_val_off: usize,
+    pub(in crate::lm) n_ov_uni: usize,
+    pub(in crate::lm) ctx_off_off: usize,
+    pub(in crate::lm) tot_low_off: usize,
+    pub(in crate::lm) tot_ov_idx_off: usize,
+    pub(in crate::lm) tot_ov_val_off: usize,
+    pub(in crate::lm) n_ov_tot: usize,
+    pub(in crate::lm) edges_off: usize,
+    pub(in crate::lm) cnt_ov_idx_off: usize,
+    pub(in crate::lm) cnt_ov_val_off: usize,
+    pub(in crate::lm) n_ov_cnt: usize,
+    pub(in crate::lm) hi_idx_off: usize,
+    pub(in crate::lm) hi_back_off: usize,
+    pub(in crate::lm) n_hi_back: usize,
+}
+
+impl LmV2Layout {
+    pub(in crate::lm) fn word_range(&self, offsets: u64) -> (usize, usize) {
+        let start = offsets as u32 as usize;
+        let end = (offsets >> 32) as usize;
+        if start > end || end > self.vocab_bytes {
+            io_panic();
+        }
+        (self.vocab_off + start, self.vocab_off + end)
+    }
+
+    fn resolve_u64(raw: &MappedBytes, i: usize, low: usize, index: usize, values: usize, len: usize) -> u64 {
+        let byte = raw.read_u8(low + i);
+        if byte < 255 {
+            return byte as u64;
+        }
+        let pos = raw.find_u32(index, 0..len, i as u32, None).unwrap_or_else(|| io_panic());
+        let value = raw.read_u64_le(values + 8 * pos);
+        if value < 255 {
+            io_panic();
+        }
+        value
+    }
+
+    pub(in crate::lm) fn uni(&self, raw: &MappedBytes, i: usize) -> u64 {
+        Self::resolve_u64(raw, i, self.uni_low_off, self.uni_ov_idx_off, self.uni_ov_val_off, self.n_ov_uni)
+    }
+
+    pub(in crate::lm) fn total(&self, raw: &MappedBytes, i: usize) -> u64 {
+        let total =
+            Self::resolve_u64(raw, i, self.tot_low_off, self.tot_ov_idx_off, self.tot_ov_val_off, self.n_ov_tot);
+        if total == 0 {
+            io_panic();
+        }
+        total
+    }
+
+    pub(in crate::lm) fn count(&self, raw: &MappedBytes, j: usize, low: u8) -> u32 {
+        if low == 0 {
+            io_panic();
+        }
+        if low < 255 {
+            return low as u32;
+        }
+        let pos = raw.find_u32(self.cnt_ov_idx_off, 0..self.n_ov_cnt, j as u32, None).unwrap_or_else(|| io_panic());
+        let count = raw.read_u32_le(self.cnt_ov_val_off + 4 * pos);
+        if count < 255 {
+            io_panic();
+        }
+        count
+    }
+}
+
+pub(in crate::lm) enum LmLayout {
+    V1 {
+        voff: IdxTab<u32>,
+        uni_off: usize,
+        ctx_id_off: usize,
+        ctx_tot_off: usize,
+        off_off: usize,
+        nxt_off: usize,
+        cnt_off: usize,
+        ctx_back: IdxTab<f64>,
+        fences: Option<LmFences>,
+    },
+    V2(LmV2Layout),
 }
 
 pub(in crate::lm) struct LmFences {
@@ -222,7 +313,6 @@ pub(in crate::lm) struct LmFences {
     pub(in crate::lm) nxt: Fence,
 }
 
-/// Bigram model (`SJLM0001`).
 /// The file bytes are kept as `BlockFile` + 4 KiB `BlockCache` (`load*`) or `Vec<u8>` (`parse`), and multi-byte arrays are read in place.
 pub struct Lm {
     pub(in crate::lm) raw: MappedBytes,
@@ -287,6 +377,7 @@ impl Kn {
 
 /// classes.sjc (format in tools/build_classes.py), indexed by model word id and read on demand from `raw`.
 pub(in crate::lm) struct Classes {
+    pub(in crate::lm) sha: [u8; 32],
     pub(in crate::lm) raw: MappedBytes,
     pub(in crate::lm) k3: usize,
     pub(in crate::lm) mu: f64,
@@ -372,32 +463,42 @@ impl Lm {
         self.raw.is_mapped()
     }
 
-    /// Where this model's word offsets and back-off weights are (docs/spec/models.md §2.4): `mmap` (read on demand from a file-backed
-    /// `<model>.sjli` via `BlockFile` + `BlockCache`; the label is preserved for CLI/eval/test compatibility) or `text` (built on the
-    /// heap / in-memory buffer).
     pub fn index_source(&self) -> &'static str {
-        match &self.layout.voff {
-            IdxTab::Mapped { img, .. } if matches!(**img, MappedBytes::Cached(_)) => "mmap",
-            _ => "text",
+        let source = match &self.layout {
+            LmLayout::V1 { voff: IdxTab::Mapped { img, .. }, .. } => img.as_ref(),
+            LmLayout::V1 { .. } => return "text",
+            LmLayout::V2(_) => &self.raw,
+        };
+        match source {
+            MappedBytes::Cached(_) => "mmap",
+            MappedBytes::Mem(_) => "text",
         }
     }
 
     #[cfg(test)]
     pub(crate) fn lmidx_is_block_cached(&self) -> bool {
-        matches!(&self.layout.voff, IdxTab::Mapped { img, .. } if img.is_block_cached())
+        match &self.layout {
+            LmLayout::V1 { voff: IdxTab::Mapped { img, .. }, .. } => img.is_block_cached(),
+            LmLayout::V1 { .. } => false,
+            LmLayout::V2(_) => self.raw.is_block_cached(),
+        }
     }
 
-    /// Whether the two tables are read from index bytes (a mapped file or an image in memory) rather than built.
     #[cfg(test)]
     pub(crate) fn index_is_view(&self) -> bool {
-        matches!((&self.layout.voff, &self.layout.ctx_back), (IdxTab::Mapped { .. }, IdxTab::Mapped { .. }))
+        matches!(
+            &self.layout,
+            LmLayout::V2(_) | LmLayout::V1 { voff: IdxTab::Mapped { .. }, ctx_back: IdxTab::Mapped { .. }, .. }
+        )
     }
 
-    /// Whether `o`'s word offsets and back-off weights are this model's, element by element (the weights by their bits): the first difference.
     #[cfg(test)]
     pub(crate) fn index_same_as(&self, o: &Lm) -> Result<(), String> {
-        let LmLayout { voff: v1, ctx_back: b1, .. } = &self.layout;
-        let LmLayout { voff: v2, ctx_back: b2, .. } = &o.layout;
+        let (LmLayout::V1 { voff: v1, ctx_back: b1, .. }, LmLayout::V1 { voff: v2, ctx_back: b2, .. }) =
+            (&self.layout, &o.layout)
+        else {
+            return Err("expected external index tables".into());
+        };
         if (self.v, self.c) != (o.v, o.c) {
             return Err("V or C".into());
         }
@@ -411,14 +512,14 @@ impl Lm {
     }
 
     /// The image of this model's `.sjli` index file.
-    pub(crate) fn index_image(&self) -> Vec<u8> {
-        let LmLayout { voff, ctx_back, .. } = &self.layout;
+    pub(crate) fn index_image(&self) -> Option<Vec<u8>> {
+        let LmLayout::V1 { voff, ctx_back, .. } = &self.layout else { return None };
         let mut sha = [0u8; 32];
         // `sha` is 64 hex digits, taken when the model was parsed.
         for (i, pair) in self.sha.as_bytes().chunks_exact(2).take(32).enumerate() {
             sha[i] = std::str::from_utf8(pair).ok().and_then(|h| u8::from_str_radix(h, 16).ok()).unwrap_or(0);
         }
-        lmidx::encode(&sha, (0..self.v + 1).map(|i| voff.get(i)), (0..self.c).map(|i| ctx_back.get(i)))
+        Some(lmidx::encode(&sha, (0..self.v + 1).map(|i| voff.get(i)), (0..self.c).map(|i| ctx_back.get(i))))
     }
 
     #[cfg(test)]
@@ -450,8 +551,8 @@ impl Lm {
     /// `None` not loaded or in memory.
     #[cfg(test)]
     pub(crate) fn file_backings(&self) -> Vec<(&'static str, Option<bool>)> {
-        let idx = match &self.layout.voff {
-            IdxTab::Mapped { img, .. } => img.whole_mapped(),
+        let idx = match &self.layout {
+            LmLayout::V1 { voff: IdxTab::Mapped { img, .. }, .. } => img.whole_mapped(),
             _ => None,
         };
         vec![
@@ -460,7 +561,14 @@ impl Lm {
             ("classes.sjc", self.classes.as_ref().and_then(|c| c.raw.whole_mapped())),
             ("kn.sjkn", self.kn.as_ref().and_then(|k| k.raw.whole_mapped())),
             ("trigram.sjt3", self.tri_of_profile(Profile::Formal).and_then(Tri::whole_mapped)),
-            ("trigram-chat.sjt3", self.tri_of_profile(Profile::Chat).and_then(Tri::whole_mapped)),
+            (
+                "trigram-chat.sjt3",
+                if self.embedded_index() {
+                    None
+                } else {
+                    self.tri_of_profile(Profile::Chat).and_then(Tri::whole_mapped)
+                },
+            ),
         ]
     }
 }

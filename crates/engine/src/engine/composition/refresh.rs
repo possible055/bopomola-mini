@@ -204,10 +204,10 @@ impl Engine {
                 let mixed = (!edges.is_empty()).then_some((edges.as_slice(), self.mixed_bonus));
                 let sidx = stretch_idx;
                 stretch_idx += 1;
-                let mut best = {
+                let decode = |caches: &mut Vec<crate::lm::ZhuyinDecodeCache>, learning| {
                     if sidx < 16 {
-                        if self.zhuyin_caches.len() <= sidx {
-                            self.zhuyin_caches.resize_with(sidx + 1, Default::default);
+                        if caches.len() <= sidx {
+                            caches.resize_with(sidx + 1, Default::default);
                         }
                         decode_segment_fuzzy_cached(
                             &st.capped,
@@ -217,7 +217,7 @@ impl Engine {
                             prev,
                             end,
                             BEAM_S1,
-                            learn.as_ref(),
+                            learning,
                             self.demote,
                             fuzzy,
                             crate::fuzzy::DELTA_SOUND,
@@ -225,7 +225,7 @@ impl Engine {
                             self.recur_gen,
                             tone3,
                             mixed,
-                            &mut self.zhuyin_caches[sidx],
+                            &mut caches[sidx],
                         )
                     } else {
                         decode_segment_fuzzy(
@@ -236,7 +236,7 @@ impl Engine {
                             prev,
                             end,
                             BEAM_S1,
-                            learn.as_ref(),
+                            learning,
                             self.demote,
                             fuzzy,
                             crate::fuzzy::DELTA_SOUND,
@@ -245,8 +245,9 @@ impl Engine {
                             mixed,
                         )
                     }
-                    .map_err(|_| EngineError::Internal)?
+                    .map_err(|_| EngineError::Internal)
                 };
+                let mut best = decode(&mut self.zhuyin_caches, learn.as_ref())?;
                 let eligible = jobs && best.len() >= 2;
                 // docs/spec/decoder.md §6.5: the pool is the first TOPK paths with no fuzzy word; none when the n-gram first has one.
                 let pool = if eligible { rerank_pool(&best, TOPK) } else { None };
@@ -266,28 +267,14 @@ impl Engine {
                 if let (Some(pool), Some(ln), false) = (pool.as_mut(), learn.as_ref(), sinit_chars.is_empty()) {
                     self.sinit.stretches += 1;
                     let lift = Learn { sinit: Sinit::Lift, ..*ln };
-                    let lifted = decode_segment_fuzzy(
-                        &st.capped,
-                        &self.syls[start..stop],
-                        &st.lm,
-                        cfg,
-                        prev,
-                        end,
-                        BEAM_S1,
-                        Some(&lift),
-                        self.demote,
-                        fuzzy,
-                        crate::fuzzy::DELTA_SOUND,
-                        self.recur_on.then_some(&self.recur),
-                        tone3,
-                        mixed,
-                    )
-                    .map_err(|_| EngineError::Internal)?;
+                    let lifted = decode(&mut self.lift_caches, Some(&lift))?;
                     match sinit_swap(&mut best, &lifted, pool, &sinit_chars) {
                         Swap::Missing => self.sinit.missing += 1,
                         Swap::In => self.sinit.swaps += 1,
                         Swap::Kept => {}
                     }
+                } else if let Some(cache) = self.lift_caches.get_mut(sidx) {
+                    *cache = Default::default();
                 }
                 let in_job = pool.is_some();
                 // docs/spec/english-mixed.md §4.4: the token before a path that takes the mixed word shows the table's writing of the English part (the same
@@ -363,6 +350,7 @@ impl Engine {
                         layer: sinit_layer,
                         shown: 0,
                         gap: gap_text,
+                        omit_eos: matches!(end, End::Eos) && !edges.is_empty(),
                     };
                     let mut kept = kept_path(screen.get(start..stop.min(screen.len())).unwrap_or_default(), &top);
                     if (display_idx != 0 || kept != 0)
@@ -424,6 +412,7 @@ impl Engine {
             }
         }
         self.zhuyin_caches.truncate(stretch_idx.min(16));
+        self.lift_caches.truncate(stretch_idx.min(16));
         self.display = out;
         self.path = path;
         self.prev_reranked = reused_rerank;

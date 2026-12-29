@@ -1,8 +1,8 @@
 use crate::lm::{CappedLexicon, Lm};
 use crate::predict::index::core::{FirstBodyLeafMask, Hit, IndexCore};
 use crate::predict::index::storage::{ENT_BYTES, Ent, EntsView, U32View, buckets};
-use crate::predict::lpz::{LEAF_MULTI, LEAF_NONE, LayerLpz, NO_ENT};
-use crate::predict::{Syl, parse_syl, syl_in};
+use crate::predict::lpz::{LEAF_MULTI, LayerLpz};
+use crate::predict::{Mode, Syl, Unit, parse_syl, syl_in};
 use crate::{KeyIds, Lexicon, WordBuf};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -145,9 +145,9 @@ impl std::ops::Deref for Index {
 pub(in crate::predict) struct Pos(pub(in crate::predict) u32, pub(in crate::predict) bool);
 
 /// Entry positions of one part, in index order: a bucket's list, or every position.
-#[derive(Clone, Copy)]
 enum Positions<'i> {
     List(U32View<'i>),
+    Run(Vec<u32>),
     All(usize),
 }
 
@@ -156,6 +156,7 @@ impl Positions<'_> {
     fn len(&self) -> usize {
         match self {
             Positions::List(v) => v.len(),
+            Positions::Run(v) => v.len(),
             Positions::All(n) => *n,
         }
     }
@@ -163,6 +164,7 @@ impl Positions<'_> {
     fn at(&self, k: usize) -> usize {
         match self {
             Positions::List(v) => v.at(k) as usize,
+            Positions::Run(v) => v[k] as usize,
             Positions::All(_) => k,
         }
     }
@@ -290,6 +292,10 @@ impl<'i> Iterator for Merge<'i> {
 }
 
 impl<'i> Merge<'i> {
+    pub(in crate::predict) fn core_matched(&self) -> bool {
+        matches!(self.a, Positions::Run(_))
+    }
+
     fn new(idx: &'i Index, a: Positions<'i>, b: Positions<'i>) -> Merge<'i> {
         let ents = idx.core.ents.view();
         let use_stream = matches!(ents, EntsView::Cached { .. }) && a.len() > 32;
@@ -582,10 +588,9 @@ impl Index {
         };
 
         let mut best: Option<Hit> = None;
-        if let Some(&v) = c.leaf_by_wid.get(wid as usize).filter(|&&v| v != LEAF_NONE) {
+        if let Some((mut pos, v)) = c.model(wid) {
             let skip_core = (v & LEAF_MULTI) == 0 && leaf_mask.is_some_and(|m| !m.contains(v));
             if !skip_core {
-                let mut pos = c.pos_by_wid[wid as usize];
                 loop {
                     let dead =
                         self.layer.as_ref().is_some_and(|l| l.dead_ents[pos as usize / 64] >> (pos % 64) & 1 == 1);
@@ -628,15 +633,13 @@ impl Index {
         best
     }
 
-    /// Best live entry for `wid` in O(1) via `LpzCore::pos_by_wid` and `LayerLpz::of_wid` (0 B extra memory).
     pub(crate) fn primary_wid_entry(&self, wid: u32) -> Option<(String, f64, Vec<String>)> {
         let c = &self.core.lpz;
         if !c.fast {
             return None;
         }
         let mut best: Option<Hit> = None;
-        if let Some(&v) = c.leaf_by_wid.get(wid as usize).filter(|&&v| v != LEAF_NONE) {
-            let mut pos = c.pos_by_wid[wid as usize];
+        if let Some((mut pos, v)) = c.model(wid) {
             loop {
                 let dead = self.layer.as_ref().is_some_and(|l| l.dead_ents[pos as usize / 64] >> (pos % 64) & 1 == 1);
                 if !dead {
@@ -678,7 +681,7 @@ impl Index {
                 Some(r) => r != lex_rd,
             }
         };
-        if let Some(&f) = self.core.lpz.first_by_wix.get(wix as usize).filter(|&&f| f != NO_ENT) {
+        if let Some(f) = self.core.lpz.first(wix) {
             let mut pos = f;
             loop {
                 let dead = self.layer.as_ref().is_some_and(|l| l.dead_ents[pos as usize / 64] >> (pos % 64) & 1 == 1);
@@ -705,13 +708,19 @@ impl Index {
         false
     }
 
-    /// The entries of the bucket of `prefix`, in index order.
-    pub(in crate::predict) fn bucket<'i>(&'i self, prefix: &[char]) -> Option<Merge<'i>> {
-        let a = self.core.by_prefix.get(prefix);
-        let b = self.layer.as_ref().and_then(|l| l.bucket_slice(prefix)).map(U32View::Native);
-        let none = U32View::Native(&[]);
-        (a.is_some() || b.is_some())
-            .then(|| Merge::new(self, Positions::List(a.unwrap_or(none)), Positions::List(b.unwrap_or(none))))
+    pub(in crate::predict) fn bucket(&self, units: &[Unit], mode: Mode) -> Option<Merge<'_>> {
+        let first = units.first()?;
+        let prefix = first.chars.as_slice();
+        let run =
+            mode != Mode::PT && first.done && !prefix.is_empty() && units[..units.len() - 1].iter().all(|u| u.done);
+        let a = if run { self.core.run(units) } else { None };
+        let a = match a {
+            Some(positions) => Positions::Run(positions),
+            None => Positions::List(self.core.by_prefix.get(prefix).unwrap_or(U32View::Native(&[]))),
+        };
+        let b =
+            Positions::List(U32View::Native(self.layer.as_ref().and_then(|l| l.bucket_slice(prefix)).unwrap_or(&[])));
+        (a.len() > 0 || b.len() > 0).then(|| Merge::new(self, a, b))
     }
 
     /// Every entry, in index order.

@@ -9,16 +9,22 @@ param(
     [switch]$UseProductOneDnn,
     [switch]$AllowExperimentalOneDnn,
     [switch]$SkipBuild,
-    [switch]$External
+    [switch]$External,
+    [switch]$CompareUpstream
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $root = Split-Path -Parent $PSScriptRoot
+if ($CompareUpstream) {
+    if ($SkipBuild) { throw '-CompareUpstream requires a fresh build.' }
+    $External = $true
+    if (-not $PSBoundParameters.ContainsKey('OutDir')) { $OutDir = 'build\bench-kit-versions' }
+}
 if ($External) {
     if ($Datasets.Count) { throw '-External builds the pinned evaluation suite; omit -Datasets.' }
-    if (-not $PSBoundParameters.ContainsKey('OutDir')) { $OutDir = 'build\bench-kit-formal' }
+    if (-not $CompareUpstream -and -not $PSBoundParameters.ContainsKey('OutDir')) { $OutDir = 'build\bench-kit-formal' }
 }
 $outPath = if ([IO.Path]::IsPathRooted($OutDir)) { $OutDir } else { Join-Path $root $OutDir }
 $cargoTarget = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }
@@ -184,6 +190,16 @@ if ($External) {
 } else {
     New-Item -ItemType Directory -Path $dstDatasets | Out-Null
 }
+if ($CompareUpstream) {
+    foreach ($version in 'v1.3.2', 'v1.4.0') {
+        Invoke-Checked 'pwsh' @('-NoProfile', '-NonInteractive', '-File', (Join-Path $PSScriptRoot 'upstream-bench.ps1'),
+            '-Version', $version, '-OutDir', (Join-Path $outPath "upstream\$version"))
+    }
+    if ($includeEngine) {
+        Invoke-Checked 'pwsh' @('-NoProfile', '-NonInteractive', '-File', (Join-Path $PSScriptRoot 'upstream-bench.ps1'),
+            '-Version', 'v1.4.0', '-LegacyData', '-OutDir', (Join-Path $outPath 'upstream\control-140'))
+    }
+}
 
 $stagedTargets = @()
 if ($includeEngine) {
@@ -201,11 +217,9 @@ if ($dllSrc) {
     Write-Host "[COPY] Bundled verified dnnl.dll"
 }
 
-$requiredLm = @(
-    'bigram.sjlm', 'classes.sjc', 'kn.sjkn',
-    'trigram.sjt3', 'trigram-chat.sjt3',
-    'tinylm.sjtl', 'colloquial.sjlm'
-)
+$modelList = Join-Path $root 'data\models.tsv'
+$requiredLm = Get-Content -LiteralPath $modelList | ForEach-Object { ($_ -split '\t')[0] }
+Copy-Item -LiteralPath $modelList -Destination $dstData
 
 if (-not $SkipBuild) {
     $dstLex = Join-Path $dstData 'lexicon'
@@ -240,7 +254,7 @@ if (-not $SkipBuild) {
 
     $packsSrc = Join-Path $root 'data\packs'
     foreach ($pack in @('acg', 'quotes', 'it', 'meme', 'beauty', 'medical', 'legal', 'astro', 'acgmeme')) {
-        foreach ($suffix in @('-add.tsv', '-boost.tsv', '-protect.tsv')) {
+        foreach ($suffix in @('-add.tsv', '-boost.tsv', '-protect.tsv', '-sources.tsv', '.json')) {
             $name = "$pack$suffix"
             $src = Join-Path $packsSrc $name
             if (Test-Path -LiteralPath $src -PathType Leaf) {
@@ -275,17 +289,18 @@ if (-not $SkipBuild) {
     Copy-Item -LiteralPath $sjlxOut -Destination $predSrc -Force
     try {
         Invoke-Checked $evalExe @('predidx', 'build', '--lexicon', $predSrc, '--lm', $bigram, '--out', (Join-Path $dstLex 'predidx-core.sjpi'))
+        Invoke-Checked $evalExe @('packimg', 'build', '--lexicon', $predSrc, '--packs', $dstPacks, '--out', (Join-Path $dstLex 'packs-default.sjpk'))
     } finally {
         if (Test-Path -LiteralPath $predSrc) { Remove-Item -LiteralPath $predSrc -Recurse -Force }
     }
-    Invoke-Checked $evalExe @('lmidx', 'build', '--lm', $bigram, '--out', (Join-Path $dstLm 'bigram.sjli'))
 } else {
     $distData = Join-Path $root 'dist\data'
     $requiredIndexes = @(
         'lexicon\lexicon-core.sjlx',
         'lexicon\english-auto.sjea',
         'lexicon\predidx-core.sjpi',
-        'lm\bigram.sjli'
+        'lexicon\packs-default.sjpk',
+        'models.tsv'
     )
     foreach ($rel in $requiredIndexes) {
         $p = Join-Path $distData $rel
@@ -293,14 +308,19 @@ if (-not $SkipBuild) {
             throw "Missing precompiled index for -SkipBuild: $p (omit -SkipBuild or run scripts\build.ps1 first)"
         }
     }
-    foreach ($dir in @('lexicon', 'lm', 'packs', 'opencc')) {
+    if ((Get-Sha256Lower (Join-Path $distData 'models.tsv')) -ne (Get-Sha256Lower $modelList)) {
+        throw 'Stale dist model manifest; rebuild before using -SkipBuild.'
+    }
+    foreach ($dir in @('lexicon', 'packs', 'opencc')) {
         Copy-Item -LiteralPath (Join-Path $distData $dir) -Destination (Join-Path $dstData $dir) -Recurse -Force
     }
-    foreach ($name in $requiredLm) {
-        $p = Join-Path $dstData "lm\$name"
-        if (-not (Test-Path -LiteralPath $p -PathType Leaf)) {
-            throw "Missing required model file: $p"
-        }
+    $dstLm = Join-Path $dstData 'lm'
+    New-Item -ItemType Directory -Path $dstLm | Out-Null
+    foreach ($line in Get-Content -LiteralPath $modelList) {
+        $name, $want, $description, $tag = $line -split '\t'
+        $src = Join-Path $distData "lm\$name"
+        if ((Get-Sha256Lower $src) -ne $want) { throw "Stale model: $src" }
+        Copy-Item -LiteralPath $src -Destination $dstLm
     }
 }
 
@@ -353,15 +373,6 @@ Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $outP
 Get-ChildItem -LiteralPath (Join-Path $root 'LICENSES') -Force | Where-Object { $_.Name -ne 'upstream-rust' } | ForEach-Object {
     Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $dstLicenses $_.Name) -Recurse -Force
 }
-$colloqAttr = if (Test-Path -LiteralPath (Join-Path $root 'data\lm\colloquial-attribution.tsv') -PathType Leaf) {
-    Join-Path $root 'data\lm\colloquial-attribution.tsv'
-} else {
-    Join-Path $root 'dist\LICENSES\colloquial-attribution.tsv'
-}
-if (-not (Test-Path -LiteralPath $colloqAttr -PathType Leaf)) {
-    throw "Missing colloquial-attribution.tsv (run scripts\fetch-models.ps1 first)"
-}
-Copy-Item -LiteralPath $colloqAttr -Destination (Join-Path $dstLicenses 'colloquial-attribution.tsv') -Force
 
 if ($includeEngine) {
     $engineRunner = @'
@@ -373,7 +384,7 @@ param(
     [string]$Backends = '',
     [ValidateSet('default', 'AVX2', 'default,AVX2')]
     [string]$OneDnnMaxIsa,
-    [string]$Threads = '1,2',
+    [string]$Threads = '',
     [string]$Affinity = '',
     [ValidateSet('chat', 'formal')]
     [string]$Profile = 'chat',
@@ -387,6 +398,7 @@ param(
     [string]$Rerank = 'each',
     [switch]$SkipMicro,
     [switch]$SkipReplay,
+    [switch]$MiniOnly,
     [string]$OutDir = ''
 )
 
@@ -407,6 +419,11 @@ if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
 
 Write-Host "[CHECK] Verifying kit integrity..."
 $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+$compare = $manifest.compare_upstream -and -not $MiniOnly -and -not $SkipReplay
+if (-not $Threads) { $Threads = if ($compare) { '1' } else { '1,2' } }
+if ($compare -and ($Threads -ne '1' -or $Pred -ne 'off')) {
+    throw 'Official comparison requires -Threads 1 and -Pred off. Use -MiniOnly for other settings.'
+}
 $manifestFiles = @($manifest.files)
 foreach ($entry in $manifestFiles) {
     $full = Join-Path $kitRoot ($entry.path -replace '/', '\')
@@ -533,6 +550,12 @@ $argsList = @(
     '--out-dir', $targetOut
 )
 if ($Sentences) { $argsList += @('--sentences', $Sentences) }
+if ($compare) {
+    foreach ($rel in 'v1.3.2\upstream-bench.exe', 'v1.4.0\upstream-bench.exe', 'control-140\upstream-bench.exe') {
+        $argsList += @('--upstream-exe', (Join-Path $kitRoot "upstream\$rel"))
+    }
+    $argsList += @('--upstream-modes', $AssetMode)
+}
 if ($Affinity) { $argsList += @('--affinity', $Affinity) }
 if ($variantsPath) { $argsList += @('--variants', $variantsPath) }
 if ($SkipMicro) { $argsList += '--skip-micro' }
@@ -650,7 +673,12 @@ if (-not $hostSlug) { $hostSlug = 'host' }
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
 $targetOut = if ($OutDir) { [IO.Path]::GetFullPath($OutDir, $PWD.Path) } else { Join-Path $kitRoot "results\typing\${hostSlug}-${stamp}" }
 if (Test-Path -LiteralPath $targetOut) { throw "Use a new output directory: $targetOut" }
-if ($manifest.onednn -eq 'none' -and -not $A) {
+if ($manifest.compare_upstream -and -not $A -and -not $B) {
+    if ($kitRoot -match '[,;]') { throw 'Move this kit to a path without commas or semicolons for typing comparisons.' }
+    $backend = if ($manifest.onednn -eq 'none') { 'rust' } else { 'onednn' }
+    $A = "kit=$kitRoot\upstream\v1.3.2,asset=speed"
+    $B = "kit=$kitRoot\upstream\v1.4.0,asset=speed;backend=$backend,asset=speed,threads=1"
+} elseif ($manifest.onednn -eq 'none' -and -not $A) {
     Write-Host '[PLAN]  No oneDNN in this kit. Using backend=rust for A.'
     $A = 'backend=rust'
 }
@@ -719,7 +747,9 @@ foreach ($bin in @('shanjie-bench.exe', 'bopomola-mini-host.exe', 'bopomola_mini
         $checkFiles.Add($bin)
     }
 }
-foreach ($sub in @('data', 'datasets', 'scripts')) {
+$directories = @('data', 'datasets', 'scripts')
+if ($CompareUpstream) { $directories += 'upstream' }
+foreach ($sub in $directories) {
     $subRoot = (Get-Item -LiteralPath (Join-Path $outPath $sub)).FullName
     Get-ChildItem -LiteralPath $subRoot -Recurse -File | Sort-Object FullName | ForEach-Object {
         $checkFiles.Add($sub + $_.FullName.Substring($subRoot.Length).Replace('\', '/'))
@@ -738,6 +768,7 @@ $fileEntries = foreach ($rel in $checkFiles) {
 $manifestObj = [ordered]@{
     schema_version   = 2
     external         = [bool]$External
+    compare_upstream = [bool]$CompareUpstream
     onednn           = if ($SkipOneDnn) { 'none' } elseif ($benchmarkDll) { 'AVX512' } else { 'product/local' }
     git_rev          = $gitRev
     created_utc      = (Get-Date).ToUniversalTime().ToString('o')

@@ -73,6 +73,7 @@ def describe(run: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         "packs": cfg.get("packs"),
         "prediction": cfg.get("pred"),
         "rerank_mode": cfg.get("rerank_mode"),
+        "uncached control": cfg.get("rerank_cache") is False,
         "interleaved": cfg.get("interleaved"),
         "warmup": cfg.get("warmup_runs"),
         "warmup_keys": cfg.get("warmup_keys"),
@@ -82,17 +83,24 @@ def describe(run: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         "pace": cfg.get("pace"),
         "settings": cfg.get("settings"),
     }
+    if run.get("kind") == "replay":
+        conditions["script rows"] = art.get("script_rows")
+        conditions["key count"] = run.get("metrics", {}).get("key_latency", {}).get("count")
+        conditions["gold characters"] = run.get("accuracy", {}).get("gold_chars")
     return factors, conditions
 
 
-def refusal(a: dict[str, Any], b: dict[str, Any], tested: set[str] | None = None) -> str | None:
+def refusal(
+    a: dict[str, Any], b: dict[str, Any], tested: set[str] | None = None, *, whole_system: bool = False
+) -> str | None:
     """Why no difference may be computed between two runs, or None.
 
     Without `tested`, exactly one factor may differ. With it, only the named factors may.
+    Whole-system comparisons allow different engines to ship different models and data.
     """
     factors_a, cond_a = describe(a)
     factors_b, cond_b = describe(b)
-    if cond_a["script"] is None or cond_b["script"] is None:
+    if not cond_a["script"] or not cond_b["script"]:
         return "no shared typing script"
     if a.get("kind") in ("typing_session", "replay") and b.get("kind") == a["kind"]:
         for doc in (a, b):
@@ -101,12 +109,16 @@ def refusal(a: dict[str, Any], b: dict[str, Any], tested: set[str] | None = None
                 return "missing build or model identity"
             if doc["config"].get("backend") == "onednn" and not art.get("dnnl_sha256"):
                 return "missing oneDNN DLL identity"
+        x, y = a["artifacts"], b["artifacts"]
+        if not x.get("data_sha256") or not y.get("data_sha256"):
+            return "missing benchmark data identity; rerun with the current kit"
+        if whole_system and factors_a["engine"] != factors_b["engine"]:
+            del cond_a["model"], cond_b["model"]
+        elif cond_a["model"] != cond_b["model"]:
+            return "different model"
+        elif x["data_sha256"] != y["data_sha256"] or x.get("lexicon_sha256") != y.get("lexicon_sha256"):
+            return "different benchmark data"
         if not factors_a["engine"] and not factors_b["engine"]:
-            x, y = a["artifacts"], b["artifacts"]
-            if not x.get("data_sha256") or not y.get("data_sha256"):
-                return "missing benchmark data identity; rerun with the current kit"
-            if x["data_sha256"] != y["data_sha256"] or x.get("lexicon_sha256") != y.get("lexicon_sha256"):
-                return "different benchmark data"
             if all((r["config"].get("backend") or r["config"].get("requested_backend")) == "onednn" for r in (a, b)):
                 if not x.get("dnnl_sha256") or x["dnnl_sha256"] != y.get("dnnl_sha256"):
                     return "different or missing oneDNN DLL"

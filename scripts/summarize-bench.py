@@ -7,6 +7,7 @@ import argparse
 import csv
 import json
 import math
+import statistics
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -85,8 +86,13 @@ def load_records(
             value = metrics[key]["median"]
             if value is None or not math.isfinite(value) or value < 0:
                 raise SystemExit(f"{source}: unavailable or invalid {key}")
-            if not metrics[key]["passes"] or len(metrics[key]["passes"]) != r["config"]["measured_runs"]:
+            passes = metrics[key]["passes"]
+            if not passes or len(passes) != r["config"]["measured_runs"]:
                 raise SystemExit(f"{source}: incomplete measurement of {key}")
+            if any(v is None or not math.isfinite(v) or v < 0 for v in passes) or not math.isclose(
+                value, statistics.median(passes), abs_tol=1e-6
+            ):
+                raise SystemExit(f"{source}: inconsistent measurement of {key}")
     return list(hosts.values()), micro_runs, replay_runs, live_runs
 
 
@@ -101,7 +107,7 @@ def replay_context(run: dict[str, Any]) -> tuple[Any, ...]:
         art["dataset_name"],
         art["script_sha256"],
         art["script_rows"],
-        cfg["rerank_mode"],
+        cfg["rerank_mode"] + (" (uncached)" if cfg.get("rerank_cache") is False else ""),
         cfg["profile"],
         cfg["pred"],
         cfg["packs"],
@@ -154,9 +160,10 @@ def percent(value: Any) -> str:
 
 def check_artifact_consistency(replay_runs: list[dict[str, Any]], micro_runs: list[dict[str, Any]]) -> list[str]:
     warnings: list[str] = []
+    mini = [r for r in replay_runs if not r["config"].get("engine")]
     tl_hashes = {
         r.get("artifacts", {}).get("tinylm_sha256")
-        for r in (replay_runs + micro_runs)
+        for r in (mini + micro_runs)
         if r.get("artifacts", {}).get("tinylm_sha256")
     }
     if len(tl_hashes) > 1:
@@ -164,7 +171,7 @@ def check_artifact_consistency(replay_runs: list[dict[str, Any]], micro_runs: li
 
     bg_hashes = {
         r.get("artifacts", {}).get("bigram_sha256")
-        for r in replay_runs
+        for r in mini
         if r.get("artifacts", {}).get("bigram_sha256")
     }
     if len(bg_hashes) > 1:
@@ -206,50 +213,121 @@ def text_differences(base: dict[str, Any], run: dict[str, Any]) -> str:
     return f"{len(rows)} (+{gained} / -{lost})"
 
 
+def validate_upstream_row(run: dict[str, Any]) -> None:
+    label = f"{run_label(run['host'])}: {method_label(run['config'])}"
+    if why := refusal(run, run):
+        raise SystemExit(f"{label}: {why}")
+    if run["config"].get("engine") and not run["artifacts"].get("lexicon_sha256"):
+        raise SystemExit(f"{label}: missing upstream lexicon identity")
+    metrics = run["metrics"]
+    if total_ms(run, "wall_ms") <= 0 or not metrics["rerank_latency"]["count"] or not metrics["key_latency"]["count"]:
+        raise SystemExit(f"{label}: empty replay")
+    rows = run["artifacts"]["script_rows"]
+    scores = run["accuracy"]
+    if (
+        rows <= 0 or scores["rows"] != rows or len(scores["commit_ids"]) != rows
+        or len(scores["exact_rows"]) != rows or any(v not in (0, 1) for v in scores["exact_rows"])
+        or sum(scores["exact_rows"]) != scores["exact_matches"]
+        or not math.isclose(scores["exact_rate"], scores["exact_matches"] / rows, abs_tol=1e-6)
+        or scores["gold_chars"] <= 0 or scores["char_errors"] < 0
+        or not math.isclose(scores["cer"], scores["char_errors"] / scores["gold_chars"], abs_tol=1e-6)
+    ):
+        raise SystemExit(f"{label}: inconsistent replay accuracy")
+
+
 def upstream_section(replay_runs: list[dict[str, Any]]) -> list[str]:
     grouped: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
     for r in replay_runs:
         grouped[(run_label(r["host"]), r["config"]["affinity"]["spec"], *replay_context(r))].append(r)
     lines = ["## 8. Upstream Comparison", ""]
     lines.append(
-        "Each engine uses its own data. Ratios read `total / median per job`, and below 1 is faster than upstream. "
-        "`Different Text` counts the sentences committed differently from the first upstream row, with how many of them "
-        "only this run (+) or only upstream (-) got right. An upstream row listed twice shows the noise."
+        "Whole-system wall time covers one replay pass (keys, synchronous reranking and applying results), "
+        "excluding load. Times are medians across passes; ms/sentence divides pass wall time by sentence count. "
+        "Build and data IDs are SHA-256 prefixes. Gold Exact and CER use strict committed text."
     )
     lines.append("")
+    lines.append(
+        "Wall speedup = same-mode baseline / row (>1 is faster). Engines may use different models, lexicons, "
+        "thread counts and numbers of jobs, so this is not an isolated code speedup. "
+        "Paired rerank times require matching models, data and job positions, not verified candidate equality "
+        "across engines. They show row / baseline (total / median per job, <1 is faster). Different Text counts changed sentences "
+        "(+ only the row got right / - only the baseline got right). Repeats use the first run as baseline."
+    )
+    lines.append("")
+    identities = {}
     for (cpu, affinity, *context), runs in sorted(grouped.items()):
         upstream = [r for r in runs if r["config"].get("engine")]
         if not upstream:
             continue
-        bases = list({r["config"]["asset_mode"]: r for r in reversed(upstream)}.values())[::-1]
+        bases = {}
+        for r in runs:
+            validate_upstream_row(r)
+            cfg, art = r["config"], r["artifacts"]
+            version = cfg.get("engine")
+            identity = tuple(art.get(f"{k}_sha256") for k in ("build", "data", "tinylm", "bigram", "lexicon"))
+            key = (r["host"]["run_source"], version or art["build_sha256"])
+            if identities.setdefault(key, identity) != identity:
+                raise SystemExit(f"{cpu}: mixed builds or data for {version or 'Mini'}")
+            if version:
+                bases.setdefault((version, cfg["asset_mode"]), r)
         lines.append(f"### {cpu}, affinity=`{affinity}`, {replay_context_label(tuple(context))}")
         lines.append("")
-        text = ["Engine", "Mode"]
-        numbers = ["T", "Jobs", "Rerank Total (ms)", "CV%"]
-        numbers += [f"vs upstream {b['config']['asset_mode']}" for b in bases]
-        numbers += ["Rerank Mean (ms)", "Rerank p50 / p90 / p95 (ms)", ">=100ms", "Key Total (ms)", "Pass CPU (ms)"]
-        numbers += ["Load (ms)", "Peak Priv (MiB)", "WS / Peak WS (MiB)", "Gold Exact", "Different Text"]
+        text = ["Engine", "Mode", "Build / Data"]
+        numbers = ["T", "Jobs", "Pass Wall (ms)", "Wall CV%", "ms/sentence", "Pass CPU (ms)", "Gold Exact", "Gold CER"]
+        numbers += ["Key Total (ms)", "Rerank Total (ms)", "Rerank CV%", "Rerank Mean (ms)", "Rerank p50 / p90 / p95 / p99 (ms)", "Key p95 / p99 (ms)"]
+        numbers += [">=100ms", "Load (ms)", "Peak Priv (MiB)", "WS / Peak WS (MiB)"]
         lines.append("| " + " | ".join([*text, *numbers]) + " |")
         lines.append("|" + "---|" * len(text) + "---:|" * len(numbers))
-        for r in upstream + sorted((r for r in runs if r not in upstream), key=total_ms, reverse=True):
+        comparisons = []
+        mini = [r for r in runs if not r["config"].get("engine")]
+        for r in upstream + sorted(mini, key=lambda r: total_ms(r, "wall_ms")):
             cfg, m, lat = r["config"], r["metrics"], r["metrics"]["rerank_latency"]
-            row = [f"`{method_label(cfg)}`", cfg["asset_mode"], cfg["threads"], lat["count"]]
-            row += [f"{total_ms(r):.0f}", f"{m['rerank_total_ms']['cv_pct']:.1f}%"]
-            row += [ratio_cell(b, r, {"engine", "asset_mode", "threads"}) for b in bases]
-            row += [
-                f"{mean_rerank_ms(r):.2f}" if lat["count"] else "-",
-                " / ".join(fmt_ms_us(lat[k]) for k in ("p50_us", "p90_us", "p95_us")),
+            art, scores = r["artifacts"], r["accuracy"]
+            wall = total_ms(r, "wall_ms")
+            name = cfg.get("engine") or f"Mini {method_label(cfg)}"
+            mode = cfg["asset_mode"]
+            row = [
+                f"`{name}`",
+                mode,
+                f"`{art['build_sha256'][:12]}` / `{art['data_sha256'][:12]}`",
+                cfg["threads"],
+                lat["count"],
+                f"{wall:.2f}",
+                f"{m['wall_ms']['cv_pct']:.1f}%",
+                f"{wall / scores['rows']:.3f}",
+                f"{total_ms(r, 'cpu_ms'):.2f}",
+                f"{percent(scores['exact_rate'])} ({scores['exact_matches']}/{scores['rows']})",
+                percent(scores["cer"]),
+                f"{total_ms(r, 'key_total_ms'):.2f}",
+                f"{total_ms(r):.2f}",
+                f"{m['rerank_total_ms']['cv_pct']:.1f}%",
+                f"{mean_rerank_ms(r):.2f}",
+                " / ".join(fmt_ms_us(lat.get(k)) for k in ("p50_us", "p90_us", "p95_us", "p99_us")),
+                fmt_pair_ms_us(m["key_latency"], "p95_us", "p99_us"),
                 fmt_over_100ms(m["rerank_over_100ms"], lat["count"]),
-                f"{total_ms(r, 'key_total_ms'):.0f}",
-                f"{total_ms(r, 'cpu_ms'):.0f}",
                 f"{m['load_ms']:.0f}",
                 f"{mib(m['mem_peak']['peak_private_bytes']):.1f}",
                 f"{mib(m['mem_peak']['working_set_bytes']):.1f} / {mib(m['mem_peak']['peak_working_set_bytes']):.1f}",
-                f"{r['accuracy']['exact_matches']}/{r['accuracy']['rows']}",
-                text_differences(upstream[0], r),
             ]
             lines.append("| " + " | ".join(str(v) for v in row) + " |")
+            for (version, base_mode), base in bases.items():
+                if base_mode != mode or base is r:
+                    continue
+                head = f"| `{name}` {cfg['threads']}T [{art['build_sha256'][:12]}] | {mode} | `{version}` |"
+                tested = {"engine", "threads"}
+                if why := refusal(base, r, tested, whole_system=True):
+                    comparisons.append(f"{head} n/a: {why} | - | - |")
+                    continue
+                speedup = total_ms(base, "wall_ms") / wall
+                comparisons.append(
+                    f"{head} {speedup:.3f}× | {text_differences(base, r)} | {ratio_cell(base, r, tested)} |"
+                )
         lines.append("")
+        if comparisons:
+            lines.append("| Engine | Mode | Baseline | Wall speedup | Different Text | Paired Rerank Time |")
+            lines.append("|---|---|---|---:|---:|---:|")
+            lines.extend(comparisons)
+            lines.append("")
     return lines
 
 
@@ -339,7 +417,7 @@ def build_markdown(
             if len(builds) > 1:
                 numbers += ["Build", f"vs build {builds[0][:8]}"]
             numbers += ["Pass CPU (ms)", "Pass Wall (ms)", "Cores Used", "Peak Priv / WS (MiB)", "Trim Priv (MiB)"]
-            numbers += ["Rerank Mean (ms)", "Rerank p50 / p90 / p95 (ms)", ">=100ms", "Key Total (ms)", "Load (ms)"]
+            numbers += ["Rerank Mean (ms)", "Rerank p50 / p90 / p95 / p99 (ms)", "Key p95 / p99 (ms)", ">=100ms", "Key Total (ms)", "Load (ms)"]
             lines.append("| " + " | ".join([*text, *numbers, "Reference Check (max \\|ΔLL\\|)"]) + " |")
             lines.append("|" + "---|" * len(text) + "---:|" * len(numbers) + "---|")
             for r in sorted(runs, key=lambda r: (*place(r), *setup(r), total_ms(r))):
@@ -379,7 +457,8 @@ def build_markdown(
                     f"{mib(m['mem_peak']['peak_private_bytes']):.1f} / {mib(m['mem_peak']['peak_working_set_bytes']):.1f}",
                     f"{mib(m['mem_after_trim']['private_bytes']):.1f}",
                     f"{mean_rerank_ms(r):.2f}" if lat["count"] else "-",
-                    " / ".join(fmt_ms_us(lat[k]) for k in ("p50_us", "p90_us", "p95_us")),
+                    " / ".join(fmt_ms_us(lat.get(k)) for k in ("p50_us", "p90_us", "p95_us", "p99_us")),
+                    fmt_pair_ms_us(m["key_latency"], "p95_us", "p99_us"),
                     fmt_over_100ms(m["rerank_over_100ms"], lat["count"]),
                     f"{total_ms(r, 'key_total_ms'):.0f}",
                     f"{m['load_ms']:.0f}",
@@ -598,6 +677,9 @@ def write_csv(path: Path, replay_runs: list[dict[str, Any]]) -> None:
     fields = [
         "run",
         "data_sha256",
+        "tinylm_sha256",
+        "bigram_sha256",
+        "lexicon_sha256",
         "dnnl_sha256",
         "cpu_brand",
         "cpu_slug",
@@ -610,6 +692,7 @@ def write_csv(path: Path, replay_runs: list[dict[str, Any]]) -> None:
         "learning",
         "sentences",
         "rerank_mode",
+        "rerank_cache",
         "profile",
         "pred",
         "asset_mode",
@@ -625,10 +708,15 @@ def write_csv(path: Path, replay_runs: list[dict[str, Any]]) -> None:
         "rerank_mean_ms",
         "pass_cpu_ms",
         "pass_wall_ms",
+        "pass_wall_cv_pct",
+        "wall_ms_per_sentence",
         "key_total_ms",
         "rerank_p50_ms",
         "rerank_p90_ms",
         "rerank_p95_ms",
+        "rerank_p99_ms",
+        "key_p95_ms",
+        "key_p99_ms",
         "rerank_over_100ms",
         "rerank_over_100ms_rate",
         "peak_private_mib",
@@ -664,6 +752,9 @@ def write_csv(path: Path, replay_runs: list[dict[str, Any]]) -> None:
                 {
                     "run": h["run_source"],
                     "data_sha256": art.get("data_sha256"),
+                    "tinylm_sha256": art.get("tinylm_sha256"),
+                    "bigram_sha256": art.get("bigram_sha256"),
+                    "lexicon_sha256": art.get("lexicon_sha256"),
                     "dnnl_sha256": art.get("dnnl_sha256"),
                     "cpu_brand": h.get("cpu_brand", ""),
                     "cpu_slug": h.get("cpu_slug", ""),
@@ -676,6 +767,7 @@ def write_csv(path: Path, replay_runs: list[dict[str, Any]]) -> None:
                     "learning": cfg.get("learning", ""),
                     "sentences": art["script_rows"],
                     "rerank_mode": cfg["rerank_mode"],
+                    "rerank_cache": cfg.get("rerank_cache", ""),
                     "profile": cfg.get("profile", ""),
                     "pred": cfg.get("pred", ""),
                     "asset_mode": cfg.get("asset_mode", ""),
@@ -691,8 +783,15 @@ def write_csv(path: Path, replay_runs: list[dict[str, Any]]) -> None:
                     "rerank_mean_ms": f"{mean_rerank_ms(r):.3f}" if m["rerank_latency"]["count"] else "",
                     "pass_cpu_ms": f"{total_ms(r, 'cpu_ms'):.3f}",
                     "pass_wall_ms": f"{total_ms(r, 'wall_ms'):.3f}",
+                    "pass_wall_cv_pct": f"{m['wall_ms']['cv_pct']:.2f}",
+                    "wall_ms_per_sentence": f"{total_ms(r, 'wall_ms') / art['script_rows']:.3f}",
                     "key_total_ms": f"{total_ms(r, 'key_total_ms'):.3f}",
-                    **{f"rerank_{p}_ms": f"{m['rerank_latency'][f'{p}_us'] / 1000:.3f}" for p in ("p50", "p90", "p95")},
+                    **{
+                        f"{stage}_{p}_ms": f"{bucket[p + '_us'] / 1000:.3f}"
+                        for stage, bucket in (("rerank", m["rerank_latency"]), ("key", m["key_latency"]))
+                        for p in ("p50", "p90", "p95", "p99")
+                        if (stage == "rerank" or p in ("p95", "p99")) and p + "_us" in bucket
+                    },
                     "rerank_over_100ms": m["rerank_over_100ms"],
                     "rerank_over_100ms_rate": m["rerank_over_100ms_rate"],
                     "peak_private_mib": f"{mib(m.get('mem_peak', {}).get('peak_private_bytes')):.2f}",

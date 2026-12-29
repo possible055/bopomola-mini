@@ -3,6 +3,7 @@ use super::mask::{
     CapMask, PartBits, PredExcl, WordFlags, bit, capped_score, capping_words, col, desc, forced_words, generated_words,
     variant_limit,
 };
+use super::one_syllable::OneSyllable;
 use super::weights::{Demote, WORD_BOOST, WordBoost};
 use crate::Lexicon;
 use crate::learn::is_han;
@@ -40,6 +41,8 @@ pub struct CappedLexicon {
     /// The reading term (docs/spec/decoder.md §5, `with_reading`): while `reading_active` the decoder adds it to the path score of every
     /// single-character word that learning did not lift. `None` for a lexicon built without it (unit tests, `CappedLexicon::new`), whose arithmetic is then untouched.
     pub(in crate::lm) reading: Option<Arc<crate::reading::ReadingDecode>>,
+    pub(crate) v2: bool,
+    pub(super) one_syllable: Option<OneSyllable>,
     /// Evaluation switch (`set_reading_active`, `Engine::set_reading_decode`, the CLIs' `--no-reading-decode`): off, the decoder ignores `reading`.
     /// Atomic because the capped lexicon is shared (`Arc`) and the switch is flipped on a loaded model.
     pub(in crate::lm) reading_active: std::sync::atomic::AtomicBool,
@@ -54,12 +57,21 @@ pub struct CappedLexicon {
 }
 
 impl CappedLexicon {
+    pub(in crate::lm) fn per_key(&self, len: usize) -> usize {
+        if self.v2 && len == 1 { 20 } else { crate::PER_KEY }
+    }
+
+    pub(crate) fn learn_eps(&self) -> f64 {
+        if self.v2 { 10.0 } else { crate::lm::LEARN_EPS }
+    }
+
     /// Gives the decoder the reading term (docs/spec/decoder.md §5): `rd` is built by `engine::load_reading_decode` from this lexicon's
     /// merged `Lexicon` and the data directory, the one function the engine, the evaluation CLI and the replay all call. It is active from here
     /// (`set_reading_active` switches it).
     /// `rd` is shared, not copied: an engine built from another's loaded parts reuses the same table (`Engine::new_shared`).
     pub fn with_reading(mut self, rd: impl Into<Arc<crate::reading::ReadingDecode>>) -> CappedLexicon {
         self.reading = Some(rd.into());
+        self.one_syllable = None;
         self
     }
 
@@ -271,6 +283,8 @@ impl CappedLexicon {
             core: Arc::new(core),
             layer: CappedLayer::default(),
             reading: None,
+            v2: lm.embedded_index(),
+            one_syllable: None,
             reading_active: std::sync::atomic::AtomicBool::new(true),
             boost: None,
             boost_on: std::sync::atomic::AtomicBool::new(true),
@@ -348,6 +362,8 @@ impl CappedLexicon {
             layer,
             packs,
             reading: None,
+            v2: lm.embedded_index(),
+            one_syllable: None,
             reading_active: std::sync::atomic::AtomicBool::new(true),
             boost: None,
             boost_on: std::sync::atomic::AtomicBool::new(true),

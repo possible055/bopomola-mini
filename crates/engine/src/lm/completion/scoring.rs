@@ -1,5 +1,5 @@
 use crate::lm::decode::{TonelessItem, TonelessScore, TonelessScoreCfg, TonelessScoreEnv, history};
-use crate::lm::{CappedLexicon, Ctx, Lm, Profile, Scoring, pow10, word_term};
+use crate::lm::{CappedLexicon, Ctx, Lm, Profile, Scoring, pow10};
 use crate::trigram::{TriCtx, TriMemo};
 use std::collections::HashMap;
 
@@ -75,7 +75,7 @@ impl<'a> FlypyCompEnv<'a> {
                 (Some(rd), 1) => rd.term(base, &d.reading[0], d.word),
                 _ => 0.0,
             };
-            running += word_term(lam, prob, d.lp) - d.delta + rd_term;
+            running += lm.decode_word_term(lam, prob, d.lp) - d.delta + rd_term;
             prev_id = last_id;
             last_id = wid;
             cur_ctx = lm.ctx_of(last_id);
@@ -205,7 +205,8 @@ impl<'a> FlypyCompEnv<'a> {
             (Some(rd), 1) => rd.term(self.base, &r_next[0], w_next),
             _ => 0.0,
         };
-        let total_score = self.decoded_prefix_score + word_term(self.scoring.lam, prob, lp) - d + rd_term;
+        let total_score =
+            self.decoded_prefix_score + self.lm.decode_word_term(self.scoring.lam, prob, lp) - d + rd_term;
         let full_word = format!("{}{w_next}", self.decoded_text);
         let mut full_reading: Vec<String> = self.decoded.iter().flat_map(|x| x.reading.iter().cloned()).collect();
         full_reading.extend(r_next.iter().cloned());

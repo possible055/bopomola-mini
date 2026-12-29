@@ -10,6 +10,7 @@ use std::sync::{Arc, OnceLock};
 /// (it holds a pack row, or a core entry there has the string of a pack word, which the cap then treats differently) is kept whole here, sorted as
 /// the lexicon built from one text sorts it. Nothing in the core is copied but the entries of those readings. The evaluation CLI's
 /// `--extra-overlay` rows join the packs' rows here.
+#[derive(PartialEq)]
 pub(crate) struct Layer {
     /// The syllables only the packs have (ids continue the core's `syl_names`; the colloquial syllables of the core are a separate number
     /// space, `Core::colloq_syls`), and every syllable name (the core's, then these) when there is one.
@@ -56,7 +57,7 @@ pub(crate) const ROW_EXEMPT: u8 = 1;
 pub(crate) const ROW_FORCED: u8 = 2;
 pub(crate) const ROW_PACK: u8 = 4;
 
-const FILTER_BITS: usize = 1 << 19;
+pub(super) const FILTER_BITS: usize = 1 << 19;
 
 /// FNV-1a over the syllable ids, folded to `FILTER_BITS`.
 pub(crate) fn key_hash(ids: &[u32]) -> usize {

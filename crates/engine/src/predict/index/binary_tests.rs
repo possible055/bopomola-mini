@@ -1,4 +1,5 @@
 use super::binary::*;
+use super::order;
 use crate::lm::{CAPPED_ENT_BYTES, CappedCore, CappedEnts, CappedLexicon, Lm};
 use crate::predict::{ENT_BYTES, Ent, Ents, IndexCore, Mode, Prefixes, U32s, compat_words, predict, units_of};
 use crate::storage::sha256::sha256;
@@ -177,6 +178,7 @@ struct Parts {
     tail_pos: Vec<u32>,
     capped: Vec<crate::Ent>,
     bits: Vec<u64>,
+    order: order::Sections,
 }
 
 impl Parts {
@@ -191,6 +193,7 @@ impl Parts {
             tail_pos: Vec::new(),
             capped: capped.to_vec(0..capped.len()),
             bits: bits.to_vec(),
+            order: idx.sections(),
         }
     }
     fn image(&self, bind: &Bind) -> Vec<u8> {
@@ -206,8 +209,8 @@ impl Parts {
             &Ents::Built(self.ents.clone()),
             &U32s::Built(self.rd.clone()),
             &Prefixes { chars: U32s::Built(chars), tab: U32s::Built(tab), pos: U32s::Built(pos) },
-            &CappedEnts::Built(self.capped.clone()),
-            &self.bits,
+            (&CappedEnts::Built(self.capped.clone()), &self.bits),
+            &self.order,
             bind,
             TOOL_FIXED,
         )
@@ -298,6 +301,20 @@ fn the_small_index_round_trips_and_a_mapped_file_reads_like_the_built_one() {
         "serialize(load(f)) == f"
     );
     assert_eq!(p.image(&Bind::of(&t.base, &t.lm)), t.image, "the tables written from the heap are the same bytes");
+    let reference =
+        CappedLexicon::layered(t.base.clone(), Arc::new(capped_of(&t.base, &t.dir, &t.lm)), &t.lm, None).unwrap();
+    let reference = reference.predict_index(&t.lm);
+    let mapped =
+        CappedLexicon::layered(t.base.clone(), Arc::new(t.load(t.image.clone()).unwrap()), &t.lm, None).unwrap();
+    let mapped = mapped.predict_index(&t.lm);
+    for keys in ["ㄅ", "ㄅㄚ ", "ㄅㄚ ㄇ", "ㄇㄚ˙", "ㄉㄚˇ", "ㄉㄚˇㄅ", "ㄅㄇ"] {
+        let units = units_of(keys);
+        for mode in [Mode::P, Mode::PA, Mode::PT] {
+            let row = |index| predict(index, &t.lm, 0.5, "<s>", &units, mode, 10);
+            assert_eq!(row(mapped), row(reference));
+        }
+        assert_eq!(compat_words(mapped, &units), compat_words(reference, &units));
+    }
     queries(&t, loaded);
 
     // From a file, through the engine's own entry: mapped, a view as long as the section.
@@ -402,6 +419,15 @@ fn container_hash_and_binding_cases() {
     assert_eq!(t.raw(|b| b[LEX_HASH_AT..LEX_HASH_AT + 32].fill(0)), Some(E::ZeroLexHash));
     assert_eq!(t.raw(|b| b[LEX_HASH_AT] ^= 1), Some(E::LexHash));
     assert_eq!(t.raw(|b| b[LM_HASH_AT + 31] ^= 1), Some(E::LmHash));
+    assert_eq!(t.raw(|b| b[KN_HASH_AT] ^= 1), Some(E::KnHash));
+    assert_eq!(t.raw(|b| b[CLASS_HASH_AT] ^= 1), Some(E::ClassHash));
+    assert_eq!(t.raw(|b| b[PARAMS_AT + 31] ^= 1), Some(E::Params));
+    assert_eq!(t.case(|p| put32(&mut p.order[order::RX], 0, u32::MAX)), Some(E::ReadingOrder));
+    assert_eq!(t.case(|p| p.order[order::MODEL].fill(0)), Some(E::Lookup));
+    assert_eq!(t.case(|p| p.order[order::WORD].fill(0)), Some(E::Lookup));
+    assert_eq!(t.case(|p| put32(&mut p.order[order::CHAIN], 4, 0)), Some(E::WordChain));
+    assert_eq!(t.case(|p| put64(&mut p.order[order::HEAD], 8, f64::NAN.to_bits())), Some(E::Sums));
+    assert_eq!(t.case(|p| put32(&mut p.order[order::OFF], 4, 1)), Some(E::Sums));
     // The header's hash of the capping bits is what the builder's capped core says, and nothing is held against it any more (version 1
     // compared it with the capped core the caller had built from this run's overlay files; now the capped core is the file's own, its bits
     // a section under the content hash): a file with another value there loads, to the same capped core.

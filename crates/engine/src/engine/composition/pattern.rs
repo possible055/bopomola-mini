@@ -3,7 +3,7 @@ use crate::colloquial;
 use crate::engine::jobs::text_of;
 use crate::engine::{Engine, EngineError, Output, PatternPath, PatternWord};
 use crate::learn::{Level, context_key, record_key};
-use crate::lm::{End, LEARN_EPS, Learn, PATTERN_READINGS, Profile, Sinit, decode_segment_pattern_flagged, history};
+use crate::lm::{End, Learn, PATTERN_READINGS, Profile, Sinit, decode_segment_pattern_flagged, history};
 use crate::tinylm::{Learning, TOPK};
 use crate::trigram::TriMemo;
 use std::collections::HashMap;
@@ -241,7 +241,7 @@ impl Engine {
                     let key: Vec<String> = base.key_of(r).iter().map(|id| syl_names[id as usize].clone()).collect();
                     if l.has_reading(&key) {
                         let (lv, ws) = l.lookup(ck, &key, today);
-                        let eps = if lv == Level::Global { self.eps_global } else { LEARN_EPS };
+                        let eps = if lv == Level::Global { self.eps_global } else { st.capped.learn_eps() };
                         (eps, ws)
                     } else {
                         (0.0, Vec::new())
@@ -329,11 +329,7 @@ impl Engine {
             })
             .collect();
         let words: Vec<Vec<&str>> = owned.iter().map(|ws| ws.iter().map(String::as_str).collect()).collect();
-        let broken = self
-            .lm
-            .as_ref()
-            .map(|st| crate::tinylm::broken_curated_counts(&words, |w| st.capped.is_curated(w)))
-            .unwrap_or_default();
+        let broken = self.lm.as_ref().map(|st| st.capped.broken_curated_counts(&words)).unwrap_or_default();
         let picked = match colloquial {
             Some(co) => model.rerank_colloquial_with_broken(
                 &ng,
@@ -392,6 +388,15 @@ impl Engine {
         let mut total = 0.0;
         let (mut any, mut open) = (false, false);
         let mut at = 0;
+        let mut stretch_start = Some(0);
+        let eos_term = |memo: &mut TriMemo, u, v, start: Option<usize>, end: usize| {
+            let mixed = start.is_some_and(|a| {
+                a < end
+                    && end <= self.syls.len()
+                    && self.mixed.as_deref().is_some_and(|t| !self.mixed_edges(t, &st.capped, a, end).is_empty())
+            });
+            if mixed { st.lm.decode_eos3_mixed_in(memo, cfg, u, v) } else { st.lm.decode_eos3_in(memo, cfg, u, v) }
+        };
         // (b') whether the stretch started from an unknown u, and how many decoded words it holds so far; a one-word stretch of that kind closes
         // with u unknown.
         let (mut unknown, mut count) = (before.is_none(), 0usize);
@@ -399,19 +404,18 @@ impl Engine {
             if unknown && count == 1 { None } else { before }
         }
         for PathWord { word: w, lp, sinit, is_punct, delta, syllables: n, mixed } in &self.path {
-            if cut == Some(at) {
+            if cut == Some(at) || *is_punct {
                 if open {
-                    total += st.lm.eos3_in(&mut memo, cfg, close_u(before, unknown, count).and_then(id), id(prev));
+                    total +=
+                        eos_term(&mut memo, close_u(before, unknown, count).and_then(id), id(prev), stretch_start, at);
                 }
                 (before, prev, open, unknown, count) = (Some("<s>"), "<s>", false, false, 0);
-            }
-            if *is_punct {
-                at += 1;
-                if open {
-                    total += st.lm.eos3_in(&mut memo, cfg, close_u(before, unknown, count).and_then(id), id(prev));
+                if *is_punct {
+                    at += 1;
+                    stretch_start = Some(at);
+                    continue;
                 }
-                (before, prev, open, unknown, count) = (Some("<s>"), "<s>", false, false, 0);
-                continue;
+                stretch_start = None;
             }
             let n = *n;
             // docs/spec/decoder.md §3.3 (the learned-boost exception): a word the learner boosted (lp above its best capped lp under its reading, the test of
@@ -430,19 +434,22 @@ impl Engine {
             total += if *mixed {
                 *lp + delta // docs/spec/decoder.md §4.7: the edge's whole score (its delta is 0)
             } else if learned {
-                st.lm.word_learned_by_id(cfg.lam, id(prev), id(w), *lp)
+                st.lm.decode_word_learned_by_id(cfg.lam, id(prev), id(w), *lp)
             } else {
-                st.lm.word3_in(&mut memo, cfg, u.and_then(id), id(prev), id(w), *lp)
+                st.lm.decode_word3_in(&mut memo, cfg, u.and_then(id), id(prev), id(w), *lp)
             } - delta;
             // The stretch after a fixed word starts from (unknown, that word); inside a stretch the history is the last two words.
             before = if fixed_here { None } else { Some(prev) };
             (unknown, count) = if fixed_here { (true, 0) } else { (unknown, count + 1) };
             at += n;
+            if fixed_here {
+                stretch_start = Some(at);
+            }
             (prev, any, open) = (w, true, true);
         }
         any.then(|| {
             if open {
-                total + st.lm.eos3_in(&mut memo, cfg, close_u(before, unknown, count).and_then(id), id(prev))
+                total + eos_term(&mut memo, close_u(before, unknown, count).and_then(id), id(prev), stretch_start, at)
             } else {
                 total
             }

@@ -22,6 +22,13 @@ pub(crate) use rerank::fused_scores_and_eligible;
 pub use rerank::{GAMMA_SPLIT, Learning, broken_curated_counts, manual_mask, pick, pick_masked, pick_masked_penalized};
 pub use trace::TinyLmTraceStats;
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RerankContext {
+    pub(crate) epoch: Option<u64>,
+    pub(crate) stretch: Option<(usize, usize)>,
+    pub(crate) omit_eos: bool,
+}
+
 use std::fmt;
 use std::sync::Arc;
 
@@ -63,6 +70,12 @@ pub(in crate::tinylm) const VERSION_V5: u32 = 5;
 pub(in crate::tinylm) const MAGIC_V6: &[u8; 8] = b"SJTL0006";
 pub(in crate::tinylm) const HEADER_V6: usize = 256;
 pub(in crate::tinylm) const VERSION_V6: u32 = 6;
+/// Version 7 shares version 6's header and adds `[EOS]` with `flags = 3`; [SEP] is id V - 2 and [EOS] is id V - 1.
+pub(in crate::tinylm) const MAGIC_V7: &[u8; 8] = b"SJTL0007";
+pub(in crate::tinylm) const HEADER_V7: usize = HEADER_V6;
+pub(in crate::tinylm) const VERSION_V7: u32 = 7;
+pub(in crate::tinylm) const FLAG_SEP: u32 = 1;
+pub(in crate::tinylm) const FLAG_EOS: u32 = 2;
 /// The boundary of a key string (`TinyLm::key_for_len`): U+0000 stands for [SEP]; every other non-Han character is merged into it first.
 pub(in crate::tinylm) const SEP_CHAR: char = '\0';
 /// docs/spec/semantic-rerank.md §2.1: a guard on delta, far above the S7e grid (at most 4).
@@ -97,7 +110,7 @@ pub(in crate::tinylm) const LN10: f64 = std::f64::consts::LN_10;
 pub enum TinyLmError {
     Io,
     Format,
-    /// The candidate alone does not fit the context (`ctx - 1` characters after [BOS]).
+    /// The candidate and required special tokens do not fit the context.
     TooLong,
     /// `load_paired`: the file was tuned with another n-gram model (its recorded SHA-256 differs).
     OtherNgram,

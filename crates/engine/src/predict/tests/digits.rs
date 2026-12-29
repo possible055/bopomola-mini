@@ -155,7 +155,7 @@ mod lpz_tests {
         let e = env();
         let idx = capped.predict_index(&e.lm);
         let (legal, words) = (capped.legal(&e.lm), idx.digit_words_shared(&e.table.all_words()));
-        let sums = DigitSums::build(&e.table, idx, &words);
+        let sums = DigitSums::build(&e.table, idx, &words, &e.lm);
         f(&Scorer { table: &e.table, lm: &e.lm, idx, legal: &legal, sums: &sums, cfg: e.lm.scoring(profile) }, idx)
     }
 
@@ -323,6 +323,14 @@ mod lpz_tests {
                     } else {
                         p2[..1].to_vec()
                     };
+                    if c == "<s>" {
+                        for digit in [false, true] {
+                            for p in [p1.as_slice(), p2.as_slice()] {
+                                let walk = sc.split_total(sc.split_find(c, digit, p, None));
+                                assert_eq!(sc.lp_z(c, digit, &unit(p)).to_bits(), walk.to_bits());
+                            }
+                        }
+                    }
                     let mut r = PlainReuse::default();
                     // p1 builds the list (or has no words and builds nothing); p2 walks it when it can.
                     assert!(!same_both_ways(sc, &mut r, c, &p1) || p1.len() > 1);
@@ -426,7 +434,7 @@ mod lpz_tests {
             let idx = cap.predict_index(&e.lm);
             let (core, layer) = idx.lpz_bytes();
             let words = idx.digit_words_shared(&e.table.all_words());
-            let digits = DigitSums::build(&e.table, idx, &words).bytes();
+            let digits = DigitSums::build(&e.table, idx, &words, &e.lm).bytes();
             let (c, l, d): (usize, usize, usize) =
                 (core.iter().map(|x| x.1).sum(), layer.iter().map(|x| x.1).sum(), digits.iter().map(|x| x.1).sum());
             if mask == 0 {

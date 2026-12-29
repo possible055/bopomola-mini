@@ -44,7 +44,7 @@ pub struct Assets {
 }
 
 impl Assets {
-    /// Loads the core lexicon, bigram LM, TinyLM, and colloquial model from `install_dir`.
+    /// Loads the core lexicon and paired model bundle from `install_dir`.
     pub fn load(install_dir: &Path, mode: AssetMode) -> Result<Arc<Assets>, EngineError> {
         Self::load_with_options(install_dir, mode, InferenceBackend::Rust, RerankThreads::Single)
     }
@@ -61,7 +61,7 @@ impl Assets {
         let mut eng = Engine::new_with_mode(&lex_dir, Layout::Standard, Some((&packs_dir, 0)), mode)?;
         eng.load_lm(&lm_dir.join("bigram.sjlm"))?;
         eng.load_tinylm_with_backend(&lm_dir.join("tinylm.sjtl"), request, threads)?;
-        eng.load_colloquial(&lm_dir.join("colloquial.sjlm"))?;
+        eng.finish_model_bundle(&lm_dir)?;
         let shared = eng.share().ok_or(EngineError::Internal)?;
         Ok(Arc::new(Assets { shared, install_dir: install_dir.to_path_buf(), mode }))
     }
@@ -81,7 +81,7 @@ impl Assets {
             .map_err(BenchLoadError::Engine)?;
         eng.load_lm(&lm_dir.join("bigram.sjlm")).map_err(BenchLoadError::Engine)?;
         eng.load_tinylm_with_bench_backend(&lm_dir.join("tinylm.sjtl"), request, isa, threads)?;
-        eng.load_colloquial(&lm_dir.join("colloquial.sjlm")).map_err(BenchLoadError::Engine)?;
+        eng.finish_model_bundle(&lm_dir).map_err(BenchLoadError::Engine)?;
         let shared = eng.share().ok_or(BenchLoadError::Engine(EngineError::Internal))?;
         Ok(Arc::new(Assets { shared, install_dir: install_dir.to_path_buf(), mode }))
     }

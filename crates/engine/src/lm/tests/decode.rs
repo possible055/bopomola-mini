@@ -309,6 +309,40 @@ fn assert_scored_bits_eq(a: &[Scored<'_>], b: &[Scored<'_>], label: &str) {
 }
 
 #[test]
+fn one_syllable_preserves_paths_after_capping_reorders_pack_and_polyphonic_words() {
+    use crate::pattern::{PatternIndex, Unit};
+    let words = ["<s>", "</s>", "乙", "甲", "甲乙"];
+    let lm = Lm::parse(&lm_bytes(&words, &[0, 4, 9, 1, 6], &[(0, 10, &[(2, 5), (3, 1), (4, 4)])])).unwrap();
+    let text = "ㄚ 甲 -1.0\nㄚ 乙 -1.2\nㄚ 甲 -3.0\nㄚ 甲乙 -3.5\nㄅ 甲 -0.5\nㄚ-ㄅ 乙甲 -2.0\n";
+    let lex = Arc::new(Lexicon::parse(text).unwrap());
+    let index = PatternIndex::new(&lex);
+    let build = || {
+        let overlay = "ㄚ\t甲\t-1.0\twikt\nㄚ\t乙\t-1.2\tacg-oov\n";
+        CappedLexicon::with_packs(lex.clone(), overlay, "ㄚ\t乙\t-1.2\tacg-oov\n", &lm, None)
+            .unwrap()
+            .with_reading(crate::reading::ReadingDecode::new(&lex, text))
+    };
+    let direct = build();
+    let cached = build().with_one_syllable(&lm);
+    let syls = ["ㄚ".to_owned(), "ㄅ".to_owned()];
+    assert_eq!(cached.entries(&syls[..1])[0].0, "乙");
+    let units = syls.clone().map(Unit::Full);
+    for active in [true, false] {
+        direct.set_reading_active(active);
+        cached.set_reading_active(active);
+        for n in 1..=2 {
+            let zhuyin =
+                |lex| decode_segment_learned(lex, &syls[..n], &lm, 0.5, "<s>", End::Eos, 12, None, true).unwrap();
+            let pattern = |lex| {
+                decode_segment_pattern(lex, &index, &units[..n], &lm, 0.5, "<s>", End::Eos, 12, None, true).unwrap()
+            };
+            assert_scored_bits_eq(&zhuyin(&direct), &zhuyin(&cached), "zhuyin");
+            assert_scored_bits_eq(&pattern(&direct), &pattern(&cached), "pattern");
+        }
+    }
+}
+
+#[test]
 fn zhuyin_decode_cache_matches_uncached_across_edits_tone3_learn_and_sinit() {
     let lm = Lm::parse(&tiny()).unwrap();
     let lex = Arc::new(

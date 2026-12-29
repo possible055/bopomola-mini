@@ -1,8 +1,8 @@
 use super::history::history;
-use super::{DecodedWord, LEARN_EPS, Scored, SinitLayer};
+use super::{DecodedWord, Scored, SinitLayer};
 use crate::PER_KEY;
 use crate::learn::{Learner, Level, NEWWORD_MAX, NEWWORD_MIN, is_single, newword_score};
-use crate::lm::{CappedLexicon, Ctx, Lm, Scoring, pow10, word_term};
+use crate::lm::{CappedLexicon, Ctx, Lm, Scoring, pow10};
 use crate::trigram::{TriCtx, TriMemo};
 use std::collections::{HashMap, HashSet};
 
@@ -87,7 +87,8 @@ where
             if *is_colloq {
                 continue;
             }
-            let r_iter = if cap_exact.is_some() { range.clone().take(PER_KEY) } else { range.clone().take(usize::MAX) };
+            let r_iter =
+                if cap_exact.is_some() { range.clone().take(lex.per_key(l)) } else { range.clone().take(usize::MAX) };
             for p in r_iter {
                 pooled.push((p, lex.cent(p).score, r_span.clone(), range.clone(), false));
             }
@@ -348,7 +349,7 @@ impl<'a> TonelessScoreEnv<'a> {
                 learned_weight = w;
             }
             if p.is_some() {
-                let eps = if lv == Level::Global { eps_g } else { LEARN_EPS };
+                let eps = if lv == Level::Global { eps_g } else { self.capped.learn_eps() };
                 if eps > 0.0 {
                     let b = item.best + eps * (w / (w + 1.0));
                     if b > lp {
@@ -359,17 +360,21 @@ impl<'a> TonelessScoreEnv<'a> {
             }
         }
         let pb = pow10(lp);
-        let wid = self.capped.model_id(self.lm, &item.word);
+        let wid = self.capped.model_id_at(self.lm, p, &item.word);
         let prob = if was_boosted {
             self.lm.prob_learned(self.ctx, wid, pb)
         } else {
             self.lm.prob_tri(self.scoring, self.tri, self.ctx, wid, pb)
         };
         let rd_term = match (self.scfg.reading, p, item.r_span.len()) {
-            (Some(rd), Some(_), 1) if !was_boosted => rd.term(&self.capped.base, &item.r_span[0], &item.word),
+            (Some(rd), Some(p), 1) if !was_boosted => self.capped.term_at(rd, p, &item.r_span[0], &item.word),
             _ => 0.0,
         };
-        TonelessScore { score: word_term(self.scoring.lam, prob, lp) - delta + rd_term, learned_weight, was_boosted }
+        TonelessScore {
+            score: self.lm.decode_word_term(self.scoring.lam, prob, lp) - delta + rd_term,
+            learned_weight,
+            was_boosted,
+        }
     }
 }
 

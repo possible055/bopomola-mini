@@ -1,40 +1,39 @@
 {
- "clauses": 278,
+ "clauses": 270,
  "decode_models_sha256": {
-  "bigram.sjlm": "e3fb60561ea0c9a1908e8c4fc2cd8c28c36ffacd015ba45c17223a046148eb5a",
-  "classes.sjc": "4c1071f2d6fb609c47724ddb1aace69f9b458c2cc69026ea9fe4d4b749a8ff43",
-  "kn.sjkn": "880ee87c6cbedf4097a8f73540de335a5bfe6abb48413513a83e7f75254e985a",
-  "trigram-chat.sjt3": "d7f992acad76adcc828043d8e5c7423503cc10954147e2c9b6fe014362137fd7",
-  "trigram.sjt3": "eb42bc3cfae7b1fc8bafef8726f2927ac75ac9d81db5005f2972570d323d147d"
+  "bigram.sjlm": "9b7d6f95b3f10b4faf43a621e9d532b56d2f1728536e3ddc42a4200b9943606b",
+  "classes.sjc": "94f421fc602c836d9d24a44eeebde73b36bc4651d0063288734634f23418647f",
+  "kn.sjkn": "35256dc82134403ed77d51421cc3872ab0664a44175d93ab7473e68c8391c49b",
+  "trigram.sjt3": "f4407990cd682597df2f943463134900c1d057d757a92b75b7a50bd64e2a0146"
  },
  "decode_packs_sha256": {
-  "acg-add.tsv": "6d1c3a696f1bc1246004fe411c53844b6b84f16741bb83b98989cfe79a754b53",
-  "it-add.tsv": "8777420b2d669e40f12ab4cf3ee719c317f51a0d43bad8a0ea294e07001815e4"
+  "acg-add.tsv": "b4ae1f086c3b9a03c08c458e2c7c099adcbfbc379f018a545574fbed35009ea6",
+  "it-add.tsv": "289bec8d023c7c177f73972a3893f915c06adf36f1c96d15e3d57b6a97e02fb5"
  },
  "dropped_by_lexicon_rule": 0,
  "files": {
   "quotes-add.tsv": {
-   "bytes": 28026,
-   "lines": 311,
-   "sha256": "c5584db7aae445ffe925e9b3dbdd3b34a12bcebc1c3cc970b1ea7bf8a4bea848"
+   "bytes": 27525,
+   "lines": 303,
+   "sha256": "dc12d4b84662d65956163532997e748479e2f227f1e5a95cdd39938bc5444c5a"
   }
  },
  "first_without_quote_pack": {
-  "chat": 254,
-  "formal": 256
+  "chat": 260,
+  "formal": 260
  },
  "list_sha256": "edd7ba2e55d84fa8234ca746c74620e95b605fa3a8723f5b30ab917afa606f97",
- "not_first_with_pack": 12,
+ "not_first_with_pack": 13,
  "quotes_checked": 208,
  "quotes_listed": 208,
  "quotes_unchecked": 0,
- "rows": 311,
+ "rows": 303,
  "skipped": {
-  "in the lexicon": 52,
+  "in the lexicon": 61,
   "not Han": 5,
   "too long": 34,
   "too short": 3
  },
  "unreadable": 0,
- "version": "c5584db7"
+ "version": "dc12d4b8"
 }

@@ -1,7 +1,7 @@
 use super::context::{Ctx, PlainCtx, PredCtx};
 #[cfg(test)]
 use crate::lm::model::WordIds;
-use crate::lm::model::{IdxTab, Lm, LmLayout, NO_CLASS, Successors};
+use crate::lm::model::{IdxTab, Lm, LmLayout, NO_CLASS, Successors, io_panic};
 use crate::lm::{Profile, Scoring, pow10, word_term};
 use crate::storage::block_cache::BLOCK_SIZE;
 use crate::trigram::{TriCtx, TriMemo};
@@ -19,13 +19,20 @@ pub(crate) fn take_pred_ctx_calls_for_test() -> usize {
 impl Lm {
     #[inline]
     pub(in crate::lm) fn uni(&self, i: usize) -> u64 {
-        self.raw.read_u64_le(self.layout.uni_off + 8 * i)
+        match &self.layout {
+            LmLayout::V1 { uni_off, .. } => self.raw.read_u64_le(uni_off + 8 * i),
+            LmLayout::V2(v2) => v2.uni(&self.raw, i),
+        }
     }
 
-    #[cfg(test)]
     pub(in crate::lm) fn word_byte_range(&self, i: usize) -> (usize, usize) {
-        let (v0, v1) = self.layout.voff.get_pair(i);
-        (v0 as usize + 2, v1 as usize)
+        match &self.layout {
+            LmLayout::V1 { voff, .. } => {
+                let (a, b) = voff.get_pair(i);
+                (a as usize + 2, b as usize)
+            }
+            LmLayout::V2(v2) => v2.word_range(self.raw.read_u64_le(v2.voff_off + 4 * i)),
+        }
     }
 
     /// Vocabulary id; ids 0 and 1 are the sentence markers, the rest are sorted by UTF-8 bytes.
@@ -37,7 +44,7 @@ impl Lm {
         }
         let wb = w.as_bytes();
         let (mut lo, mut hi) = (2usize, self.v);
-        if let Some(fences) = &self.layout.fences {
+        if let LmLayout::V1 { fences: Some(fences), .. } = &self.layout {
             let rows = fences.vocab.narrow(lo..hi, wb);
             if let Some(found) = self.word_id_on_page(rows.clone(), wb) {
                 return found;
@@ -46,9 +53,7 @@ impl Lm {
         }
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            let (v0, v1) = self.layout.voff.get_pair(mid);
-            let start = v0 as usize + 2;
-            let end = v1 as usize;
+            let (start, end) = self.word_byte_range(mid);
             match self.raw.cmp_bytes_at(start, end - start, wb) {
                 std::cmp::Ordering::Less => lo = mid + 1,
                 std::cmp::Ordering::Greater => hi = mid,
@@ -63,7 +68,7 @@ impl Lm {
     fn word_id_on_page(&self, rows: std::ops::Range<usize>, wb: &[u8]) -> Option<Option<u32>> {
         /// A word's record is at least a two-byte length and one byte.
         const MAX_WORDS: usize = BLOCK_SIZE / 3 + 1;
-        let IdxTab::Mapped { img, off } = &self.layout.voff else { return None };
+        let LmLayout::V1 { voff: IdxTab::Mapped { img, off }, .. } = &self.layout else { return None };
         let mut offs = [0u8; 4 * (MAX_WORDS + 1)];
         let offs = offs.get_mut(..4 * (rows.len() + 1))?;
         img.read_exact_at(off + 4 * rows.start, offs);
@@ -88,8 +93,19 @@ impl Lm {
     /// The row of `w` among the successors of `ctx`.
     #[inline]
     pub(in crate::lm) fn find_successor(&self, ctx: Ctx, w: u32) -> Option<usize> {
-        let LmLayout { nxt_off, fences, .. } = &self.layout;
-        self.raw.find_u32(*nxt_off, ctx.lo..ctx.hi, w, fences.as_ref().map(|f| &f.nxt))
+        match &self.layout {
+            LmLayout::V1 { nxt_off, fences, .. } => {
+                self.raw.find_u32(*nxt_off, ctx.lo..ctx.hi, w, fences.as_ref().map(|f| &f.nxt))
+            }
+            LmLayout::V2(_) => self.successors(ctx).binary_search(&w).ok().map(|i| ctx.lo + i),
+        }
+    }
+
+    pub(in crate::lm) fn edge_count(&self, j: usize) -> u32 {
+        match &self.layout {
+            LmLayout::V1 { cnt_off, .. } => self.raw.read_u32_le(cnt_off + 4 * j),
+            LmLayout::V2(v2) => v2.count(&self.raw, j, self.raw.read_u8(v2.edges_off + 4 * j + 3)),
+        }
     }
 
     /// `word_id` of each of `words` (`u32::MAX`: not in the model), in their order. Words that come ascending by their bytes (a lexicon's
@@ -116,20 +132,50 @@ impl Lm {
             (Some(c), Some(v)) => c.cls(v as usize),
             _ => NO_CLASS,
         };
-        let LmLayout { ctx_id_off, ctx_tot_off, off_off, ctx_back, fences, .. } = &self.layout;
-        let fence = fences.as_ref().map(|f| &f.ctx_id);
-        let idx = id.and_then(|id| self.raw.find_u32(*ctx_id_off, 0..self.c, id, fence));
-        let (lo, hi, tot, back_bits) = match idx {
-            Some(i) => {
+        let empty = Ctx { id, idx: None, lo: 0, hi: 0, tot: 0, back_bits: 1.0f64.to_bits(), cv };
+        let Some(word) = id else { return empty };
+        match &self.layout {
+            LmLayout::V1 { ctx_id_off, ctx_tot_off, off_off, ctx_back, fences, .. } => {
+                let fence = fences.as_ref().map(|f| &f.ctx_id);
+                let Some(i) = self.raw.find_u32(*ctx_id_off, 0..self.c, word, fence) else { return empty };
                 let pair = self.raw.read_u64_le(*off_off + 4 * i);
-                let (lo, hi) = ((pair as u32) as usize, ((pair >> 32) as u32) as usize);
+                let lo = pair as u32 as usize;
+                let hi = (pair >> 32) as usize;
                 let tot = self.raw.read_u64_le(*ctx_tot_off + 8 * i);
-                let back_bits = ctx_back.get(i).to_bits();
-                (lo, hi, tot, back_bits)
+                Ctx { id, idx: Some(i), lo, hi, tot, back_bits: ctx_back.get(i).to_bits(), cv }
             }
-            None => (0, 0, 0, 1.0f64.to_bits()),
-        };
-        Ctx { id, idx, lo, hi, tot, back_bits, cv }
+            LmLayout::V2(v2) => {
+                let i = word as usize;
+                let pair = self.raw.read_u64_le(v2.ctx_off_off + 4 * i);
+                let lo = pair as u32 as usize;
+                let hi = (pair >> 32) as usize;
+                if lo > hi || hi > self.e {
+                    io_panic();
+                }
+                if lo == hi {
+                    return empty;
+                }
+                let tot = v2.total(&self.raw, i);
+                let back = if hi - lo >= 16 {
+                    let pos =
+                        self.raw.find_u32(v2.hi_idx_off, 0..v2.n_hi_back, word, None).unwrap_or_else(|| io_panic());
+                    self.raw.read_f64_le(v2.hi_back_off + 8 * pos)
+                } else {
+                    let mut bytes = [0; 15 * 4];
+                    let edges = &mut bytes[..4 * (hi - lo)];
+                    self.raw.read_exact_at(v2.edges_off + 4 * lo, edges);
+                    let mut kept = 0.0;
+                    for (j, edge) in edges.chunks_exact(4).enumerate() {
+                        kept += v2.count(&self.raw, lo + j, edge[3]) as f64 - self.d;
+                    }
+                    1.0 - kept / tot as f64
+                };
+                if !back.is_finite() {
+                    io_panic();
+                }
+                Ctx { id, idx: Some(i), lo, hi, tot, back_bits: back.to_bits(), cv }
+            }
+        }
     }
 
     /// Whether the table keeps the bigram (v, w) with a non-zero count: the branch of `prob_c_kn` that does not back off
@@ -139,7 +185,7 @@ impl Lm {
         if ctx.lo >= ctx.hi {
             return false;
         }
-        self.find_successor(ctx, w).is_some_and(|j| self.raw.read_u32_le(self.layout.cnt_off + 4 * j) != 0)
+        self.find_successor(ctx, w).is_some_and(|j| self.edge_count(j) != 0)
     }
 
     /// P(w | context) with the backoff distribution value `pb` (lm.py `prob`): the one probability function every
@@ -181,7 +227,7 @@ impl Lm {
             && let Some(j) = self.find_successor(ctx, w)
         {
             seen = true;
-            let k = self.raw.read_u32_le(self.layout.cnt_off + 4 * j);
+            let k = self.edge_count(j);
             if k != 0 {
                 return (true, (k as f64 - self.d) / (ctx.tot as f64) + back * pb);
             }
@@ -276,6 +322,51 @@ impl Lm {
         word_term(lam, self.prob_learned(self.ctx_of(v), w, pow10(lp)), lp)
     }
 
+    pub(in crate::lm) fn decode_word_term(&self, lam: f64, p: f64, lp: f64) -> f64 {
+        let score = word_term(lam, p, lp);
+        if self.embedded_index() { score - 0.1 } else { score }
+    }
+
+    pub(in crate::lm) fn decode_eos_term(&self, lam: f64, p: f64, mixed: bool) -> f64 {
+        if !self.embedded_index() {
+            return lam * p.log10();
+        }
+        if mixed { 0.5 * p.max(1e-300).log10() } else { lam * 1.75 * p.log10() }
+    }
+
+    pub(crate) fn decode_word_learned_by_id(&self, lam: f64, v: Option<u32>, w: Option<u32>, lp: f64) -> f64 {
+        self.decode_word_term(lam, self.prob_learned(self.ctx_of(v), w, pow10(lp)), lp)
+    }
+
+    pub(crate) fn decode_word3_in(
+        &self,
+        memo: &mut TriMemo,
+        cfg: Scoring,
+        u: Option<u32>,
+        vid: Option<u32>,
+        wid: Option<u32>,
+        lp: f64,
+    ) -> f64 {
+        let tri = self.tri_of(cfg, u, vid, memo);
+        self.decode_word_term(cfg.lam, self.prob_tri(cfg, tri, self.ctx_of(vid), wid, pow10(lp)), lp)
+    }
+
+    pub(crate) fn decode_eos3_in(&self, memo: &mut TriMemo, cfg: Scoring, u: Option<u32>, vid: Option<u32>) -> f64 {
+        let tri = self.tri_of(cfg, u, vid, memo);
+        self.decode_eos_term(cfg.lam, self.prob_tri(cfg, tri, self.ctx_of(vid), Some(1), self.p_eos), false)
+    }
+
+    pub(crate) fn decode_eos3_mixed_in(
+        &self,
+        memo: &mut TriMemo,
+        cfg: Scoring,
+        u: Option<u32>,
+        vid: Option<u32>,
+    ) -> f64 {
+        let tri = self.tri_of(cfg, u, vid, memo);
+        self.decode_eos_term(cfg.lam, self.prob_tri(cfg, tri, self.ctx_of(vid), Some(1), self.p_eos), true)
+    }
+
     /// The stored trigram context (u, v), if `cfg` scores with the table. `u` `None` is unknown (a left context supplies one word).
     /// `memo` keeps what was found in this call (a context's back-off weight sums all its entries; the same pair comes back at
     /// many positions), so the answer is the one `Tri::context` gives, computed once.
@@ -353,7 +444,15 @@ impl Lm {
     /// Ids of the words listed after `v` in the model, ascending; empty when `v` has no context entry.
     pub fn successor_ids(&self, v: &str) -> Successors<'_> {
         let ctx = self.ctx_of(self.word_id(v));
-        Successors { raw: &self.raw, off: self.layout.nxt_off + 4 * ctx.lo, len: ctx.hi - ctx.lo }
+        self.successors(ctx)
+    }
+
+    fn successors(&self, ctx: Ctx) -> Successors<'_> {
+        let (base, low24) = match &self.layout {
+            LmLayout::V1 { nxt_off, .. } => (*nxt_off, false),
+            LmLayout::V2(v2) => (v2.edges_off, true),
+        };
+        Successors { raw: &self.raw, off: base + 4 * ctx.lo, len: ctx.hi - ctx.lo, low24 }
     }
 
     /// `word` for a caller that looked the ids up once: `ctx` from `context_of(v)`, `w` from `word_id`. `cfg` as in `unigram_back`: the
@@ -413,8 +512,18 @@ impl Lm {
             out
         };
         let (succ, succ_cnt) = if self.raw.bytes().is_none() && deg > 0 && deg <= MAX_SUCC_MAT {
-            let LmLayout { nxt_off, cnt_off, .. } = &self.layout;
-            (Some(read_u32_vec(*nxt_off)), Some(read_u32_vec(*cnt_off)))
+            match &self.layout {
+                LmLayout::V1 { nxt_off, cnt_off, .. } => (Some(read_u32_vec(*nxt_off)), Some(read_u32_vec(*cnt_off))),
+                LmLayout::V2(v2) => {
+                    let mut edges = read_u32_vec(v2.edges_off);
+                    let mut counts = Vec::with_capacity(deg);
+                    for (i, edge) in edges.iter_mut().enumerate() {
+                        counts.push(v2.count(&self.raw, ctx.lo + i, (*edge >> 24) as u8));
+                        *edge &= 0x00ff_ffff;
+                    }
+                    (Some(edges), Some(counts))
+                }
+            }
         } else {
             (None, None)
         };

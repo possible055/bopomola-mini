@@ -379,6 +379,7 @@ impl Engine {
             pattern_index: None,
             pinyin: PinyinState::default(),
             zhuyin_caches: Vec::new(),
+            lift_caches: Vec::new(),
             flypy_cache: TonelessDecodeCache::default(),
             recur_gen: 0,
             prev_reranked: false,
@@ -463,10 +464,27 @@ impl Engine {
     /// one), so it goes with it; the next composition start sets it again (docs/spec/semantic-rerank.md §5.2). `left` and the recurrence set do not
     /// depend on the model and stay.
     pub(in crate::engine) fn set_tinylm(&mut self, model: Option<Arc<TinyLm>>) {
+        if let Some(old) = &self.tinylm {
+            old.forget_pred_prefix();
+        }
         self.tinylm = model;
         self.left_full.clear();
         self.left_committed_bytes = self.left_committed_bytes.min(self.left.len());
         self.left_cut = false;
+    }
+
+    pub(crate) fn finish_model_bundle(&mut self, dir: &Path) -> Result<(), EngineError> {
+        let lm = &self.lm.as_ref().ok_or(EngineError::LoadFailed)?.lm;
+        if !lm.embedded_index() {
+            return self.load_colloquial(&dir.join("colloquial.sjlm"));
+        }
+        if !lm.tri_loaded(self.profile)
+            || lm.kn_sha256().is_none()
+            || !self.tinylm.as_ref().is_some_and(|m| m.use_eos())
+        {
+            return Err(EngineError::LoadFailed);
+        }
+        Ok(())
     }
 
     /// The colloquial table at `path` (docs/spec/semantic-rerank.md §4), with the word sets of its k term read off the engine's lexicon
@@ -546,6 +564,7 @@ impl Engine {
     pub(in crate::engine) fn clear_decode_caches(&mut self) {
         self.pinyin.clear_cache();
         self.zhuyin_caches.clear();
+        self.lift_caches.clear();
         self.flypy_cache.clear();
     }
 
@@ -561,6 +580,7 @@ impl Engine {
         // Replace decode caches with `Default::default()` so HashMap/Vec backing allocations are
         // actually returned to the allocator (`SEC-3A-03`).
         self.zhuyin_caches = Vec::new();
+        self.lift_caches = Vec::new();
         self.flypy_cache = TonelessDecodeCache::default();
         self.pinyin.trim_caches(self.layout != Layout::Pinyin);
         // Drop rebuildable lazy caches.
@@ -693,6 +713,7 @@ impl Engine {
         capped.set_word_boost(self.word_boost_on, self.word_boost_value);
         // Built now, not at the first key: the index takes hundreds of ms (docs/spec/prediction.md §3.1).
         capped.predict_index(&lm);
+        let capped = capped.with_one_syllable(&lm);
         self.lm = Some(LmState { lm, capped: Arc::new(capped) });
         self.clear_decode_caches();
         self.set_tinylm(None); // Tuned for the previous model

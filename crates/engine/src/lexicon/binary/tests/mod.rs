@@ -132,3 +132,62 @@ fn small_dir(name: &str) -> std::path::PathBuf {
     }
     d
 }
+
+#[test]
+fn default_pack_image_preserves_the_streamed_layer_and_rejects_stale_data() {
+    use crate::assets::{LEXICON_BIN_FILE, LoadError, PACK_ACG, PACK_DEFAULT, load_lexicon_engine};
+    use crate::engine::AssetMode;
+    use std::fs;
+
+    let root = small_dir("packimg");
+    let dir = root.join("lexicon");
+    let packs = root.join("packs");
+    fs::create_dir(&dir).unwrap();
+    fs::create_dir(&packs).unwrap();
+    let acg = "ㄅㄚ\t扒\t-3.1\tacg-oov\nㄇㄚ-ㄅㄚ\t媽巴\t-5\t0\n";
+    for (file, text) in [
+        ("acg-add.tsv", acg),
+        ("it-add.tsv", "ㄅㄚ\t扒\t-4\t0\nㄇㄚ-ㄅㄚ\t馬巴\t-4.5\t0\n"),
+        ("meme-add.tsv", "ㄆㄚ\t媽\t-2\t0\n"),
+        ("beauty-add.tsv", "ㄅㄚ-ㄇㄚ-ㄈㄚ\t八馬發\t-6\t0\n"),
+        ("beauty-protect.tsv", "八馬發\tㄅㄚ ㄇㄚ ㄈㄚ\ttest\n"),
+    ] {
+        fs::write(packs.join(file), text).unwrap();
+    }
+    let image = build_image(&root).unwrap();
+    write_atomic(&root.join(LEXICON_BIN_FILE), &image).unwrap();
+    write_atomic(&dir.join(LEXICON_BIN_FILE), &image).unwrap();
+    fs::write(dir.join("rerank-protect.tsv"), "").unwrap();
+    let load = |mask, mode| load_lexicon_engine(None, &dir, Some((&packs, mask)), mode);
+    let text = load(PACK_DEFAULT, AssetMode::MemoryFirst).unwrap();
+    let path = dir.join(packimg::FILE);
+    let mut bytes = packimg::build_image(&root, &packs, &path).unwrap();
+    write_atomic(&path, &bytes).unwrap();
+    for mode in [AssetMode::MemoryFirst, AssetMode::SpeedFirst] {
+        let mapped = load(PACK_DEFAULT, mode).unwrap();
+        for r in text.layer_readings() {
+            let key = text.reading_key_names(r);
+            assert_eq!(mapped.entries(&key), text.entries(&key));
+        }
+        assert_eq!(mapped.word_info("媽"), Some((vec!["ㄆㄚ".into()], -2.0)));
+        assert_eq!(mapped.word_info("扒"), Some((vec!["ㄅㄚ".into()], -3.1)));
+        assert_eq!(mapped.manual(), text.manual());
+        assert!(mapped.is_pack_word("媽") && !mapped.is_overlay_only("媽"));
+    }
+    drop(text);
+    let refusal = || match load(PACK_DEFAULT, AssetMode::MemoryFirst) {
+        Err(LoadError::Parse { file, detail, .. }) if file == packimg::FILE => detail,
+        _ => panic!("expected refusal of default pack image"),
+    };
+    fs::write(packs.join("acg-add.tsv"), acg.replace("-3.1", "-3.2")).unwrap();
+    assert_eq!(refusal(), "different pack sources");
+    assert_eq!(load(PACK_ACG, AssetMode::MemoryFirst).unwrap().best_word_score("扒"), Some(-3.2));
+    fs::write(packs.join("acg-add.tsv"), acg).unwrap();
+    fs::write(root.join("sandhi-add.tsv"), "ㄅㄚ\t捌\t-7\t0\n").unwrap();
+    write_atomic(&dir.join(LEXICON_BIN_FILE), &build_image(&root).unwrap()).unwrap();
+    assert_eq!(refusal(), "different core lexicon");
+    bytes[80] ^= 1;
+    write_atomic(&path, &bytes).unwrap();
+    assert_eq!(refusal(), "damaged pack image");
+    fs::remove_dir_all(root).unwrap();
+}

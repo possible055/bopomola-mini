@@ -17,10 +17,12 @@ pub struct DigitSums {
     /// By prefix number (`Index::pid`).
     pub(super) sum_nd: Box<[u64]>,
     pub(super) p_wix: Box<[u32]>,
+    pub(super) start_nv: Box<[u64]>,
+    pub(super) start_seen: Box<[[f64; 2]]>,
 }
 
 impl DigitSums {
-    pub fn build(table: &DigitTable, idx: &Index, words: &DigitWords) -> DigitSums {
+    pub fn build(table: &DigitTable, idx: &Index, words: &DigitWords, lm: &crate::lm::Lm) -> DigitSums {
         let arena = table.read_arena_direct();
         let wix = |w: &str| words.wix(w).unwrap_or(NO_WORD);
         let mut sum_nd = vec![0u64; idx.n_pids()];
@@ -36,10 +38,21 @@ impl DigitSums {
             }
         });
         let mut p_wix = Vec::with_capacity(table.v().n(SEC_P_INNER));
-        table.for_each_row_with_arena(&arena, SEC_P_INNER, |w, _| {
-            p_wix.push(wix(w));
+        let start = table.p_run("<s>");
+        let mut start_nv = vec![0u64; idx.n_pids()];
+        table.for_each_row_with_arena(&arena, SEC_P_INNER, |w, cnt| {
+            let x = wix(w);
+            if x != NO_WORD && start.contains(&p_wix.len()) {
+                pids.clear();
+                idx.word_pids(x, &mut pids);
+                for &pid in &pids {
+                    start_nv[pid as usize] += cnt;
+                }
+            }
+            p_wix.push(x);
         });
-        DigitSums { sum_nd: sum_nd.into(), p_wix: p_wix.into() }
+        let start_seen = if idx.lpz_fast() { idx.sentence_start_sums(lm) } else { Box::default() };
+        DigitSums { sum_nd: sum_nd.into(), p_wix: p_wix.into(), start_nv: start_nv.into(), start_seen }
     }
 
     #[cfg(test)]
@@ -47,6 +60,7 @@ impl DigitSums {
         vec![
             ("digits: Σ N(D->w) by prefix", self.sum_nd.len() * 8),
             ("digits: wix of the P rows", self.p_wix.len() * 4),
+            ("digits: sentence start", self.start_nv.len() * 8 + self.start_seen.len() * 16),
         ]
     }
 }

@@ -275,7 +275,7 @@ pub(in crate::predict) fn tiered_in(
     if limit == 0 {
         return Vec::new();
     }
-    let Some(mut bucket) = units.first().and_then(|u| idx.bucket(u.chars.as_slice())) else { return Vec::new() };
+    let Some(mut bucket) = idx.bucket(units, mode) else { return Vec::new() };
     let mut seen = SeenLoan::borrow();
     // A tier keeps each word's score and the place of its entry, not the entry: a bucket lists tens of thousands of words.
     let mut tiers: [Vec<(f64, Pos)>; 3] = Default::default();
@@ -287,7 +287,8 @@ pub(in crate::predict) fn tiered_in(
     let syl = |s: u32| idx.syl(s);
     // A long bucket is read ahead (`Ahead`) with the compatibility of its core readings; the same length checks as the scan's below, which
     // come before `pre_filter` (whose answer depends on the scan's order).
-    let mut ahead = (!bucket_always_compat && bucket.use_stream).then(Ahead::new);
+    let core_matched = bucket.core_matched();
+    let mut ahead = (!bucket_always_compat && !core_matched && bucket.use_stream).then(Ahead::new);
     let keep = |e: &Ent| {
         let w = e.wlen as usize;
         !(max_chars.is_some_and(|mc| w > mc)
@@ -326,7 +327,7 @@ pub(in crate::predict) fn tiered_in(
             continue;
         }
         let pre = ahead.as_ref().and_then(|a| a.get(&h));
-        let ok = if bucket_always_compat {
+        let ok = if bucket_always_compat || (core_matched && !h.1) {
             true
         } else if let Some((ok, _)) = pre {
             ok
@@ -480,8 +481,9 @@ impl Ahead {
 /// The words compatible (prefix reading) with `units`, one entry per word in bucket order: (word, score, model id). The first compatible
 /// entry of a word is its best, so the score is the word's best compatible lp (predict3.reference of the Python baseline).
 pub fn compat_words<'i>(idx: &'i Index, units: &[Unit]) -> Vec<(WordBuf<'i>, f64, Option<u32>)> {
-    let Some(mut bucket) = units.first().and_then(|u| idx.bucket(u.chars.as_slice())) else { return Vec::new() };
-    let mut ahead = bucket.use_stream.then(Ahead::new);
+    let Some(mut bucket) = idx.bucket(units, Mode::P) else { return Vec::new() };
+    let core_matched = bucket.core_matched();
+    let mut ahead = (!core_matched && bucket.use_stream).then(Ahead::new);
     let mut seen = SeenLoan::borrow();
     let mut out = Vec::new();
     loop {
@@ -496,7 +498,9 @@ pub fn compat_words<'i>(idx: &'i Index, units: &[Unit]) -> Vec<(WordBuf<'i>, f64
             },
         };
         let ok = ahead.as_ref().and_then(|a| a.get(&h)).map(|x| x.0);
-        if ok.unwrap_or_else(|| compat_prefix(units, &bucket.syl_ids(&h), |s| idx.syl(s))) && seen.insert(h.0.wix) {
+        if ((core_matched && !h.1) || ok.unwrap_or_else(|| compat_prefix(units, &bucket.syl_ids(&h), |s| idx.syl(s))))
+            && seen.insert(h.0.wix)
+        {
             out.push((idx.hword(h), h.0.lp, (h.0.wid != u32::MAX).then_some(h.0.wid)));
         }
     }

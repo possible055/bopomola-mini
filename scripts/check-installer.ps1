@@ -78,6 +78,10 @@ function Assert-Installed([switch]$CheckRerank) {
     if ($env:SHANJIE_VERSION -and $displayVersion -ne $env:SHANJIE_VERSION) {
         throw "DisplayVersion mismatch: expected '$env:SHANJIE_VERSION', got '$displayVersion'"
     }
+    foreach ($required in @('models.tsv', 'lexicon\lexicon-core.sjlx', 'lexicon\predidx-core.sjpi', 'lexicon\packs-default.sjpk')) {
+        $path = Join-Path $app "data\$required"
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing installed data file: $path" }
+    }
     foreach ($unexpected in @(
             'opencc\SHA256SUMS',
             'opencc\TWVariants.txt',
@@ -92,7 +96,7 @@ function Assert-Installed([switch]$CheckRerank) {
         $path = Join-Path $app "data\$unexpected"
         if (Test-Path -LiteralPath $path) { throw "Unexpected build-time data file installed: $path" }
     }
-    foreach ($requiredNotice in @('colloquial-attribution.tsv', 'THIRD-PARTY-RUST-NOTICES.txt', 'oneDNN-LICENSE.txt', 'oneDNN-THIRD-PARTY-PROGRAMS.txt')) {
+    foreach ($requiredNotice in @('upstream-1.4.0\data.md', 'THIRD-PARTY-RUST-NOTICES.txt', 'oneDNN-LICENSE.txt', 'oneDNN-THIRD-PARTY-PROGRAMS.txt')) {
         $path = Join-Path $app "LICENSES\$requiredNotice"
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing required license file: $path" }
     }
