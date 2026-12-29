@@ -24,6 +24,8 @@ bopomola-winutil = { path = "../../crates/winutil" }
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Globalization",
+    "Win32_Networking",
+    "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",

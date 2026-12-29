@@ -5,6 +5,7 @@ mod clear_offline;
 mod helpers;
 mod pipe;
 mod shuangpin_store;
+mod update;
 
 use bopomola_config::{
     FUZZY_ALL_MASK, HALF_PUNCT_ALL_MASK, HALF_PUNCT_ITEMS, RegistryStore, SettingKey, Settings, SettingsStore,
@@ -280,6 +281,33 @@ fn spawn_refresh_host_status(weak: slint::Weak<SettingsWindow>, busy: Arc<Atomic
                 w.set_memory_status_ok(status_ok);
                 w.set_backend_status(SharedString::from(backend));
                 w.set_learning_busy(false);
+            }
+        })
+        .is_err()
+        {
+            busy.store(false, Ordering::Release);
+        }
+    });
+}
+
+fn spawn_check_update(weak: slint::Weak<SettingsWindow>, busy: Arc<AtomicBool>) {
+    if busy.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        return;
+    }
+    if let Some(w) = weak.upgrade() {
+        w.set_update_busy(true);
+        w.set_update_show_download(false);
+        w.set_update_status(SharedString::from("正在檢查…"));
+    }
+    let busy_ui = Arc::clone(&busy);
+    std::thread::spawn(move || {
+        let result = bopomola_winutil::guard::run(update::CheckResult::Unexpected, update::check);
+        if slint::invoke_from_event_loop(move || {
+            busy_ui.store(false, Ordering::Release);
+            if let Some(w) = weak.upgrade() {
+                w.set_update_status(SharedString::from(result.message()));
+                w.set_update_show_download(result.offers_download());
+                w.set_update_busy(false);
             }
         })
         .is_err()
@@ -642,6 +670,12 @@ fn run_gui() -> Result<(), slint::PlatformError> {
                 busy_t.store(false, Ordering::Release);
             }
         });
+    });
+
+    let w_update = win.as_weak();
+    let update_busy = Arc::new(AtomicBool::new(false));
+    win.on_check_update(move || {
+        spawn_check_update(w_update.clone(), Arc::clone(&update_busy));
     });
 
     let _ = slint::invoke_from_event_loop(apply_window_icon);

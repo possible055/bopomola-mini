@@ -1,9 +1,14 @@
 import { AboutSlint } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { PageScroll, PageHeader, SectionCard, RowDivider, BrandBadge, ModeBadge } from "components.slint";
+import { PageScroll, PageHeader, SectionCard, SettingRow, RowDivider, BrandBadge, ModeBadge, ActionButton, ButtonKind } from "components.slint";
 
 export component AboutPage inherits PageScroll {
     in property <string> app-version: "";
+    in-out property <string> update-status: "";
+    in property <bool> update-busy: false;
+    in property <bool> update-show-download: false;
+
+    callback check-update();
 
     PageHeader {
         title: "關於";
@@ -75,6 +80,36 @@ export component AboutPage inherits PageScroll {
                     color: Theme.on-surface-variant;
                     font-size: 12px;
                     wrap: word-wrap;
+                }
+            }
+        }
+    }
+
+    SectionCard {
+        title: "更新";
+
+        SettingRow {
+            title: "檢查更新";
+            subtitle: root.update-status;
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                if root.update-show-download: ActionButton {
+                    text: "開啟下載頁面";
+                    kind: ButtonKind.tonal;
+                    clicked => {
+                        if (!Platform.open-url("https://github.com/possible055/bopomola-mini/releases/latest")) {
+                            root.update-status = "無法開啟瀏覽器。";
+                        }
+                    }
+                }
+
+                ActionButton {
+                    text: "檢查更新";
+                    kind: ButtonKind.outlined;
+                    enabled: !root.update-busy;
+                    clicked => { root.check-update(); }
                 }
             }
         }

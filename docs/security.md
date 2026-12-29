@@ -98,6 +98,14 @@ The [Windows store](../crates/engine/src/learn/store/io.rs) pins the directory, 
 - The importer validates the scheme, flushes a protected temporary file, and replaces `shuangpin-custom.dat` by handle before updating the registry. The [host reader](../apps/host/src/config/shuangpin.rs) independently verifies the directory and file, including ownership, link count, and size, using shared [filesystem helpers](../crates/winutil/src/fs.rs). If the custom scheme cannot be read or parsed, the host uses a built-in scheme.
 - When the INT8 backend is enabled, the host pins `%LOCALAPPDATA%`, `BopoMolaMini`, and `cache` without following reparse points and checks directory ownership ([`learn_lock.rs`](../apps/host/src/learn_lock.rs)). The [INT8 cache](../crates/engine/src/tinylm/compute/int8/cache.rs) rejects reparse-point targets, verifies every packet against `tinylm.sjtl` on load, and publishes rebuilt caches via unique `.tmp` files checked by SHA-256 after atomic rename.
 
+## Update check
+
+The [update check](../apps/settings/src/update.rs) is the only code in the project that opens a network connection. It runs only when the user presses the update button on the About page of Settings. The TIP and host do not use the network.
+
+- Each check sends a `HEAD` request over HTTPS to `github.com` for `/possible055/bopomola-mini/releases/latest`, using the Windows proxy settings. The User-Agent is the fixed name `BopoMola-Mini`. The request carries no version, settings, input, or learning data, and cookies and automatic redirects are disabled.
+- A version is accepted only from a 302 response whose `Location` is this repository's release URL with a `vX.Y.Z` tag. A redirect to the release list means that no release exists. Any other response is reported as undetermined.
+- Settings does not download or run installers. The download button opens a fixed URL in the default browser, never a URL returned by the server. Users still verify the installer with the instructions on the release page.
+
 ## Memory and diagnostics
 
 Do not log keystrokes, composition text, candidates, surrounding text, learning records, or raw application identifiers. Keep input-bearing protocol messages free of `Debug` and keep panic payloads out of diagnostics.

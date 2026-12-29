@@ -182,6 +182,7 @@ The host uses `crates/engine/src/api.rs` for construction, configuration, and re
 - `Settings` is mapped to engine and TIP settings exclusively in the host's `map_settings()`.
 - The Settings application has five pages: General, Candidates, Appearance, Learning, and About. It follows the Windows light/dark theme (`Theme.dark`), enables controls according to the layout and key scheme, watches the registry for external updates, and saves each change immediately. It also accepts `--clear-learning` to show a standalone confirmation dialog under its own single-instance mutex.
 - Settings queries the host over the pipe for learning status (`Welcome`) and active inference backend/thread status (`GetBackend`). The host normally clears learning data; Settings uses [offline clear](security.md#clear-requests) only when opening the host pipe reports that it does not exist.
+- `update.rs` looks up the latest GitHub release when the user presses the update button on the About page. `check()` sends the request through WinHTTP on a background thread with 5-second timeouts, and `interpret()` compares versions from the status code and `Location` header alone, so tests need no network. `SettingsWindow` holds the result because switching pages recreates the About page. See [Update check](security.md#update-check).
 
 The host resolves the scoring profile for each application. See [Chat and Formal profiles](behavior.md#chat-and-formal-profiles) for the selection rules.
 
