@@ -41,7 +41,7 @@ fn picking_a_traditional_candidate_only_simplifies_the_commit() {
     learning_key(&svc, ch('3'), "");
     let window = learning_key(&svc, Key { kind: 10, ch: 0, modifiers: 0 }, "");
     let index = window.candidates.iter().position(|c| utf16_to_string(c) == "碼").expect("traditional choice");
-    let pick = ClientMsg::Pick { ctx: 1, index: index as u32, allow_learning: true };
+    let pick = ClientMsg::Pick { ctx: 1, shown_snap: 0, index: index as u32, allow_learning: true };
     let Some(ServerMsg::Out(picked)) = svc.handle(1, pick, &ConnAuth::default()) else { panic!("missing pick") };
     assert!(picked.commit.is_empty() && utf16_to_string(&picked.preedit) == "碼");
     let committed = learning_key(&svc, key_enter(), "");

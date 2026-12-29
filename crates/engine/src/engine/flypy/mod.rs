@@ -5,4 +5,4 @@ mod mixed;
 mod refresh;
 mod state;
 
-pub(in crate::engine) use state::{FlypyCandView, FlypyDecodedWord, FlypyState};
+pub(in crate::engine) use state::{FlypyCandMeta, FlypyCandView, FlypyDecodedWord, FlypyState};

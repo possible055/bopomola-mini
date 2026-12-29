@@ -1,4 +1,5 @@
 use super::state::FlypyConfirmed;
+use crate::digits::is_alphabet;
 use crate::engine::composition::{EN_WORD_KEY, Pred};
 use crate::engine::english::{english_table, english_writing, truncate_previous_ascii_word};
 use crate::engine::zhuyin::{
@@ -9,6 +10,7 @@ use crate::engine::{
     Engine, EngineError, Key, KeyKind, Layout, MAX_SYLLABLES, MOD_CAPSLOCK, MOD_COMMAND, MOD_CONTROL, MOD_OPTION,
     MOD_SHIFT, MS_MAX_SYLLABLES, Output,
 };
+use crate::language::layout::is_english_char;
 use std::borrow::Cow;
 
 impl Engine {
@@ -353,7 +355,7 @@ impl Engine {
                         }
                     }
                 }
-                if !(k.ch.is_ascii_alphanumeric() || ",.;/-".contains(k.ch)) {
+                if !is_english_char(k.ch) {
                     if !self.flypy.en_run.is_empty() {
                         self.flypy_end_run();
                     }
@@ -375,7 +377,7 @@ impl Engine {
                             }
                         }
                     }
-                    if !matches!(k.ch, '0'..='9' | '.' | '/' | '-') {
+                    if !is_alphabet(k.ch) {
                         if !self.flypy.en_run.is_empty() {
                             self.flypy_end_run();
                         }

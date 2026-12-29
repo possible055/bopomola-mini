@@ -1,9 +1,10 @@
 use super::pred_job::{PredJob, PredResult};
 use super::sinit::Stretch;
 use crate::colloquial::{self, Colloquial};
+use crate::engine::candidates::Cands;
 use crate::engine::composition::PathWord;
-use crate::engine::flypy::{FlypyCandView, FlypyDecodedWord};
-use crate::engine::{Engine, EngineError, Layout, Output, RerankVocabulary};
+use crate::engine::flypy::{FlypyCandMeta, FlypyCandView, FlypyDecodedWord};
+use crate::engine::{Engine, EngineError, Key, KeyKind, Layout, MOD_SHIFT, Output, PAGE_SIZE, RerankVocabulary};
 use crate::lm::Profile;
 use crate::tinylm::trace::{self as tl_trace, TinyLmTraceStats};
 use crate::tinylm::{Learning, RerankLevel, TOPK, TinyLm, TinyLmError, fused_scores_and_eligible};
@@ -105,6 +106,76 @@ pub struct RerankResult {
 pub enum RerankOutcome {
     Completed(RerankResult),
     Cancelled(Option<Box<RerankTrace>>),
+}
+
+pub struct PreviousCandidates {
+    generation: u64,
+    path: Vec<PathWord>,
+    list: PreviousList,
+}
+
+impl PreviousCandidates {
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    fn max_len(&self, ranked_total: u32) -> usize {
+        let old = match &self.list {
+            PreviousList::Pinyin { len, .. } => *len,
+            PreviousList::Flypy(old) => old.cands.list.len(),
+        };
+        old.max(ranked_total as usize)
+    }
+
+    fn wraps(&self) -> bool {
+        matches!(&self.list, PreviousList::Flypy(old) if old.cands.vertical && old.cands.ms)
+    }
+
+    pub fn uses_page(&self, delta: i8, ranked_total: u32) -> bool {
+        (delta > 0 || self.wraps()) && self.max_len(ranked_total) > PAGE_SIZE
+    }
+
+    // A rerank can replace only a collapsed list at position zero. A no-op must not undo the new first choice.
+    pub fn uses_key(&self, key: Key, ranked_total: u32) -> bool {
+        let plain = key.modifiers == 0;
+        let flypy = match &self.list {
+            PreviousList::Flypy(old) => Some(&old.cands),
+            PreviousList::Pinyin { .. } => None,
+        };
+        let nav = plain || (key.modifiers == MOD_SHIFT && flypy.is_some());
+        let len = self.max_len(ranked_total);
+        match key.kind {
+            KeyKind::Char | KeyKind::Keypad if plain && matches!(key.ch, '1'..='9') => {
+                (key.ch as usize - '1' as usize) < len
+            }
+            KeyKind::Char if plain && key.ch == '-' => self.uses_page(-1, ranked_total),
+            KeyKind::Char if plain && key.ch == '=' => self.uses_page(1, ranked_total),
+            KeyKind::PageUp if plain => self.uses_page(-1, ranked_total),
+            KeyKind::PageDown if plain => self.uses_page(1, ranked_total),
+            KeyKind::Left | KeyKind::Up if nav => self.wraps() && len > 1,
+            KeyKind::Right if nav => len > 1,
+            KeyKind::Down if nav => len > 1 || flypy.is_some_and(|c| !c.vertical),
+            KeyKind::Tab if nav => {
+                flypy.is_some_and(|c| if c.vertical { c.win_expand && len > PAGE_SIZE } else { len > 1 })
+            }
+            _ => false,
+        }
+    }
+}
+
+enum PreviousList {
+    // Pinyin promotes one sentence in a retained pool; Shuangpin rebuilds the list and its readings.
+    Pinyin { pick: usize, len: usize },
+    Flypy(Box<PreviousFlypy>),
+}
+
+struct PreviousFlypy {
+    cands: Cands,
+    meta: Vec<FlypyCandMeta>,
+    decoded: Vec<FlypyDecodedWord>,
+    preedit: String,
+    trailing: String,
+    promoted: Option<(String, usize)>,
 }
 
 impl RerankJob {
@@ -412,12 +483,68 @@ impl Engine {
         self.rerank_job.take()
     }
 
-    /// docs/spec/semantic-rerank.md §6.4: puts the chosen paths into the composition and returns the new output. `None` (nothing changes) when the
-    /// result is stale (another decode since the job, docs/spec/semantic-rerank.md §6.2), `path` no longer holds the words the job was
-    /// made from at every stretch (e.g. the same job's other result was applied), the candidate window is open, the
-    /// prediction row is entered (defer until cancellation), or every stretch kept its first path and the screen shows it (`Held`). Syllables, cursor, fixed words and the candidate window
-    /// are not touched; the prediction row is recomputed only when one is showing (a row the key rules cleared stays cleared).
     pub fn apply_rerank(&mut self, r: RerankResult) -> Result<Option<Output>, EngineError> {
+        self.apply_rerank_inner(r, false).map(|(out, _)| out)
+    }
+
+    pub fn apply_polled_rerank(
+        &mut self,
+        r: RerankResult,
+    ) -> Result<(Option<Output>, Option<PreviousCandidates>), EngineError> {
+        self.apply_rerank_inner(r, true)
+    }
+
+    pub fn current_output(&self) -> Output {
+        self.view(true, String::new())
+    }
+
+    fn take_previous_candidates(&mut self, pick: usize) -> Option<PreviousCandidates> {
+        let list = match self.layout {
+            Layout::Pinyin if pick < self.pinyin.rerank_pool.len() => {
+                PreviousList::Pinyin { pick, len: self.pinyin.cands.len() }
+            }
+            Layout::Flypy => PreviousList::Flypy(Box::new(PreviousFlypy {
+                cands: self.cands.take()?,
+                meta: std::mem::take(&mut self.flypy.cand_meta),
+                decoded: std::mem::take(&mut self.flypy.decoded),
+                preedit: std::mem::take(&mut self.flypy.preedit_unconfirmed),
+                trailing: self.flypy.trailing_raw.clone(),
+                promoted: self.flypy.promoted_mixed.take(),
+            })),
+            _ => return None,
+        };
+        Some(PreviousCandidates { generation: self.generation, path: self.path.clone(), list })
+    }
+
+    pub fn restore_candidates(&mut self, previous: PreviousCandidates) -> bool {
+        if previous.generation != self.generation {
+            return false;
+        }
+        self.path = previous.path;
+        match previous.list {
+            PreviousList::Pinyin { pick, .. } => {
+                self.pinyin.rerank_pool[..=pick].rotate_left(1);
+                self.pinyin.rebuild_cands();
+            }
+            PreviousList::Flypy(old) => {
+                self.flypy_restore_last_en_own();
+                self.cands = Some(old.cands);
+                self.flypy.cand_meta = old.meta;
+                self.flypy.decoded = old.decoded;
+                self.flypy.preedit_unconfirmed = old.preedit;
+                self.flypy.trailing_raw = old.trailing;
+                self.flypy.promoted_mixed = old.promoted;
+                self.flypy_sync_mixed_casing();
+            }
+        }
+        true
+    }
+
+    fn apply_rerank_inner(
+        &mut self,
+        r: RerankResult,
+        keep_previous: bool,
+    ) -> Result<(Option<Output>, Option<PreviousCandidates>), EngineError> {
         let cands_ok = self.punct_popup.is_none()
             && match self.layout {
                 Layout::Flypy => {
@@ -428,26 +555,26 @@ impl Engine {
                 _ => self.cands.is_none(),
             };
         if r.generation != self.generation {
-            return Ok(None);
+            return Ok((None, None));
         }
         if !cands_ok {
             self.held.texts = None;
-            return Ok(None);
+            return Ok((None, None));
         }
         if let Some(preview) = &mut self.pred_preview {
             preview.rerank = Some(r);
-            return Ok(None);
+            return Ok((None, None));
         }
         let holds = |c: &Choice| {
             self.path.get(c.at..c.at + c.expect.len()).is_some_and(|ws| ws.iter().map(|w| &w.word).eq(c.expect.iter()))
         };
         let held = self.held.texts.take().is_some();
         if !r.choices.iter().all(holds) {
-            return if held { self.handled().map(Some) } else { Ok(None) };
+            return Ok((held.then(|| self.current_output()), None));
         }
         let changes: Vec<Choice> = r.choices.into_iter().filter(|c| c.pick != c.shown).collect();
         if changes.is_empty() {
-            return if held { self.handled().map(Some) } else { Ok(None) };
+            return Ok((held.then(|| self.current_output()), None));
         }
         let flypy_pick = self.flypy.rerank_readings.get(changes[0].pick).cloned();
         let pinyin_pick = changes[0].pick;
@@ -456,6 +583,11 @@ impl Engine {
         self.catch_up_pred();
         // Renew generation once a change is committed so re-applying the same job (even if re-run via C ABI) is always SHANJIE_NO_CHANGE.
         self.generation = next_generation();
+        let view = self.cands.as_ref().map_or(
+            FlypyCandView { vertical: self.cand_vertical, ms: self.key_scheme == 1, win_expand: self.vertical_expand },
+            |c| FlypyCandView { vertical: c.vertical, ms: c.ms, win_expand: c.win_expand },
+        );
+        let previous = if keep_previous { self.take_previous_candidates(pinyin_pick) } else { None };
         // Right to left, so the earlier ranges still point at their words.
         for c in changes.into_iter().rev() {
             self.path.splice(
@@ -492,14 +624,6 @@ impl Engine {
             };
             self.flypy_sync_mixed_casing();
             self.flypy.preedit_unconfirmed = format!("{decoded_text}{}", self.flypy.trailing_raw);
-            let view = self.cands.as_ref().map_or(
-                FlypyCandView {
-                    vertical: self.cand_vertical,
-                    ms: self.key_scheme == 1,
-                    win_expand: self.vertical_expand,
-                },
-                |c| FlypyCandView { vertical: c.vertical, ms: c.ms, win_expand: c.win_expand },
-            );
             let segs = crate::flypy::segment_with(&self.shuangpin_scheme, &self.flypy.raw_buf);
             let total_span: usize = self.flypy.decoded.iter().map(|w| w.span_len).sum();
             let decoded_n = total_span.min(crate::flypy::valid_prefix_len(&segs));
@@ -512,22 +636,19 @@ impl Engine {
                     self.flypy.preedit_unconfirmed = word;
                 }
             }
-            return self.handled().map(Some);
-        }
-        if self.layout == Layout::Pinyin {
+        } else if self.layout == Layout::Pinyin {
             if pinyin_pick < self.pinyin.rerank_pool.len() {
                 self.pinyin.rerank_pool[..=pinyin_pick].rotate_right(1);
                 self.pinyin.rebuild_cands();
             }
-            return self.handled().map(Some);
+        } else {
+            self.display = self.path.iter().map(|p| p.word.as_str()).collect();
+            self.prev_reranked = true;
+            self.mixed_sync();
+            if !self.pred.is_empty() {
+                self.refresh_pred();
+            }
         }
-        // `refresh_lm` builds the display from exactly the strings of `path`.
-        self.display = self.path.iter().map(|p| p.word.as_str()).collect();
-        self.prev_reranked = true;
-        self.mixed_sync(); // docs/spec/english-mixed.md §4.4: the token's writing follows the path the rerank chose
-        if !self.pred.is_empty() {
-            self.refresh_pred();
-        }
-        self.handled().map(Some)
+        Ok((Some(self.handled()?), previous))
     }
 }

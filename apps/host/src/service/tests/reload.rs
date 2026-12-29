@@ -16,7 +16,11 @@ fn debug_trace_records_timeline_jobs_without_input_or_application_names() {
 
     let auth = ConnAuth { exe_basename: Some("notepad.exe".to_owned()), ..ConnAuth::default() };
     for k in [ch('s'), ch('u'), ch('3'), ch('c'), ch('l'), ch('3')] {
-        let _ = svc.handle(1, ClientMsg::Key { ctx: 1, key: k, allow_learning: true, left_context: Vec::new() }, &auth);
+        let _ = svc.handle(
+            1,
+            ClientMsg::Key { ctx: 1, shown_snap: 0, key: k, allow_learning: true, left_context: Vec::new() },
+            &auth,
+        );
     }
     let me = Owner { conn: 1, ctx: 1 };
     svc.rerank_worker.wait_until_ready(me, Duration::from_secs(10));
@@ -24,15 +28,18 @@ fn debug_trace_records_timeline_jobs_without_input_or_application_names() {
     let _ = svc.handle(1, ClientMsg::Poll { ctx: 1, snap: 0 }, &auth);
     let _ = svc.handle(
         1,
-        ClientMsg::Key { ctx: 1, key: key_enter(), allow_learning: true, left_context: Vec::new() },
+        ClientMsg::Key { ctx: 1, shown_snap: 0, key: key_enter(), allow_learning: true, left_context: Vec::new() },
         &auth,
     );
 
-    let _ =
-        svc.handle(1, ClientMsg::Key { ctx: 2, key: ch('j'), allow_learning: false, left_context: Vec::new() }, &auth);
     let _ = svc.handle(
         1,
-        ClientMsg::Key { ctx: 2, key: key_enter(), allow_learning: false, left_context: Vec::new() },
+        ClientMsg::Key { ctx: 2, shown_snap: 0, key: ch('j'), allow_learning: false, left_context: Vec::new() },
+        &auth,
+    );
+    let _ = svc.handle(
+        1,
+        ClientMsg::Key { ctx: 2, shown_snap: 0, key: key_enter(), allow_learning: false, left_context: Vec::new() },
         &auth,
     );
     let (started, ready) = mpsc::channel();

@@ -77,6 +77,7 @@ fn clients() -> Vec<ClientMsg> {
         ClientMsg::Hello { pid: 1234, tid: 5678, app_id: w("notepad.exe") },
         ClientMsg::Key {
             ctx: u64::MAX,
+            shown_snap: 42,
             key: Key { kind: 1, ch: 's' as u32, modifiers: 1 | 2 | 16 },
             allow_learning: true,
             left_context: w("前面文字"),
@@ -87,13 +88,13 @@ fn clients() -> Vec<ClientMsg> {
         ClientMsg::Poll { ctx: 3, snap: u64::MAX },
         ClientMsg::GetConfig,
         ClientMsg::GetBackend,
-        ClientMsg::Pick { ctx: 9, index: 2, allow_learning: true },
-        ClientMsg::Pick { ctx: 9, index: 2, allow_learning: false },
+        ClientMsg::Pick { ctx: 9, shown_snap: 0, index: 2, allow_learning: true },
+        ClientMsg::Pick { ctx: 9, shown_snap: u64::MAX, index: 2, allow_learning: false },
         ClientMsg::SetAscii { ctx: 9, on: true, allow_learning: true },
         ClientMsg::SetAscii { ctx: 9, on: false, allow_learning: false },
         ClientMsg::ClearLearning,
-        ClientMsg::Page { ctx: 9, delta: -1 },
-        ClientMsg::Page { ctx: 9, delta: 1 },
+        ClientMsg::Page { ctx: 9, shown_snap: 0, delta: -1 },
+        ClientMsg::Page { ctx: 9, shown_snap: 42, delta: 1 },
         ClientMsg::MenuAction { action: MenuAction::SetLayoutStandard },
         ClientMsg::MenuAction { action: MenuAction::ToggleThisAppChat },
         ClientMsg::MenuAction { action: MenuAction::ToggleSimplifiedOutput },
@@ -250,13 +251,13 @@ fn types_are_white_listed_per_direction() {
 
 #[test]
 fn proto_version_and_refuse_and_reserved_type() {
-    assert_eq!(PROTO, 20);
+    assert_eq!(PROTO, 21);
     let f = encode_server(7, &ServerMsg::Refuse { reason: REFUSE_PROTO }).unwrap();
-    let mut want = vec![20, 0, 0, 0, 20, 0, 0x82, 0];
+    let mut want = vec![20, 0, 0, 0, 21, 0, 0x82, 0];
     want.extend_from_slice(&7u64.to_le_bytes());
     want.extend_from_slice(&1u32.to_le_bytes());
     assert!(f == want);
-    for old_proto in (4u16..=19u16).chain([21u16]) {
+    for old_proto in (4u16..=20u16).chain([22u16]) {
         let mut hello = encode_client(9, &ClientMsg::Hello { pid: 2, tid: 3, app_id: vec![] }).unwrap();
         set_proto(&mut hello, old_proto);
         assert!(matches!(HostSession::default().accept(&hello), Accept::VersionMismatch(9)));
@@ -380,6 +381,7 @@ fn bounded_strings_and_page_delta_checks() {
             1,
             &ClientMsg::Key {
                 ctx: 1,
+                shown_snap: 0,
                 key: Key { kind: 1, ch: 'a' as u32, modifiers: 0 },
                 allow_learning: false,
                 left_context: bad,
@@ -392,6 +394,7 @@ fn bounded_strings_and_page_delta_checks() {
         1,
         &ClientMsg::Key {
             ctx: 1,
+            shown_snap: 0,
             key: Key { kind: 1, ch: 'a' as u32, modifiers: 0 },
             allow_learning: false,
             left_context: vec![0x4e00; LEFT_MAX_UTF16 + 1],
@@ -401,7 +404,7 @@ fn bounded_strings_and_page_delta_checks() {
     assert!(decode_client(&big_left).is_none(), "left_context > 256");
     // Page delta only -1 or +1.
     for bad_delta in [0i8, 2, -2, 127, -128] {
-        let f = encode_client(1, &ClientMsg::Page { ctx: 1, delta: bad_delta }).unwrap();
+        let f = encode_client(1, &ClientMsg::Page { ctx: 1, shown_snap: 0, delta: bad_delta }).unwrap();
         assert!(decode_client(&f).is_none(), "bad page delta {bad_delta}");
     }
 }

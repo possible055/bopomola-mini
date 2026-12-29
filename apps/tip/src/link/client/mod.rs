@@ -205,13 +205,24 @@ fn call_msg(link: &mut Link, m: ClientMsg) -> Result<(Out, bool), Step> {
     core.call_msg(&mut port, m)
 }
 
-fn call_action(m: ClientMsg) -> Option<Out> {
+pub(crate) fn candidates_presented(ctx: u64) {
+    let _ = LINK.try_with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut()
+            && let Some(link) = slot.as_mut()
+        {
+            link.core.candidates_presented(ctx);
+        }
+    });
+}
+
+fn call_action(message: impl FnOnce(&ConnState) -> ClientMsg) -> Option<Out> {
     if blocked() {
         return None;
     }
     LINK.try_with(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else { return None };
         let link = slot.as_mut()?;
+        let m = message(&link.core);
         match call_msg(link, m) {
             Ok((o, keep)) => {
                 if !keep {
@@ -234,13 +245,14 @@ fn call_action(m: ClientMsg) -> Option<Out> {
 
 #[cfg(test)]
 fn call(link: &mut Link, ctx: u64, k: Key, allow_learning: bool, left_context: &[u16]) -> Result<(Out, bool), Step> {
-    call_msg(link, ClientMsg::Key { ctx, key: k, allow_learning, left_context: left_context.to_vec() })
+    let shown_snap = link.core.shown_snap(ctx);
+    call_msg(link, ClientMsg::Key { ctx, shown_snap, key: k, allow_learning, left_context: left_context.to_vec() })
 }
 
 /// Mouse pick of candidate/prediction index `index` for `ctx`; never reconnects on pipe failure.
 pub fn pick(ctx: u64, index: u32, allow_learning: bool) -> Option<Out> {
     let allow_learning = allow_learning && allow_learning_process();
-    call_action(ClientMsg::Pick { ctx, index, allow_learning })
+    call_action(|core| ClientMsg::Pick { ctx, shown_snap: core.shown_snap(ctx), index, allow_learning })
 }
 
 /// Candidate page turn (`delta` in {-1, +1}) for `ctx`; rejects out-of-range deltas locally.
@@ -248,7 +260,7 @@ pub fn page(ctx: u64, delta: i8) -> Option<Out> {
     if delta != -1 && delta != 1 {
         return None;
     }
-    call_action(ClientMsg::Page { ctx, delta })
+    call_action(|core| ClientMsg::Page { ctx, shown_snap: core.shown_snap(ctx), delta })
 }
 
 /// One key for `ctx` (this thread's context; its meaning stays inside this connection). `composing`: this instance has a composition
@@ -350,7 +362,7 @@ pub fn transfer_pending_to_late() {
 /// Switches engine ASCII mode (`T_SET_ASCII`) for an open composition in `ctx`; never reconnects on write failure.
 pub fn set_ascii(ctx: u64, on: bool, allow_learning: bool) -> Option<Out> {
     let allow_learning = allow_learning && allow_learning_process();
-    call_action(ClientMsg::SetAscii { ctx, on, allow_learning })
+    call_action(|_| ClientMsg::SetAscii { ctx, on, allow_learning })
 }
 
 /// Refreshes this thread's cached `ClientConfig` from the host if already connected (WIN-W1 §1.2, W1-05).
@@ -481,6 +493,11 @@ fn tell(m: ClientMsg) {
             Some(link) => {
                 let sent = link.send(&m, Instant::now() + REPLY).is_ok();
                 link.core.composing = false;
+                if let ClientMsg::Release { ctx } = m
+                    && link.core.candidate_snap.as_ref().is_some_and(|s| s.ctx == ctx)
+                {
+                    link.core.candidate_snap = None;
+                }
                 link.last = Instant::now();
                 sent
             }

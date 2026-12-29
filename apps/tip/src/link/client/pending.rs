@@ -184,7 +184,13 @@ pub(crate) fn key_attempt_conn(
     left_context: &[u16],
     again: bool,
 ) -> (KeyAttempt, bool) {
-    let msg = ClientMsg::Key { ctx, key: k, allow_learning, left_context: left_context.to_vec() };
+    let msg = ClientMsg::Key {
+        ctx,
+        shown_snap: core.shown_snap(ctx),
+        key: k,
+        allow_learning,
+        left_context: left_context.to_vec(),
+    };
     match core.call_msg(port, msg) {
         Ok((o, keep)) => (KeyAttempt::Done(Reply::Out(o)), !keep),
         Err(Step::Write(e)) => {

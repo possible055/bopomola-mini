@@ -188,10 +188,10 @@ unsafe fn product<const GROUPS: usize>(
 ) -> [[__m256; 2]; M] {
     // SAFETY: the caller selected the ISA; only single-pass AVX2 uses 32-wide groups.
     unsafe {
-        match (GROUPS, rows) {
-            (RERANK_GROUPS, 1) => product_rows::<1, GROUPS>(isa, blocks, packet),
-            (RERANK_GROUPS, 2) => product_rows::<2, GROUPS>(isa, blocks, packet),
-            (RERANK_GROUPS, 3) => product_rows::<3, GROUPS>(isa, blocks, packet),
+        match (isa, rows) {
+            (Isa::Avx2, 1) => product_rows::<1, GROUPS>(isa, blocks, packet),
+            (Isa::Avx2, 2) => product_rows::<2, GROUPS>(isa, blocks, packet),
+            (Isa::Avx2, 3) => product_rows::<3, GROUPS>(isa, blocks, packet),
             _ => product_rows::<M, GROUPS>(isa, blocks, packet),
         }
     }
@@ -498,6 +498,8 @@ fn avx2_matches_signed_scalar_at_pair_limits() {
         let mut scores = vec![0.5; rows * N];
         let mut logits = vec![0.5; rows * (N - 1)];
         let mut fresh = vec![f32::NAN; rows * (2 * N - 1)];
+        let mut pred_scores = vec![0.5; rows * N];
+        let mut pred_logits = vec![0.5; rows * (N - 1)];
         // SAFETY: AVX2 was checked above.
         unsafe {
             linear::<1, RERANK_GROUPS>(Isa::Avx2, &input, &[1.0; 4 * K], &mut scores, (rows, 4 * K, N), &packets)
@@ -507,13 +509,23 @@ fn avx2_matches_signed_scalar_at_pair_limits() {
             fused_head::<1, RERANK_GROUPS, true>(Isa::Avx2, &input, &[0.25; 2 * N - 1], &mut fresh, rows, 0, &wide)
                 .unwrap();
         }
+        for (r, row) in input.chunks_exact_mut(4 * K).enumerate() {
+            row[r % 4 * K + 3] += 0.25;
+        }
+        // SAFETY: AVX2 was checked above.
+        unsafe {
+            linear::<2, 1>(Isa::Avx2, &input, &[1.0; 4 * K], &mut pred_scores, (rows, 4 * K, N), &packets).unwrap();
+            fused_head::<2, 1, false>(Isa::Avx2, &input, &[1.0; N - 1], &mut pred_logits, rows, 0, &packets).unwrap();
+        }
         for (r, row) in scores.chunks_exact(N).enumerate() {
             for (j, &score) in row.iter().enumerate() {
                 let w = weights[0][j];
                 let dot = 127.0 * f32::from(w[0]) + (r + 1) as f32 * f32::from(w[3]);
                 assert_eq!(score, 0.5 + dot);
+                assert_eq!(pred_scores[r * N + j], 0.5 + dot + 0.25 * f32::from(w[3]));
             }
             assert_eq!(&logits[r * (N - 1)..][..N - 1], &row[..N - 1]);
+            assert_eq!(&pred_logits[r * (N - 1)..][..N - 1], &pred_scores[r * N..][..N - 1]);
             for (j, &value) in fresh[r * (2 * N - 1)..][..2 * N - 1].iter().enumerate() {
                 assert_eq!(value, (row[j % N] - 0.5) * 0.25);
             }

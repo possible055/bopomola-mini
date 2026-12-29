@@ -1,5 +1,5 @@
-use crate::com::service::TextService_Impl;
 use crate::com::service::layout::LayoutRetry;
+use crate::com::service::{TextService_Impl, ctx_id};
 use crate::com::timers::{self, TimerKind};
 use crate::document::doc;
 use crate::document::layout_retry::LayoutRetryGate;
@@ -85,13 +85,20 @@ impl TextService_Impl {
                     svc.handle_cand_action(act);
                 });
                 let mgr = self.ui_elem_mgr();
+                let active_list = show.selected.is_some();
                 let (retry, presented) = cand::present_with_result(mgr.as_ref(), show, Some(cb));
-                if let (Some(trace), Some(endpoint)) = (&self.latency, presented)
+                if let Some(endpoint) = presented
                     && self.active.get()
-                    && !self.last_field_sensitive.get()
                     && self.presentation.try_borrow().is_ok_and(|pr| pr.generation() == ui_gen)
                 {
-                    trace.presented(endpoint);
+                    if active_list && let Some(c) = self.comp.borrow().as_ref() {
+                        client::candidates_presented(ctx_id(&c.ctx));
+                    }
+                    if let Some(trace) = &self.latency
+                        && !self.last_field_sensitive.get()
+                    {
+                        trace.presented(endpoint);
+                    }
                 }
                 if let Some(retry_show) = retry
                     && let Some((comp_key, ctx_key)) = comp_keys

@@ -97,8 +97,9 @@ pub fn encode_client(seq: u64, m: &ClientMsg) -> Option<Vec<u8>> {
             e.u32(*tid);
             e.text(app_id);
         }
-        ClientMsg::Key { ctx, key, allow_learning, left_context } => {
+        ClientMsg::Key { ctx, shown_snap, key, allow_learning, left_context } => {
             e.u64(*ctx);
+            e.u64(*shown_snap);
             e.u32(key.kind);
             e.u32(key.ch);
             e.u32(key.modifiers);
@@ -111,8 +112,9 @@ pub fn encode_client(seq: u64, m: &ClientMsg) -> Option<Vec<u8>> {
             e.u64(*snap);
         }
         ClientMsg::GetConfig | ClientMsg::GetBackend | ClientMsg::ClearLearning => {}
-        ClientMsg::Pick { ctx, index, allow_learning } => {
+        ClientMsg::Pick { ctx, shown_snap, index, allow_learning } => {
             e.u64(*ctx);
+            e.u64(*shown_snap);
             e.u32(*index);
             e.flag(*allow_learning);
         }
@@ -121,8 +123,9 @@ pub fn encode_client(seq: u64, m: &ClientMsg) -> Option<Vec<u8>> {
             e.flag(*on);
             e.flag(*allow_learning);
         }
-        ClientMsg::Page { ctx, delta } => {
+        ClientMsg::Page { ctx, shown_snap, delta } => {
             e.u64(*ctx);
+            e.u64(*shown_snap);
             e.u8(*delta as u8);
         }
         ClientMsg::MenuAction { action } => {
@@ -386,29 +389,31 @@ pub fn decode_client(frame: &[u8]) -> Option<(u64, ClientMsg)> {
         }
         T_KEY => {
             let ctx = d.u64()?;
+            let shown_snap = d.u64()?;
             let key = Key { kind: d.u32()?, ch: d.u32()?, modifiers: d.u32()? };
             let allow_learning = d.flag()?;
             let left_context = d.text_bounded(LEFT_MAX_UTF16)?;
             if !line_text_ok(&left_context) {
                 return None;
             }
-            ClientMsg::Key { ctx, key, allow_learning, left_context }
+            ClientMsg::Key { ctx, shown_snap, key, allow_learning, left_context }
         }
         T_RELEASE => ClientMsg::Release { ctx: d.u64()? },
         T_RESET => ClientMsg::Reset { ctx: d.u64()? },
         T_POLL => ClientMsg::Poll { ctx: d.u64()?, snap: d.u64()? },
         T_GET_CONFIG => ClientMsg::GetConfig,
         T_GET_BACKEND => ClientMsg::GetBackend,
-        T_PICK => ClientMsg::Pick { ctx: d.u64()?, index: d.u32()?, allow_learning: d.flag()? },
+        T_PICK => ClientMsg::Pick { ctx: d.u64()?, shown_snap: d.u64()?, index: d.u32()?, allow_learning: d.flag()? },
         T_SET_ASCII => ClientMsg::SetAscii { ctx: d.u64()?, on: d.flag()?, allow_learning: d.flag()? },
         T_CLEAR_LEARNING => ClientMsg::ClearLearning,
         T_PAGE => {
             let ctx = d.u64()?;
+            let shown_snap = d.u64()?;
             let delta = d.u8()? as i8;
             if delta != -1 && delta != 1 {
                 return None;
             }
-            ClientMsg::Page { ctx, delta }
+            ClientMsg::Page { ctx, shown_snap, delta }
         }
         T_MENU_ACTION => ClientMsg::MenuAction { action: MenuAction::from_u8(d.u8()?)? },
         _ => return None,

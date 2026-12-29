@@ -622,6 +622,33 @@ fn poll_snapshot_allowed_restricts_open_bar_to_flypy_and_pinyin() {
     assert!(poll_snapshot_allowed(2, &open_bar), "Flypy allows top-of-page unexpanded open-bar snapshot");
     assert!(poll_snapshot_allowed(3, &open_bar), "Pinyin allows top-of-page unexpanded open-bar snapshot");
 
+    for presented in [false, true] {
+        let mut pipe = MockPipe::new(0);
+        let mut core = ConnState::new();
+        core.config.layout = 3;
+        let reply = ServerMsg::Polled(proto::Polled {
+            config_gen: core.config.config_gen,
+            pending: false,
+            pred_pending: false,
+            what: PollResult::Snapshot { snap: 42, out: open_bar.clone() },
+        });
+        pipe.reads.push_back(MockRead::Frame(proto::encode_server(1, &reply).unwrap()));
+        assert!(matches!(poll_conn(&mut core, &mut pipe, 7, 0), Asked::Snapshot { snap: 42, .. }));
+        core.candidates_presented(if presented { 7 } else { 8 });
+        if !presented {
+            assert!(matches!(poll_conn(&mut core, &mut pipe, 7, 42), Asked::Running));
+        }
+        pipe.reads.push_back(MockRead::Frame(proto::encode_server(2, &ServerMsg::Out(passive.clone())).unwrap()));
+        let key = Key { kind: 1, ch: '2' as u32, modifiers: 0 };
+        let mut slot = Some(core);
+        assert!(matches!(pipe.send_key(&mut slot, 7, key, true), Reply::Out(_)));
+        let Some((2, ClientMsg::Key { shown_snap, .. })) = proto::decode_client(&pipe.written[1]) else {
+            panic!("missing selection message")
+        };
+        assert_eq!(shown_snap, if presented { 42 } else { 0 });
+        assert_eq!(slot.unwrap().shown_snap(7), 0);
+    }
+
     let mut moved = open_bar.clone();
     moved.candidate_selected = 1;
     assert!(!poll_snapshot_allowed(2, &moved), "moved selection must fail snapshot check for Flypy");

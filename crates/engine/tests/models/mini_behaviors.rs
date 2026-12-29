@@ -111,6 +111,10 @@ fn symbol_preserves_pending_keys_across_display_modes() {
         assert_eq!(p, if raw { "su，" } else { "，" }, "ctrl punct su, (raw={raw})");
         e.reset(ResetMode::Discard);
 
+        let (c, p) = press_keys(&mut e, &[Key::ch('h', MOD_SHIFT), Key::ch('i', 0), Key::ch(',', MOD_CONTROL)]);
+        assert_eq!((c.as_str(), p.as_str()), ("", "Hi，"), "ctrl punct Hi, (raw={raw})");
+        e.reset(ResetMode::Discard);
+
         let (c, p) = press_keys(&mut e, &[Key::ch('1', 0), Key::ch('`', 0)]);
         assert_eq!((c.as_str(), p.as_str()), ("", "1`"), "backtick 1` (raw={raw})");
         e.reset(ResetMode::Discard);

@@ -50,7 +50,9 @@ Semantic reranking and prediction each run on a dedicated worker thread. Most ke
    - Rerank jobs (`RerankJob::run_cancellable`) check a shared atomic `live_token` across layers, tiles, and helper-thread joins (`tinylm/cancel.rs`), aborting when a newer job is queued, when the composition invalidates without queuing a new rerank (`discard_if_stale`), when composition ends, or on worker shutdown.
    - Prediction jobs (`PredJob`) poll a shared generation counter (`PredJob::live`) every 512 entries during index scans and skip model scoring when stale.
 
-For the keys that wait for an in-flight rerank and the timeout behavior, see [Committing text](behavior.md#committing-text).
+For Pinyin and Shuangpin, a rerank can replace an open candidate list. The host keeps the previous order and selection metadata with the outstanding snapshot. The TIP records the new list as shown only after the TSF or Direct2D presentation succeeds. A digit, mouse pick, or navigation action arriving before that point uses the previous list. If the matching state has expired, the host refreshes the list without selecting a different item.
+
+An unmodified `Space` on the first candidate of the unexpanded first page can still accept a reranked first choice. For the keys that wait for an in-flight rerank and the timeout behavior, see [Committing text](behavior.md#committing-text).
 
 ### 2.3 Settings
 
@@ -187,7 +189,9 @@ The host resolves the scoring profile for each application. See [Chat and Formal
 
 The TIP and Settings communicate with the host through a local named pipe. The [protocol codec](../crates/protocol/src/codec.rs) uses little-endian frames up to 64 KiB, including the 16-byte header: total length, protocol version, message type, and sequence number.
 
-A connection starts with `Hello` and `Welcome` (currently `PROTO = 20`). Increase `PROTO` on any wire-format or contract change. A version mismatch causes refusal (`REFUSE_PROTO`); restart affected applications to reload the TIP.
+A connection starts with `Hello` and `Welcome` (currently `PROTO = 21`). Increase `PROTO` on any wire-format or contract change. A version mismatch causes refusal (`REFUSE_PROTO`); restart affected applications to reload the TIP.
+
+`Poll.snap` acknowledges a snapshot written to the document. `Key`, `Pick`, and `Page` carry a separate `shown_snap` (`u64`) for the candidate list actually presented to the user, or zero for the list from the synchronous response. No candidate text or extra round trip is needed to identify the list.
 
 The host authorizes requests using the caller's token. The TIP also checks the current input field. See [Security and Privacy](security.md) for connection checks, permissions, and user data.
 

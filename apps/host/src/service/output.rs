@@ -1,6 +1,6 @@
 use super::context::context_map;
 use super::rerank::Owner;
-use super::{ConfigSnapshot, ConnAuth, EngineSlot, InputService};
+use super::{ConfigSnapshot, ConnAuth, EngineSlot, InputService, Snapshot};
 use crate::config::profile;
 use crate::debug_trace::DebugTracer;
 use crate::simplified::{LoadError, RegionalPhrases, SimplifiedConverter, load_st_characters};
@@ -15,6 +15,18 @@ use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::{Arc, PoisonError};
+
+impl Snapshot {
+    pub(super) fn reconcile(self, engine: &mut Engine, shown_snap: u64) -> Option<Output> {
+        let previous = self.previous?;
+        let matched = if shown_snap == 0 {
+            engine.restore_candidates(previous)
+        } else {
+            shown_snap == self.id && previous.generation() == engine.rerank_generation()
+        };
+        (!matched).then(|| engine.current_output())
+    }
+}
 
 pub(super) struct SimplifiedOutput {
     converter: SimplifiedConverter,

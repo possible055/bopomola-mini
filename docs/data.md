@@ -37,7 +37,13 @@ The [engine constructor](../crates/engine/src/engine/lifecycle.rs) and [table lo
 
 The [English spelling table](../crates/engine/src/engine/english/index.rs) embeds `data/english-extra.txt` and `data/lexicon/names-english.txt` at compile time. Replacing just the installed text files does not update it.
 
-When `SimplifiedOutput` is enabled, the host uses [OpenCC](../apps/host/src/simplified.rs) to convert committed text through compatibility ideographs (`CJK_Compatibility_Ideographs.txt`), Taiwan variant reversal (`TWVariantsRevPhrases.txt`, `TWVariantsRev.txt`), optional regional phrases (`TWPhrasesRev.txt` when `SimplifiedPhrases` is enabled), and Traditional-to-Simplified conversion (`TSPhrases.txt`, `TSCharacters.txt`), verifying loaded tables against the embedded `SHA256SUMS`. When `SimplifiedContextMode` is active alongside `SimplifiedOutput`, `STCharacters.txt` normalizes unambiguous Simplified characters in surrounding left context and learning inputs back to Traditional before engine scoring without modifying `learning.tsv` on disk. Preedit and candidates remain Traditional; if tables cannot load (logged as event 6) or a converted commit exceeds the IPC frame limit (`FrameTooLarge`), the host falls back cleanly without failing the keystroke.
+With [Simplified Chinese output](behavior.md#simplified-chinese-output) enabled, the host [converts each commit](../apps/host/src/simplified.rs) using OpenCC tables verified against the embedded `SHA256SUMS`. It normalizes compatibility ideographs (`CJK_Compatibility_Ideographs.txt`), resolves Taiwan variants (`TWVariantsRevPhrases.txt`, `TWVariantsRev.txt`) with optional regional phrases taking precedence (`TWPhrasesRev.txt`), then simplifies phrases and characters (`TSPhrases.txt`, `TSCharacters.txt`). A failed optional table disables only the corresponding option. If a required conversion table fails to load or a converted commit exceeds the IPC frame limit, the host reports event 6 and keeps the original text.
+
+The separate [context map](../apps/host/src/service/context.rs) applies only to the external document prefix of a [TinyLM rerank job](../crates/engine/src/engine/jobs/rerank.rs). It leaves the composition, n-gram scoring, prediction and learning inputs unchanged. All active modes map only Han characters absent from TinyLM's vocabulary to characters it knows:
+
+- `Unique` requires a single Traditional source in `TSCharacters.txt`.
+- `Bidirectional` also requires a unique reverse match in `STCharacters.txt`.
+- `Variants` applies the bidirectional check after merging reviewed spelling variants such as `館` and `舘`. It leaves ambiguous characters such as `发` (`發` or `髮`) unchanged.
 
 ### Pack composition
 

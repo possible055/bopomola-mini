@@ -41,7 +41,11 @@ fn key_enter() -> Key {
 }
 
 fn send_key(svc: &InputService, conn: u64, ctx: u64, key: Key, auth: &ConnAuth) -> proto::Out {
-    match svc.handle(conn, ClientMsg::Key { ctx, key, allow_learning: false, left_context: vec![] }, auth) {
+    match svc.handle(
+        conn,
+        ClientMsg::Key { ctx, shown_snap: 0, key, allow_learning: false, left_context: vec![] },
+        auth,
+    ) {
         Some(ServerMsg::Out(o)) => o,
         _ => panic!("expected ServerMsg::Out"),
     }
@@ -324,6 +328,67 @@ fn poll_dispatches_prediction_after_rerank_and_replays_until_ack() {
 }
 
 #[test]
+fn manual_selection_uses_the_presented_candidate_order() {
+    let auth = ConnAuth::default();
+    let me = Owner { conn: 1, ctx: 1 };
+    for (layout, keys, key, index) in [(3, "gongyuan", ch('2'), 1), (2, "gsyr", Key { kind: 16, ..ch('1') }, 0)] {
+        let (svc, _) = make_service(Settings { layout, ..Settings::default() });
+        let rerank = || {
+            let mut input = keys.chars();
+            let last = input.next_back().unwrap();
+            for c in input {
+                send_key(&svc, 1, 1, ch(c), &auth);
+            }
+            let initial = send_key(&svc, 1, 1, ch(last), &auth);
+            assert!(initial.pending);
+            assert!(!svc.rerank_worker.wait_until_ready(me, Duration::from_secs(30)));
+            let PollResult::Snapshot { snap, out } = svc.handle_poll(me, 0).what else { panic!("missing rerank") };
+            assert!(initial.candidates[0] != out.candidates[0]);
+            (initial, snap, out)
+        };
+        for presented in [false, true] {
+            for mouse in [false, true] {
+                let (initial, snap, ranked) = rerank();
+                let shown_snap = if presented { snap } else { 0 };
+                let visible = if presented { &ranked } else { &initial };
+                assert!(initial.candidates[index] != ranked.candidates[index]);
+                let msg = if mouse {
+                    ClientMsg::Pick { ctx: 1, shown_snap, index: index as u32, allow_learning: false }
+                } else {
+                    ClientMsg::Key { ctx: 1, shown_snap, key, allow_learning: false, left_context: vec![] }
+                };
+                let Some(ServerMsg::Out(picked)) = svc.handle(1, msg, &auth) else { panic!("missing pick") };
+                assert!(picked.commit == visible.candidates[index] && picked.preedit.is_empty());
+            }
+        }
+        let (initial, _, _) = rerank();
+        let moved = send_key(&svc, 1, 1, Key { kind: 10, ch: 0, modifiers: 0 }, &auth);
+        assert!(moved.candidates == initial.candidates && moved.candidate_selected == 1);
+        send_key(&svc, 1, 1, Key { kind: 6, ch: 0, modifiers: 0 }, &auth);
+        let (initial, _, ranked) = rerank();
+        let expected = if layout == 3 {
+            let unchanged = send_key(&svc, 1, 1, Key { kind: 13, ch: 0, modifiers: 0 }, &auth);
+            assert!(unchanged.candidates == ranked.candidates && unchanged.candidate_selected == 0);
+            &ranked.candidates[0]
+        } else {
+            let shifted = send_key(&svc, 1, 1, Key { kind: 10, ch: 0, modifiers: 1 }, &auth);
+            assert!(shifted.candidates == initial.candidates && shifted.candidate_selected == 1);
+            &initial.candidates[1]
+        };
+        let confirmed = send_key(&svc, 1, 1, Key { kind: 2, ch: 0, modifiers: 0 }, &auth);
+        assert!(confirmed.commit == *expected && confirmed.preedit.is_empty());
+        let (_, id, ranked) = rerank();
+        let stale = ClientMsg::Pick { ctx: 1, shown_snap: id + 1, index: 0, allow_learning: false };
+        let Some(ServerMsg::Out(refresh)) = svc.handle(1, stale, &auth) else { panic!("missing refresh") };
+        assert!(refresh.commit.is_empty() && refresh.candidates == ranked.candidates);
+        send_key(&svc, 1, 1, Key { kind: 6, ch: 0, modifiers: 0 }, &auth);
+        let (_, _, ranked) = rerank();
+        let automatic = send_key(&svc, 1, 1, Key { kind: 2, ch: 0, modifiers: 0 }, &auth);
+        assert!(automatic.commit == ranked.candidates[0] && automatic.preedit.is_empty());
+    }
+}
+
+#[test]
 fn wire_special_key_codes_match_engine_key_kind() {
     let (svc, _) = make_service(Settings::default());
     let auth = ConnAuth::default();
@@ -353,7 +418,13 @@ fn wire_special_key_codes_match_engine_key_kind() {
 fn send_key_ctx(svc: &InputService, conn: u64, ctx: u64, key: Key, left_context: &str, auth: &ConnAuth) -> proto::Out {
     match svc.handle(
         conn,
-        ClientMsg::Key { ctx, key, allow_learning: false, left_context: left_context.encode_utf16().collect() },
+        ClientMsg::Key {
+            ctx,
+            shown_snap: 0,
+            key,
+            allow_learning: false,
+            left_context: left_context.encode_utf16().collect(),
+        },
         auth,
     ) {
         Some(ServerMsg::Out(o)) => o,
@@ -479,7 +550,11 @@ impl Drop for LearningDir {
 
 fn learning_key(svc: &InputService, key: Key, left_context: &str) -> proto::Out {
     let left_context = left_context.encode_utf16().collect();
-    match svc.handle(1, ClientMsg::Key { ctx: 1, key, allow_learning: true, left_context }, &ConnAuth::default()) {
+    match svc.handle(
+        1,
+        ClientMsg::Key { ctx: 1, shown_snap: 0, key, allow_learning: true, left_context },
+        &ConnAuth::default(),
+    ) {
         Some(ServerMsg::Out(o)) => o,
         _ => panic!("expected ServerMsg::Out"),
     }
@@ -491,7 +566,7 @@ fn teach(svc: &InputService, keys: &str) -> String {
         let _ = learning_key(svc, ch(c), if i == 0 { "今天" } else { "" });
     }
     let _ = learning_key(svc, Key { kind: 10, ch: 0, modifiers: 0 }, "");
-    let pick = ClientMsg::Pick { ctx: 1, index: 2, allow_learning: true };
+    let pick = ClientMsg::Pick { ctx: 1, shown_snap: 0, index: 2, allow_learning: true };
     assert!(matches!(svc.handle(1, pick, &ConnAuth::default()), Some(ServerMsg::Out(_))));
     utf16_to_string(&learning_key(svc, key_enter(), "").commit)
 }
@@ -713,10 +788,11 @@ fn deferred_rebuild_promotes_on_pick_and_set_ascii_without_clobbering_config_gen
     assert!(cfg_mid2.mode_hint);
     assert!(cfg_mid2.config_gen > cfg_flypy.config_gen);
 
-    let pick_out = match svc.handle(1, ClientMsg::Pick { ctx: 1, index: 0, allow_learning: false }, &auth) {
-        Some(ServerMsg::Out(o)) => o,
-        _ => panic!("expected ServerMsg::Out"),
-    };
+    let pick_out =
+        match svc.handle(1, ClientMsg::Pick { ctx: 1, shown_snap: 0, index: 0, allow_learning: false }, &auth) {
+            Some(ServerMsg::Out(o)) => o,
+            _ => panic!("expected ServerMsg::Out"),
+        };
     assert!(pick_out.preedit.is_empty());
     let cfg_pinyin = svc.client_config();
     assert_eq!(cfg_pinyin.layout, 3, "Pick ending composition must promote deferred Pinyin engine");

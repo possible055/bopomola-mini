@@ -107,7 +107,7 @@ pub fn last_chars(s: &str, n: usize) -> String {
 /// a digit-string token, `digit_of`). No punctuation mark, tone symbol or space unit is one.
 pub fn english_of(reading: &str) -> Option<&str> {
     let w = reading.strip_prefix(PUNCT_PREFIX)?;
-    let text = !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b",.;/-".contains(&b));
+    let text = !w.is_empty() && w.chars().all(crate::language::layout::is_english_char);
     (text && digit_of(reading).is_none()).then_some(w)
 }
 

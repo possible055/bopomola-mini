@@ -326,7 +326,7 @@ impl Engine {
                 Ok(self.view(true, commit))
             }
             KeyKind::Space => {
-                // docs/spec/keys-and-composition.md §4.1.4: with the Space preference set, one press ends the run and types the space (or commits).
+                // docs/spec/keys-and-composition.md §4.1.4: where `space_follows` the run, one press ends it and types the space (or commits).
                 if m == 0
                     && let Some(r) = self.pref_space_after_run()
                 {

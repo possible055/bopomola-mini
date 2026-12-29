@@ -81,9 +81,12 @@ A fixed global profile takes precedence over application-specific settings. In a
 
 ## Simplified Chinese output
 
-- `SimplifiedOutput` (toggled in Settings, from the language-bar menu, or via `Ctrl+Alt+G`) converts committed text from Traditional to Simplified Chinese while keeping preedit and candidates in Traditional.
-- `SimplifiedPhrases` (enabled by default while Simplified output is on) applies Taiwan-to-Mainland regional phrase conversion (`TWPhrasesRev.txt`) before phrase/character simplification.
-- `SimplifiedContextMode` (`Off`, `Unique`, `Bidirectional`, `Variants`; `Unique` by default) maps unambiguous Simplified characters in surrounding left context and learning inputs back to Traditional before engine scoring when `SimplifiedOutput` is active, without rewriting `learning.tsv` on disk.
+`SimplifiedOutput` is off by default. Enable it in Settings, from the language-bar menu, or with `Ctrl+Alt+G`. Only committed text is converted to Simplified Chinese. Preedit and candidates stay in Traditional Chinese.
+
+Two independent options apply only when `SimplifiedOutput` is on. Both are off by default:
+
+- `SimplifiedPhrases` converts regional vocabulary within a single commit. For example, `記憶體` becomes `记忆体` by default or `内存` with this option on. Phrases cannot span commits.
+- `SimplifiedContextMode` defaults to `Off`. Turning on “簡體前文正規化” in Settings selects `Variants`. This requires both `DemoteSensitive` and `Rerank`. TinyLM receives a normalized copy of the document text to the left of the composition for reranking. The document and the context used for learning are not rewritten.
 
 ## Visual hints
 

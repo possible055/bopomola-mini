@@ -34,7 +34,7 @@ pub fn sanitize_app_profile_name(raw: &str) -> Option<String> {
 }
 
 /// Bump on any wire-format change.
-pub const PROTO: u16 = 20;
+pub const PROTO: u16 = 21;
 /// The most candidates one `Out` may carry (expanded grid up to 5 x 9 = 45; fits well inside `MAX_LEN`).
 pub const CAND_MAX: usize = 45;
 /// The longest candidate text of an `Out`, in UTF-16 units.
@@ -275,6 +275,8 @@ pub enum ClientMsg {
     /// `ctx` means something only inside the connection that sends it: the host's owner is `(connection, ctx)`.
     Key {
         ctx: u64,
+        /// Last candidate snapshot presented to the user, or 0 for the synchronous list.
+        shown_snap: u64,
         key: Key,
         allow_learning: bool,
         left_context: Vec<u16>,
@@ -298,6 +300,7 @@ pub enum ClientMsg {
     /// gate sampled with the click (PROTO 10); it only narrows the host's own learning write.
     Pick {
         ctx: u64,
+        shown_snap: u64,
         index: u32,
         allow_learning: bool,
     },
@@ -312,6 +315,7 @@ pub enum ClientMsg {
     /// Turns candidate page (`delta` must be `-1` or `+1`; W8).
     Page {
         ctx: u64,
+        shown_snap: u64,
         delta: i8,
     },
     MenuAction {

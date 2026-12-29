@@ -24,7 +24,7 @@ use crate::debug_trace::sysinfo::sample_process_resources;
 use crate::debug_trace::{DebugTracer, SessionMeta, sample_cpu};
 use bopomola_config::{ProfileMode, SettingKey, Settings, SettingsStore, StoreError};
 use bopomola_engine::api::{Assets, BuildConfig, JobResult, KeyContext, LiveConfig};
-use bopomola_engine::engine::{Engine, EngineError, KeyKind, Layout, ResetMode};
+use bopomola_engine::engine::{Engine, EngineError, KeyKind, Layout, PreviousCandidates, ResetMode};
 use bopomola_engine::lm::Profile;
 use bopomola_protocol::{
     self as proto, ClientConfig, ClientMsg, Key as WireKey, LEARNING_STATUS_UNAVAILABLE, MenuAction, Out, PollResult,
@@ -99,6 +99,7 @@ struct PendingEngine {
 struct Snapshot {
     id: u64,
     out: Out,
+    previous: Option<PreviousCandidates>,
 }
 
 #[derive(Clone, Copy)]
@@ -306,19 +307,20 @@ impl InputService {
             ClientMsg::Hello { .. } => None,
             ClientMsg::GetConfig => Some(ServerMsg::Config(self.client_config_for(auth))),
             ClientMsg::GetBackend => auth.may_menu_action.then(|| config::backend_status(&self.assets)),
-            ClientMsg::Key { ctx, key, allow_learning, mut left_context } => {
+            ClientMsg::Key { ctx, shown_snap, key, allow_learning, mut left_context } => {
                 let sanitized = WireKey { modifiers: crate::startup::sanitize_modifiers(key.modifiers), ..key };
-                let out = self.handle_key(Owner { conn, ctx }, sanitized, &mut left_context, allow_learning, auth);
+                let me = Owner { conn, ctx };
+                let out = self.handle_key(me, shown_snap, sanitized, &mut left_context, allow_learning, auth);
                 left_context.fill(0);
                 std::hint::black_box(&left_context);
                 Some(ServerMsg::Out(out))
             }
-            ClientMsg::Pick { ctx, index, allow_learning } => {
-                let out = self.handle_pick(Owner { conn, ctx }, index, allow_learning, auth);
+            ClientMsg::Pick { ctx, shown_snap, index, allow_learning } => {
+                let out = self.handle_pick(Owner { conn, ctx }, shown_snap, index, allow_learning, auth);
                 Some(ServerMsg::Out(out))
             }
-            ClientMsg::Page { ctx, delta } => {
-                let out = self.handle_page(Owner { conn, ctx }, delta, auth);
+            ClientMsg::Page { ctx, shown_snap, delta } => {
+                let out = self.handle_page(Owner { conn, ctx }, shown_snap, delta, auth);
                 Some(ServerMsg::Out(out))
             }
             ClientMsg::SetAscii { ctx, on, allow_learning } => {
@@ -477,6 +479,7 @@ impl InputService {
     fn handle_key(
         &self,
         me: Owner,
+        shown_snap: u64,
         wire_key: WireKey,
         raw_left_context: &mut [u16],
         allow_learning: bool,
@@ -574,6 +577,7 @@ impl InputService {
             slot.ctx_allow_learning = allow_write;
             let cx = KeyContext { left_context: left_update.as_deref(), allow_learning: allow_write };
             let t_eng = trace_on.then(Instant::now);
+            let snap = slot.snap.take();
             let res = run_engine_guarded(&mut slot.engine, |e| {
                 if e.profile() != target_profile {
                     e.set_profile(target_profile)?;
@@ -583,6 +587,13 @@ impl InputService {
                     }
                 }
                 e.set_learning_read(auth.may_learn_read);
+                if let Some(snap) = snap
+                    && snap.previous.as_ref().is_some_and(|p| p.uses_key(core_key, snap.out.candidate_total))
+                    && let Some(refresh) = snap.reconcile(e, shown_snap)
+                {
+                    e.set_learning(allow_write);
+                    return Ok(refresh);
+                }
                 e.handle_key(core_key, &cx)
             });
             slot.active_profile = slot.engine.profile();
@@ -639,7 +650,7 @@ impl InputService {
         out
     }
 
-    fn handle_pick(&self, me: Owner, index: u32, allow_learning: bool, auth: &ConnAuth) -> Out {
+    fn handle_pick(&self, me: Owner, shown_snap: u64, index: u32, allow_learning: bool, auth: &ConnAuth) -> Out {
         self.activity.touch();
         let trace_on = self.tracer.is_enabled();
         let cpu0 = trace_on.then(sample_cpu);
@@ -653,7 +664,14 @@ impl InputService {
                 return empty_out(cfg_gen, true, true);
             }
             let allow_write = auth.may_learn_write && allow_learning && slot.ctx_allow_learning;
-            let res = run_engine_guarded(&mut slot.engine, |e| e.pick_with_context(index as usize, allow_write));
+            let snap = slot.snap.take();
+            let res = run_engine_guarded(&mut slot.engine, |e| {
+                if let Some(refresh) = snap.and_then(|s| s.reconcile(e, shown_snap)) {
+                    e.set_learning(allow_write);
+                    return Ok(Some(refresh));
+                }
+                e.pick_with_context(index as usize, allow_write)
+            });
             let res = match res {
                 Ok(Some(o)) => self.finalize_output(&mut slot, me, cfg_gen, false, o).0,
                 Ok(None) => empty_out(cfg_gen, false, false),
@@ -676,7 +694,7 @@ impl InputService {
         out
     }
 
-    fn handle_page(&self, me: Owner, delta: i8, auth: &ConnAuth) -> Out {
+    fn handle_page(&self, me: Owner, shown_snap: u64, delta: i8, auth: &ConnAuth) -> Out {
         self.activity.touch();
         let trace_on = self.tracer.is_enabled();
         let cpu0 = trace_on.then(sample_cpu);
@@ -690,7 +708,16 @@ impl InputService {
                 return empty_out(cfg_gen, true, true);
             }
             slot.engine.set_learning_read(auth.may_learn_read);
-            let res = run_engine_guarded(&mut slot.engine, |e| e.page(i32::from(delta)));
+            let snap = slot.snap.take();
+            let res = run_engine_guarded(&mut slot.engine, |e| {
+                if let Some(snap) = snap
+                    && snap.previous.as_ref().is_some_and(|p| p.uses_page(delta, snap.out.candidate_total))
+                    && let Some(refresh) = snap.reconcile(e, shown_snap)
+                {
+                    return Ok(Some(refresh));
+                }
+                e.page(i32::from(delta))
+            });
             let res = match res {
                 Ok(Some(o)) => self.finalize_output(&mut slot, me, cfg_gen, false, o).0,
                 Ok(None) => empty_out(cfg_gen, false, false),
@@ -805,10 +832,13 @@ impl InputService {
                 JobResult::Predict(_) => "predict",
             };
             let t_ap = trace_on.then(Instant::now);
-            let applied = run_engine_guarded(&mut slot.engine, |e| e.apply_job(result));
+            let applied = run_engine_guarded(&mut slot.engine, |e| match result {
+                JobResult::Rerank(r) => e.apply_polled_rerank(r),
+                JobResult::Predict(p) => e.apply_pred_job(p).map(|out| (out, None)),
+            });
             apply_us += t_ap.map_or(0, |t| t.elapsed().as_micros() as u64);
             match applied {
-                Ok(Some(o)) => {
+                Ok((Some(o), previous)) => {
                     self.sync_prediction(&mut slot, me);
                     let pending = self.rerank_worker.pending(me);
                     let pred_pending = self.pred_worker.pending(me);
@@ -816,7 +846,7 @@ impl InputService {
                     if proto::snapshot_ok(&wire) {
                         slot.snaps = slot.snaps.wrapping_add(1).max(1);
                         let id = slot.snaps;
-                        slot.snap = Some(Snapshot { id, out: wire.clone() });
+                        slot.snap = Some(Snapshot { id, out: wire.clone(), previous });
                         if trace_on {
                             self.emit_poll_trace(
                                 me,
@@ -839,8 +869,14 @@ impl InputService {
                             what: PollResult::Snapshot { snap: id, out: wire },
                         };
                     }
+                    if let Some(previous) = previous
+                        && run_engine_guarded(&mut slot.engine, |e| Ok(e.restore_candidates(previous))) != Ok(true)
+                    {
+                        let config_gen = self.reset_after_job_error(slot, cfg_gen);
+                        return Polled { config_gen, pending: false, pred_pending: false, what: PollResult::Idle };
+                    }
                 }
-                Ok(None) => {}
+                Ok((None, _)) => {}
                 Err(()) => {
                     let config_gen = self.reset_after_job_error(slot, cfg_gen);
                     return Polled { config_gen, pending: false, pred_pending: false, what: PollResult::Idle };

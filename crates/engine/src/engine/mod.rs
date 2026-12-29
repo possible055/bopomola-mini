@@ -22,7 +22,8 @@ pub use crate::tinylm::RerankVocabulary;
 pub(crate) use english::EnIndex;
 pub use english::{AutoEvent, english_writing};
 pub use jobs::{
-    PredJob, PredResult, PredTrace, RerankJob, RerankOutcome, RerankResult, RerankTrace, SinitStats, StretchTrace,
+    PredJob, PredResult, PredTrace, PreviousCandidates, RerankJob, RerankOutcome, RerankResult, RerankTrace,
+    SinitStats, StretchTrace,
 };
 pub use pinyin::{PINYIN_K, PINYIN_MAX_LETTERS, PINYIN_SENTENCES, PINYIN_WORDS};
 pub use zhuyin::{HALF_PUNCT_ALL_MASK, HALF_PUNCT_DEFAULT_MASK};

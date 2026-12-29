@@ -63,6 +63,20 @@ fn enter_commits_sentence_with_trailing_unfinished_syllable() {
 }
 
 #[test]
+fn space_after_english_ending_in_zhuyin_punctuation_key_types_a_space() {
+    let mut e = engine_ms_raw_tiny();
+    e.set_english_overwrite(false).expect("overwrite off");
+    for typed in ["Hi,", "Hi.", "Hi;", "Hi/", "Hi-", "hello,"] {
+        type_mixed_case(&mut e, typed);
+        let out = e.key(Key::new(KeyKind::Space)).expect("Space");
+        assert_eq!((out.commit.as_str(), out.preedit), ("", format!("{typed} ")), "one Space after {typed:?}");
+        let out = e.key(Key::new(KeyKind::Backspace)).expect("Backspace");
+        assert_eq!(out.preedit, typed, "Backspace takes only the space after {typed:?}");
+        e.reset(ResetMode::Discard);
+    }
+}
+
+#[test]
 fn pending_exact_lowercase_english_at_top_tab_then_enter_fixes_token() {
     with_engine_ms_raw(|e| {
         assert!(e.auto_table_loaded(), "english.tsv should load from data/lexicon");

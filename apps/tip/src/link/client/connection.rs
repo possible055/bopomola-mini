@@ -17,7 +17,12 @@ pub const REPLY_MS: u64 = 500;
 pub const PENDING_KEY_TIMEOUT_MS: u64 = PENDING_KEY_WINDOW_MS;
 pub(crate) const REPLY: Duration = Duration::from_millis(REPLY_MS);
 
-/// Portable per-connection protocol state shared between the Win32 `Link` and cross-platform state-machine tests.
+pub(super) struct CandidateSnapshot {
+    pub(super) ctx: u64,
+    id: u64,
+    presented: bool,
+}
+
 pub(crate) struct ConnState {
     pub(crate) seq: u64,
     /// The last answer had a composition (non-empty preedit); idle close also waits for `PendingKey` to finish.
@@ -28,11 +33,31 @@ pub(crate) struct ConnState {
     pub(crate) late: Late,
     /// In-flight key awaiting late `Out(seq)` after a 0-byte `ERR_TIMEOUT`.
     pub(crate) pending_key: Option<PendingKey>,
+    pub(super) candidate_snap: Option<CandidateSnapshot>,
 }
 
 impl ConnState {
     pub(crate) fn new() -> Self {
-        Self { seq: 0, composing: false, config: ClientConfig::default(), late: Late::default(), pending_key: None }
+        Self {
+            seq: 0,
+            composing: false,
+            config: ClientConfig::default(),
+            late: Late::default(),
+            pending_key: None,
+            candidate_snap: None,
+        }
+    }
+
+    pub(crate) fn candidates_presented(&mut self, ctx: u64) {
+        if let Some(snap) = &mut self.candidate_snap
+            && snap.ctx == ctx
+        {
+            snap.presented = true;
+        }
+    }
+
+    pub(crate) fn shown_snap(&self, ctx: u64) -> u64 {
+        self.candidate_snap.as_ref().filter(|s| s.ctx == ctx && s.presented).map_or(0, |s| s.id)
     }
 
     /// True iff no composition is open AND no `PendingKey` is in flight, so the 60 s idle timer may close the pipe.
@@ -101,6 +126,7 @@ impl ConnState {
         port.on_timeouts_reset();
         port.mark_active();
         self.composing = !o.preedit.is_empty();
+        self.candidate_snap = None;
         let keep = if o.config_gen != self.config.config_gen { self.get_config_on(port) } else { true };
         (o, keep)
     }
@@ -249,6 +275,10 @@ pub(crate) fn config_for_shift_tap_with<T, C>(
 /// One `Poll` and its `Polled` on any `ClientPort`: the body of `poll` without the thread's connection slot.
 /// Its failures are never counted by the circuit breaker.
 pub(crate) fn poll_conn(core: &mut ConnState, port: &mut impl ClientPort, ctx: u64, acked: u64) -> Asked {
+    // Acknowledging before presentation would release the host's previous candidate order.
+    if core.candidate_snap.as_ref().is_some_and(|s| s.ctx == ctx && !s.presented) {
+        return Asked::Running;
+    }
     let deadline_ms = port.now_ms().saturating_add(POLL_MS);
     let Ok(seq) = core.send(port, &ClientMsg::Poll { ctx, snap: acked }, deadline_ms) else {
         return Asked::Failed;
@@ -262,6 +292,9 @@ pub(crate) fn poll_conn(core: &mut ConnState, port: &mut impl ClientPort, ctx: u
                 PollResult::Snapshot { snap, out } => {
                     if !poll_snapshot_allowed(core.config.layout, &out) {
                         return Asked::Failed;
+                    }
+                    if out.candidate_selected >= 0 {
+                        core.candidate_snap = Some(CandidateSnapshot { ctx, id: snap, presented: false });
                     }
                     Asked::Snapshot { snap, out, pending: p.pending, pred_pending: p.pred_pending }
                 }

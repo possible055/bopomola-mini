@@ -345,7 +345,7 @@ fn pick_sends_t_pick_and_does_not_retry_on_failure() {
     let req_frame = server.read_frame(soon()).expect("server reads T_PICK request");
     assert!(matches!(
         proto::decode_client(&req_frame),
-        Some((1, ClientMsg::Pick { ctx: 7, index: 2, allow_learning: false }))
+        Some((1, ClientMsg::Pick { ctx: 7, shown_snap: 0, index: 2, allow_learning: false }))
     ));
     server
         .write_all(&proto::encode_server(2, &ServerMsg::Out(composition("你", false))).unwrap(), soon())

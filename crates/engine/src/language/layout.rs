@@ -8,6 +8,13 @@ pub(crate) const KEYS_ETEN: &str = "bpmfdtnlvkhg7c,./j;'sexuaorwiqzy890-=";
 pub(crate) const TONE_MARKS: [&str; 5] = ["", "ˊ", "ˇ", "ˋ", "˙"];
 pub(crate) const TONE_KEYS_STANDARD: [char; 4] = ['6', '3', '4', '7'];
 pub(crate) const TONE_KEYS_ETEN: [char; 4] = ['2', '3', '4', '1'];
+/// Standard-layout keys that type a Zhuyin symbol in Chinese and a punctuation mark in English.
+pub(crate) const DUAL_PUNCT_STANDARD: [char; 5] = [',', '.', ';', '/', '-'];
+
+/// The characters an English run or token holds; any other character ends the run.
+pub(crate) fn is_english_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || DUAL_PUNCT_STANDARD.contains(&c)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Layout {

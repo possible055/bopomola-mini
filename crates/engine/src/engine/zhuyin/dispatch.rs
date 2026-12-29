@@ -2,12 +2,13 @@ use super::punctuation::{
     PLAIN_PUNCT, PLAIN_PUNCT_1, SHIFT_PUNCT, SHIFT_PUNCT_1, ms_backtick_of, ms_ctrl_punct_of, option_char,
 };
 use super::space::is_pref_space_unit;
+use crate::digits::is_alphabet;
 use crate::engine::composition::{EN_WORD_KEY, Pred};
 use crate::engine::{
     ABBR_MAX_UNITS, ENGLISH_RUN_MAX, Engine, EngineError, Key, KeyKind, MOD_CAPSLOCK, MOD_COMMAND, MOD_CONTROL,
     MOD_OPTION, MOD_SHIFT, Output, Revert,
 };
-use crate::language::layout::TONE_MARKS;
+use crate::language::layout::{TONE_MARKS, is_english_char};
 use crate::learn::{PUNCT_PREFIX, english_of};
 
 impl Engine {
@@ -52,14 +53,17 @@ impl Engine {
             return self.handled();
         }
         let ctrl_bs = !ms && is_char && k.ch == '\\' && m == MOD_CONTROL;
-        // Ctrl shortcuts pass through when a run shows digits rather than just unfinished Zhuyin.
+        // Ctrl shortcuts pass through when a digit run shows digits rather than just unfinished Zhuyin.
         if (ms || self.ctrl_punct)
             && is_char
-            && (self.pred_preview.is_some() || (self.run.is_empty() && (self.drun.is_none() || self.drun_is_s1())))
+            && (self.pred_preview.is_some() || self.drun.is_none() || self.drun_is_s1())
             && !self.ascii
             && let Some(p) = ms_ctrl_punct_of(k.ch, m)
         {
             let mut sent = self.accept_pred_preview()?;
+            if !self.run.is_empty() {
+                sent.push_str(&self.end_run()?);
+            }
             if self.drun.is_some() {
                 self.begin_punct_undo();
                 sent.push_str(&self.digit_end(false)?.0);
@@ -146,7 +150,7 @@ impl Engine {
                 self.run_ascii = !self.run.is_empty();
                 self.clear_pend();
             }
-            if !(k.ch.is_ascii_alphanumeric() || ",.;/-".contains(k.ch)) {
+            if !is_english_char(k.ch) {
                 let sent = if self.run.is_empty() { String::new() } else { self.end_run()? };
                 let p = k.ch;
                 let mut o = self.insert_token(format!("{PUNCT_PREFIX}{p}"), Some(p.to_string()), None)?;
@@ -172,7 +176,7 @@ impl Engine {
                     self.run_ascii = !self.run.is_empty();
                     self.clear_pend();
                 }
-                if !matches!(k.ch, '0'..='9' | '.' | '/' | '-') {
+                if !is_alphabet(k.ch) {
                     let sent = if self.run.is_empty() { String::new() } else { self.end_run()? };
                     let p = k.ch;
                     let mut o = self.insert_token(format!("{PUNCT_PREFIX}{p}"), Some(p.to_string()), None)?;
@@ -228,7 +232,7 @@ impl Engine {
             return Ok(self.view(true, p.to_string()));
         }
         if is_keypad && !self.run.is_empty() {
-            if matches!(k.ch, '0'..='9' | '.' | '/' | '-') {
+            if is_alphabet(k.ch) {
                 let full = self.run.len() == ENGLISH_RUN_MAX;
                 let commit = self.run_push(k.ch)?;
                 self.pred_dirty = true;
@@ -417,7 +421,7 @@ impl Engine {
                 self.pred_dirty = true;
             } else if let Some(t) = tone {
                 if self.pend_prev.is_empty() {
-                    if t == 0 && plain && self.space_behavior != 0 && !self.space_hold {
+                    if t == 0 && plain && self.space_follows(&self.typed) {
                         return self.finish_syllable_then_pref_space(old); // docs/spec/keys-and-composition.md §4.1.4
                     }
                     return self.finish_syllable(t, old, true);
