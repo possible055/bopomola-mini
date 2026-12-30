@@ -66,6 +66,24 @@ Before a new background rerank completes, n-gram decoding prefers a candidate pa
 - **Character matching:** The prefix is compared character by character over the syllables already shown. A word may extend past the end of that prefix, so `拖鞋` can continue as `拖鞋架` instead of being split into `拖鞋` + `價`.
 - **Confident stretches:** If the decoder's first path is far enough ahead that the rerank would keep it, that path is shown at once and no earlier choice is kept for the stretch.
 
+### Custom words
+
+Users add words with their Bopomofo readings on the Custom Words page of Settings. Changes apply without restarting the host. An empty list does not affect candidate selection.
+
+| Keyboard layout | Candidate order |
+|---|---|
+| Standard (Daqian), Eten | Custom words come before other words of the same length, newest first. When the window opens with prediction-row items, custom words follow the learned ones. |
+| Shuangpin | Custom words are ranked by score together with other candidates. |
+| Pinyin | Custom words are not used. |
+
+- **Entries:** A word has 2–8 Han characters and one syllable with its tone for each character. Settings checks that each syllable exists, not that the character has that reading. The list holds up to 5,000 words, with at most 32 per reading.
+- **Score:** A custom word scores -1.5 (log10), the same value as upstream. If the word is also in the lexicon or was learned as a new word, the highest score applies and the word is listed once.
+- **Learning:** Picks are learned as usual. Where the user has already picked a homophone in the same context, the composition still shows that homophone instead of the custom word. Removing a custom word does not clear learning, so a word the engine has also learned can still appear.
+- **Semantic reranking:** The rerank considers only paths that keep the custom words of the decoder's first path. It can change the surrounding text but does not replace those words.
+- **Unfinished Shuangpin syllables:** When only the first key of the next syllable is typed, a matching custom word can rank ahead of common words.
+
+See [Custom word storage](security.md#custom-word-storage) for the file and which programs can use the list.
+
 ### Chat and Formal profiles
 
 A fixed global profile takes precedence over application-specific settings. In automatic mode, the host selects a profile in this order:

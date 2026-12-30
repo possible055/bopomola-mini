@@ -4,6 +4,12 @@ impl Engine {
     /// Rules 3-8 (docs/spec/keys-and-composition.md §4.1, §4.3). `Ok(true)` = consumed; `Ok(false)` = candidates closed, key
     /// continues at rule 9.
     pub(in crate::engine) fn candidate_key(&mut self, k: Key) -> Result<bool, EngineError> {
+        if matches!(k.kind, KeyKind::Esc | KeyKind::Backspace)
+            && let Some(level) = self.cands.as_ref().and_then(|c| c.symbols)
+        {
+            self.leave_symbols(level);
+            return Ok(true);
+        }
         if self.cands.as_ref().is_some_and(|c| c.ms && c.vertical) {
             return self.candidate_key_ms(k);
         }

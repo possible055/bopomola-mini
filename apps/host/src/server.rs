@@ -1,11 +1,11 @@
 use crate::admission::{AdmissionState, PoolState, Who};
 use crate::config;
 use crate::config::profile::AppIdentity;
-use crate::config::shuangpin;
+use crate::config::{shuangpin, user_words};
 use crate::debug_trace::DebugTracer;
 use crate::debug_trace::sysinfo::sample_process_resources;
 use crate::learn_lock::{self, LockOutcome};
-use crate::service::{self, ConnAuth, InputService, LaunchCallback, ShuangpinLoader};
+use crate::service::{self, ConnAuth, InputService, LaunchCallback, UserFiles};
 use crate::startup::{Launch, exit};
 use bopomola_config::{RegistryStore, SettingsStore};
 use bopomola_engine::api::Assets;
@@ -384,7 +384,8 @@ pub fn run(launch: Launch, force_debug_trace: bool) -> ! {
             let _ = spawn_settings_child(&host_dir, arg);
         }
     });
-    let sp_loader: ShuangpinLoader = Arc::new(shuangpin::read_custom_scheme);
+    let user_files =
+        UserFiles { shuangpin: Box::new(shuangpin::read_custom_scheme), user_words: Box::new(user_words::read) };
 
     let t_svc = Instant::now();
     let asset_mode = assets.mode();
@@ -395,7 +396,7 @@ pub fn run(launch: Launch, force_debug_trace: bool) -> ! {
             initial,
             learning_dir,
             Some(launch_cb),
-            Some(sp_loader),
+            Some(user_files),
             Arc::clone(&tracer),
         )
         .unwrap_or_else(|e| exit_load("InputService", e)),

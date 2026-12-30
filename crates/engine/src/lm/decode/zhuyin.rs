@@ -78,11 +78,13 @@ pub(super) struct ZhuyinCacheTag {
     pub(super) learn_today: i64,
     pub(super) learn_eps_bits: u64,
     pub(super) learn_gen: u64,
+    /// 0 without words of the user.
+    pub(super) user_gen: u64,
     pub(super) sinit: Sinit,
 }
 
-/// Source reference for a cached Zhuyin DP word: either a lexicon entry position or a learned new word
-/// resolved back to `&'a str` from `learn.learner.new_words(&syls[start..start + l], learn.today)`.
+/// Source reference for a cached Zhuyin DP word: either a lexicon entry position or a word of the user or learned new word
+/// resolved back to `&'a str` from `learn.user` or `learn.learner.new_words(&syls[start..start + l], learn.today)`.
 pub(super) enum CachedWordRef {
     Lex(usize),
     Fresh { start: usize, word: String },

@@ -6,11 +6,16 @@ use super::{Scored, fuzzy_path};
 /// the first `topk` paths that are not fuzzy paths, in n-best order (all of them if fewer; the n-gram first is the first). Without a
 /// fuzzy-sound bit no word is a fuzzy word, so this is the first `topk` indices, as before.
 pub fn rerank_pool(best: &[Scored<'_>], topk: usize) -> Option<Vec<usize>> {
+    rerank_pool_among(best, topk, |_| true)
+}
+
+/// `rerank_pool` of the paths that `may` allows, by their index; the first path must be one of them.
+pub fn rerank_pool_among(best: &[Scored<'_>], topk: usize, may: impl Fn(usize) -> bool) -> Option<Vec<usize>> {
     if fuzzy_path(&best.first()?.1) {
         return None;
     }
     let pool: Vec<usize> =
-        best.iter().enumerate().filter(|(_, (_, ws))| !fuzzy_path(ws)).map(|(i, _)| i).take(topk).collect();
+        best.iter().enumerate().filter(|&(i, (_, ws))| !fuzzy_path(ws) && may(i)).map(|(i, _)| i).take(topk).collect();
     (!pool.is_empty()).then_some(pool)
 }
 

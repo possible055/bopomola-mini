@@ -433,6 +433,8 @@ fn entered_and_passive_prediction_rows_do_not_claim_page_keys() {
         candidate_total: 2,
         candidate_vertical: 2,
         candidate_columns: 0,
+        candidate_letters: false,
+        full_width: false,
         english_run_utf16_start: 0,
         english_run_utf16_len: 0,
         active_span_utf16_start: 0,
@@ -669,9 +671,9 @@ fn may_eat_ctrl_punct_and_backtick_rules_across_schemes_and_layouts() {
     let ctrl_active = [0xBCu32, 0xBE, 0xBA, 0xDE, 0xDB, 0xDD];
     let ctrl_inactive = [0x31u32, 0x41, 0xBF, 0xBD, 0xBB, 0xC0];
     for layout in [0u8, 1, 2, 3] {
-        let ms_cfg = ClientConfig { key_scheme: 1, layout, ctrl_punct: false, ..ClientConfig::default() };
-        let mac_off = ClientConfig { key_scheme: 0, layout, ctrl_punct: false, ..ClientConfig::default() };
-        let mac_on = ClientConfig { key_scheme: 0, layout, ctrl_punct: true, ..ClientConfig::default() };
+        let ms_cfg = ClientConfig { key_scheme: 1, layout, ctrl_punct: 0, ..ClientConfig::default() };
+        let mac_off = ClientConfig { key_scheme: 0, layout, ctrl_punct: 0, ..ClientConfig::default() };
+        let mac_on = ClientConfig { key_scheme: 0, layout, ctrl_punct: 1, ..ClientConfig::default() };
         for vk in cs_active {
             let k = map_key(vk, cs, false).unwrap();
             assert!(
@@ -753,4 +755,35 @@ fn simplified_hotkey_matches_ctrl_alt_g_and_ignores_caps() {
     for vk in [0x00u32, 0x20, 0x41, 0x46, 0x48, 0x5A, 0x31, 0xBA] {
         assert!(!is_simplified_hotkey(vk, ctrl_alt), "non-G vk {vk:#x}");
     }
+}
+
+#[test]
+fn full_width_takes_only_keys_left_to_the_app_and_only_where_it_exists() {
+    let shift = Mods { shift: true, ..plain() };
+    let ctrl = Mods { ctrl: true, ..plain() };
+    let caps_shift = Mods { caps: true, ..shift };
+    let ms = cfg(1);
+    // Key, modifiers, then whether the shell answers it: half-width, full-width in Chinese mode, full-width in English mode.
+    for (vk, m, want) in [
+        (0x20, shift, [true, true, true]),
+        (0x20, plain(), [false, true, true]),
+        (0x41, plain(), [false, false, true]),
+        (0x31, shift, [false, true, true]),
+        (0x61, plain(), [false, false, false]),
+        (0x41, ctrl, [false, false, false]),
+        (0x0D, plain(), [false, false, false]),
+    ] {
+        let got =
+            [(false, false), (true, false), (true, true)].map(|(on, ascii)| shell_types(&ms, vk, m, on, || ascii));
+        assert_eq!(got, want, "vk={vk:#x} shift={}", m.shift);
+        for other in [cfg(0), ClientConfig { layout: 2, ..ms }, ClientConfig { layout: 3, ..ms }] {
+            assert!(!shell_types(&other, vk, m, true, || true), "vk={vk:#x} shift={}", m.shift);
+        }
+    }
+    let caps = |vk, m, ascii, composing, c: ClientConfig| core_mods(vk, m, ascii, composing, Some(&c)).caps;
+    assert!(caps(0x41, caps_shift, false, true, ms), "Shift+letter types lower case with Caps Lock");
+    assert!(!caps(0x41, caps_shift, false, false, ms));
+    assert!(!caps(0x41, caps_shift, false, true, cfg(0)));
+    assert!(!caps(0x41, Mods { caps: true, ..plain() }, false, true, ms), "Caps Lock alone never changes Zhuyin");
+    assert!(caps(0x41, caps_shift, true, false, cfg(0)), "English mode keeps Caps Lock");
 }

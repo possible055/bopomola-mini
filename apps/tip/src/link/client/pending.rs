@@ -181,6 +181,7 @@ pub(crate) fn key_attempt_conn(
     k: Key,
     composing: bool,
     allow_learning: bool,
+    full_width: bool,
     left_context: &[u16],
     again: bool,
 ) -> (KeyAttempt, bool) {
@@ -189,6 +190,7 @@ pub(crate) fn key_attempt_conn(
         shown_snap: core.shown_snap(ctx),
         key: k,
         allow_learning,
+        full_width,
         left_context: left_context.to_vec(),
     };
     match core.call_msg(port, msg) {

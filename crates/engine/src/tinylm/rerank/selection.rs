@@ -359,7 +359,8 @@ impl TinyLm {
 /// protected no candidate is masked. The first candidate holds all it protects, so it is never masked. The one place this is decided: the engine calls it
 /// once when it makes a rerank job and the evaluation CLI once per row, always with the decoder's order (its first candidate the base), and hand the result to
 /// `rerank` / `rerank_colloquial` (permuted with the pool order of docs/spec/semantic-rerank.md §3.1.1 when that applies).
-pub fn manual_mask(syl: &[String], cands: &[&str], manual: &ManualSet) -> Vec<bool> {
+/// `alone`: no text touches the stretch, so a first candidate that is a word marked `whole` is protected too.
+pub fn manual_mask(syl: &[String], cands: &[&str], manual: &ManualSet, alone: bool) -> Vec<bool> {
     let mut masked = vec![false; cands.len()];
     let Some(first) = cands.first().filter(|_| !manual.is_empty()) else { return masked };
     let first: Vec<char> = first.chars().collect();
@@ -370,6 +371,9 @@ pub fn manual_mask(syl: &[String], cands: &[&str], manual: &ManualSet) -> Vec<bo
                 protected.push((i, w));
             }
         }
+    }
+    if alone && manual.has_whole(&first, syl) {
+        protected.push((0, &first));
     }
     if protected.is_empty() {
         return masked;

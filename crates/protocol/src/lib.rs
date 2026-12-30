@@ -10,6 +10,7 @@ pub const HALF_PUNCT_DEFAULT_MASK: u32 = 0x0060_99FF;
 pub const HALF_PUNCT_ALL_MASK: u32 = 0x07FF_FFFF;
 pub const CANDIDATE_SIZE_MAX: u8 = 2;
 pub const SPACE_BEHAVIOR_MAX: u8 = 2;
+pub const CTRL_PUNCT_MAX: u8 = 2;
 pub const APP_PROFILE_NAME_MAX: usize = 128;
 
 pub const PACK_ACG: u32 = 1;
@@ -34,7 +35,7 @@ pub fn sanitize_app_profile_name(raw: &str) -> Option<String> {
 }
 
 /// Bump on any wire-format change.
-pub const PROTO: u16 = 21;
+pub const PROTO: u16 = 25;
 /// The most candidates one `Out` may carry (expanded grid up to 5 x 9 = 45; fits well inside `MAX_LEN`).
 pub const CAND_MAX: usize = 45;
 /// The longest candidate text of an `Out`, in UTF-16 units.
@@ -66,6 +67,7 @@ pub const T_PAGE: u16 = 11;
 /// Taskbar right-click menu action (closed enum `0..=12`; zero strings/paths/URLs on the wire).
 pub const T_MENU_ACTION: u16 = 12;
 pub const T_GET_BACKEND: u16 = 13;
+pub const T_INSERT_SYMBOL: u16 = 14;
 
 // Host to client.
 pub const T_WELCOME: u16 = 0x81;
@@ -207,8 +209,10 @@ pub struct ClientConfig {
     pub app_chat_state: u8,
     /// Candidate window / prediction bar / hint bar size preset (`0` standard 100%, `1` large 115%, `2` extra-large 130%).
     pub candidate_size: u8,
-    /// Whether Mac `KeyScheme == 0` enables the 11 MS Zhuyin Ctrl full-width punctuation shortcuts.
-    pub ctrl_punct: bool,
+    /// The 11 `Ctrl` keys of full-width marks (`0` under key scheme 1 only / `1` always / `2` never).
+    pub ctrl_punct: u8,
+    /// Under key scheme 1 on the Zhuyin layouts, Shift+symbol types the full-width marks of key scheme 0.
+    pub shift_punct_full: bool,
     /// Zhuyin plain Space behavior (`0` open candidates / `1` commit at end + space / `2` insert space unit).
     pub space_behavior: u8,
     /// Whether committed output is converted to Simplified Chinese via bundled OpenCC tables (default false).
@@ -248,7 +252,8 @@ impl Default for ClientConfig {
             loaded_packs_mask: 0,
             app_chat_state: APP_CHAT_HIDDEN,
             candidate_size: 0,
-            ctrl_punct: false,
+            ctrl_punct: 0,
+            shift_punct_full: false,
             space_behavior: 0,
             simplified_output: false,
             mode_hint: true,
@@ -279,6 +284,8 @@ pub enum ClientMsg {
         shown_snap: u64,
         key: Key,
         allow_learning: bool,
+        /// The full-width state of the field, which the shell keeps.
+        full_width: bool,
         left_context: Vec<u16>,
     },
     Release {
@@ -321,9 +328,15 @@ pub enum ClientMsg {
     MenuAction {
         action: MenuAction,
     },
+    /// Puts a symbol of the punctuation keypad into the composition of `ctx`. `allow_learning` as in `Pick`.
+    InsertSymbol {
+        ctx: u64,
+        symbol: char,
+        allow_learning: bool,
+    },
 }
 
-/// The answer to a `Key` (or `Pick` / `SetAscii` / `Page`).
+/// The answer to a `Key` (or `Pick` / `SetAscii` / `Page` / `InsertSymbol`).
 #[derive(Clone, PartialEq)]
 pub struct Out {
     pub config_gen: u64,
@@ -341,6 +354,10 @@ pub struct Out {
     pub candidate_total: u32,
     pub candidate_vertical: u8,
     pub candidate_columns: u8,
+    /// The numbered cells are picked with, and labelled, `ASDFGHJKL` instead of `1`-`9`.
+    pub candidate_letters: bool,
+    /// The full-width state after a `Key`: what it carried, or the other one after a `Shift+Space` that switched it.
+    pub full_width: bool,
     pub english_run_utf16_start: u32,
     pub english_run_utf16_len: u32,
     pub active_span_utf16_start: u32,

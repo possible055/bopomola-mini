@@ -51,14 +51,6 @@ fn input_scope_codes_match_spec_and_split_password_vs_private_only() {
 }
 
 #[test]
-fn get_input_scopes_over_256_fails_closed() {
-    let ok_256 = vec![0i32; MAX_INPUT_SCOPES];
-    assert_eq!(classify_scopes(&ok_256), ScopeVerdict::NORMAL);
-    let bad_257 = vec![0i32; MAX_INPUT_SCOPES + 1];
-    assert_eq!(classify_scopes(&bad_257), ScopeVerdict::FAIL_CLOSED);
-}
-
-#[test]
 fn all_ten_password_managers_and_unknown_exe_fail_closed() {
     assert_eq!(PASSWORD_MANAGERS.len(), 10);
     for pm in [
@@ -98,10 +90,8 @@ fn all_ten_password_managers_and_unknown_exe_fail_closed() {
 
 #[test]
 fn edit_and_richedit_classes_match_and_truncation_is_rejected() {
-    assert_eq!(RICHEDIT_CLASSES.len(), 8);
     assert_eq!(EDIT_PASSWORD_CLASSES.len(), 9);
     assert_eq!(EDIT_PASSWORD_CLASSES[0], "edit");
-    assert_eq!(&EDIT_PASSWORD_CLASSES[1..], &RICHEDIT_CLASSES[..]);
 
     for cls in [
         "Edit",
@@ -188,16 +178,16 @@ fn edit_and_richedit_classes_match_and_truncation_is_rejected() {
 }
 
 #[test]
-fn classify_edit_kind_matrix_covers_richedit_plain_edit_password_zero_style_and_other() {
+fn classify_edit_kind_matrix_covers_edit_and_richedit_password_and_other() {
     const WS_CHILD_VISIBLE: u32 = 0x5000_0000;
     const STYLE_PW_ONLY: u32 = ES_PASSWORD_STYLE;
     const STYLE_CHILD_PW: u32 = WS_CHILD_VISIBLE | ES_PASSWORD_STYLE;
 
-    // All 8 RichEdit classes (mixed/lower/upper case):
-    // - non-zero style without ES_PASSWORD -> RichEditNonPassword
-    // - ES_PASSWORD set -> Password
-    // - style == 0 (GetWindowLongW error / zero style) -> Other (never RichEditNonPassword)
+    // Edit and all 8 RichEdit classes (mixed/lower/upper case): `Password` exactly with ES_PASSWORD.
     for cls in [
+        "Edit",
+        "EDIT",
+        "edit",
         "RichEdit",
         "RICHEDIT",
         "richedit",
@@ -218,54 +208,14 @@ fn classify_edit_kind_matrix_covers_richedit_plain_edit_password_zero_style_and_
         "RICHEDITD2DPT",
     ] {
         let utf16 = w(cls);
-        assert!(is_richedit_class_utf16(&utf16), "{cls} must be a RichEdit class");
-        assert_eq!(
-            classify_edit_kind(&utf16, WS_CHILD_VISIBLE),
-            HwndEditKind::RichEditNonPassword,
-            "{cls} with non-zero non-password style must be RichEditNonPassword"
-        );
-        assert_eq!(
-            classify_edit_kind(&utf16, 1),
-            HwndEditKind::RichEditNonPassword,
-            "{cls} with minimal non-zero style must be RichEditNonPassword"
-        );
-        assert_eq!(
-            classify_edit_kind(&utf16, STYLE_PW_ONLY),
-            HwndEditKind::Password,
-            "{cls} with ES_PASSWORD must be Password"
-        );
-        assert_eq!(
-            classify_edit_kind(&utf16, STYLE_CHILD_PW),
-            HwndEditKind::Password,
-            "{cls} with WS_CHILD|ES_PASSWORD must be Password"
-        );
-        assert_eq!(
-            classify_edit_kind(&utf16, 0),
-            HwndEditKind::Other,
-            "{cls} with style == 0 must fail closed to Other (never RichEditNonPassword)"
-        );
-    }
-
-    // Plain Win32 Edit: ES_PASSWORD -> Password; non-password -> Other (NEVER RichEditNonPassword).
-    for cls in ["Edit", "EDIT", "edit"] {
-        let utf16 = w(cls);
-        assert!(!is_richedit_class_utf16(&utf16), "plain {cls} must NOT be in RICHEDIT_CLASSES");
-        assert_eq!(
-            classify_edit_kind(&utf16, WS_CHILD_VISIBLE),
-            HwndEditKind::Other,
-            "plain {cls} without ES_PASSWORD must be Other (not RichEditNonPassword)"
-        );
-        assert_eq!(classify_edit_kind(&utf16, 0), HwndEditKind::Other, "plain {cls} with style == 0 must be Other");
-        assert_eq!(
-            classify_edit_kind(&utf16, STYLE_PW_ONLY),
-            HwndEditKind::Password,
-            "plain {cls} with ES_PASSWORD must be Password"
-        );
-        assert_eq!(
-            classify_edit_kind(&utf16, STYLE_CHILD_PW),
-            HwndEditKind::Password,
-            "plain {cls} with WS_CHILD|ES_PASSWORD must be Password"
-        );
+        for (style, kind) in [
+            (0, HwndEditKind::Other),
+            (WS_CHILD_VISIBLE, HwndEditKind::Other),
+            (STYLE_PW_ONLY, HwndEditKind::Password),
+            (STYLE_CHILD_PW, HwndEditKind::Password),
+        ] {
+            assert_eq!(classify_edit_kind(&utf16, style), kind, "{cls} with style 0x{style:08x}");
+        }
     }
 
     // Non-Edit classes, empty, and non-ASCII: always Other regardless of style bits (0x0020 is class-specific).
@@ -307,121 +257,12 @@ fn classify_edit_kind_matrix_covers_richedit_plain_edit_password_zero_style_and_
 }
 
 #[test]
-fn get_app_property_and_get_value_err_classification_matrix() {
-    const E_ACCESSDENIED: i32 = 0x8007_0005u32 as i32;
-    const E_OUTOFMEMORY: i32 = 0x8007_000Eu32 as i32;
-    const E_INVALIDARG: i32 = 0x8007_0057u32 as i32;
-    const TF_E_NOLOCK: i32 = 0x8004_0201u32 as i32;
-    const TF_E_DISCONNECTED: i32 = 0x8004_0504u32 as i32;
-    const S_FALSE: i32 = 0x0000_0001;
-
-    // GetAppProperty: S_OK (Error::empty() from S_FALSE+NULL) and E_NOTIMPL -> absent (NORMAL).
-    // E_FAIL and all other errors MUST stay fail-closed (FAIL_CLOSED).
-    assert_eq!(classify_get_app_property_err(HRESULT_S_OK), ScopeVerdict::NORMAL);
-    assert_eq!(classify_get_app_property_err(HRESULT_E_NOTIMPL), ScopeVerdict::NORMAL);
-    for hr in [HRESULT_E_FAIL, E_ACCESSDENIED, E_OUTOFMEMORY, E_INVALIDARG, TF_E_NOLOCK, TF_E_DISCONNECTED, S_FALSE] {
-        assert_eq!(
-            classify_get_app_property_err(hr),
-            ScopeVerdict::FAIL_CLOSED,
-            "GetAppProperty error 0x{:08x} must fail closed",
-            hr as u32
-        );
-    }
-
-    // GetValue with allow_e_fail == false (Other / default):
-    // only E_NOTIMPL -> absent (NORMAL); E_FAIL and all other Err codes (incl. S_OK) fail closed.
-    assert_eq!(classify_get_value_err(HRESULT_E_NOTIMPL, false), ScopeVerdict::NORMAL);
-    for hr in [
-        HRESULT_S_OK,
-        HRESULT_E_FAIL,
-        E_ACCESSDENIED,
-        E_OUTOFMEMORY,
-        E_INVALIDARG,
-        TF_E_NOLOCK,
-        TF_E_DISCONNECTED,
-        S_FALSE,
+fn private_fields_block_spacing_and_only_password_fields_block_hints() {
+    for (verdict, spacing, hint) in [
+        (ScopeVerdict::NORMAL, false, false),
+        (ScopeVerdict::PRIVATE_ONLY, true, false),
+        (ScopeVerdict::PASSWORD_OR_PIN, true, true),
     ] {
-        assert_eq!(
-            classify_get_value_err(hr, false),
-            ScopeVerdict::FAIL_CLOSED,
-            "GetValue(allow_e_fail=false) error 0x{:08x} must fail closed",
-            hr as u32
-        );
+        assert_eq!((verdict.blocks_cjk_spacing(), verdict.blocks_hint()), (spacing, hint), "{verdict:?}");
     }
-
-    // GetValue with allow_e_fail == true (verified RichEditNonPassword):
-    // E_NOTIMPL and E_FAIL -> absent (NORMAL); all other Err codes STILL fail closed.
-    assert_eq!(classify_get_value_err(HRESULT_E_NOTIMPL, true), ScopeVerdict::NORMAL);
-    assert_eq!(classify_get_value_err(HRESULT_E_FAIL, true), ScopeVerdict::NORMAL);
-    for hr in [HRESULT_S_OK, E_ACCESSDENIED, E_OUTOFMEMORY, E_INVALIDARG, TF_E_NOLOCK, TF_E_DISCONNECTED, S_FALSE] {
-        assert_eq!(
-            classify_get_value_err(hr, true),
-            ScopeVerdict::FAIL_CLOSED,
-            "GetValue(allow_e_fail=true) error 0x{:08x} must still fail closed",
-            hr as u32
-        );
-    }
-}
-
-#[test]
-fn scope_verdict_distinguishes_fail_closed_from_private_only_for_hints_and_cjk_spacing() {
-    // FAIL_CLOSED MUST be distinct from PRIVATE_ONLY and fail closed on both hint popups and CjkSpacing.
-    assert_ne!(ScopeVerdict::FAIL_CLOSED, ScopeVerdict::PRIVATE_ONLY);
-    const {
-        assert!(ScopeVerdict::FAIL_CLOSED.fail_closed);
-        assert!(!ScopeVerdict::FAIL_CLOSED.allow_learning);
-        assert!(!ScopeVerdict::FAIL_CLOSED.suppress_cand);
-    }
-    assert!(ScopeVerdict::FAIL_CLOSED.blocks_hint());
-    assert!(ScopeVerdict::FAIL_CLOSED.blocks_cjk_spacing());
-
-    // PRIVATE_ONLY blocks CjkSpacing (and learning/left-context) while allowing non-password hints/candidates.
-    const {
-        assert!(!ScopeVerdict::PRIVATE_ONLY.fail_closed);
-        assert!(!ScopeVerdict::PRIVATE_ONLY.allow_learning);
-        assert!(!ScopeVerdict::PRIVATE_ONLY.suppress_cand);
-    }
-    assert!(ScopeVerdict::PRIVATE_ONLY.blocks_cjk_spacing());
-    assert!(!ScopeVerdict::PRIVATE_ONLY.blocks_hint());
-
-    // PASSWORD_OR_PIN blocks both CjkSpacing and hints (and candidate window).
-    const {
-        assert!(!ScopeVerdict::PASSWORD_OR_PIN.fail_closed);
-        assert!(!ScopeVerdict::PASSWORD_OR_PIN.allow_learning);
-        assert!(ScopeVerdict::PASSWORD_OR_PIN.suppress_cand);
-    }
-    assert!(ScopeVerdict::PASSWORD_OR_PIN.blocks_cjk_spacing());
-    assert!(ScopeVerdict::PASSWORD_OR_PIN.blocks_hint());
-
-    // NORMAL allows both CjkSpacing and hints.
-    const {
-        assert!(!ScopeVerdict::NORMAL.fail_closed);
-        assert!(ScopeVerdict::NORMAL.allow_learning);
-        assert!(!ScopeVerdict::NORMAL.suppress_cand);
-    }
-    assert!(!ScopeVerdict::NORMAL.blocks_cjk_spacing());
-    assert!(!ScopeVerdict::NORMAL.blocks_hint());
-
-    // Verified RichEditNonPassword (e.g. Win11 MSIX Notepad RichEditD2DPT) initial GetValue E_FAIL -> NORMAL;
-    // any other control (allow_e_fail == false) -> FAIL_CLOSED (blocks both hints and CjkSpacing).
-    let notepad_e_fail = classify_get_value_err(HRESULT_E_FAIL, true);
-    assert_eq!(notepad_e_fail, ScopeVerdict::NORMAL);
-    assert!(!notepad_e_fail.blocks_hint());
-    assert!(!notepad_e_fail.blocks_cjk_spacing());
-
-    let other_e_fail = classify_get_value_err(HRESULT_E_FAIL, false);
-    assert_eq!(other_e_fail, ScopeVerdict::FAIL_CLOSED);
-    assert!(other_e_fail.blocks_hint());
-    assert!(other_e_fail.blocks_cjk_spacing());
-
-    // Over-limit InputScope list and GetAppProperty E_FAIL also fail closed on hints and CjkSpacing.
-    let over_limit = classify_scopes(&vec![0i32; MAX_INPUT_SCOPES + 1]);
-    assert_eq!(over_limit, ScopeVerdict::FAIL_CLOSED);
-    assert!(over_limit.blocks_hint());
-    assert!(over_limit.blocks_cjk_spacing());
-
-    let app_prop_err = classify_get_app_property_err(HRESULT_E_FAIL);
-    assert_eq!(app_prop_err, ScopeVerdict::FAIL_CLOSED);
-    assert!(app_prop_err.blocks_hint());
-    assert!(app_prop_err.blocks_cjk_spacing());
 }

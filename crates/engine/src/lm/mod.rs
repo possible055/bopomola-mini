@@ -20,7 +20,7 @@ pub use decode::{
     POOL_RECUR_GAMMA, POOL_RECUR_MIN_CHARS, RECUR_BETA, RECUR_CHARS, RecurGrams, Scored, ScoredToneless, Sinit,
     SinitLayer, TonelessMixedEdges, decode, decode_from, decode_from_fuzzy_scored, decode_segment,
     decode_segment_fuzzy, decode_segment_learned, decode_segment_pattern, decode_segment_toneless, fuzzy_path, history,
-    pool_order, rerank_pool, toneless_to_scored,
+    pool_order, rerank_pool, rerank_pool_among, toneless_to_scored,
 };
 pub(crate) use decode::{
     PatternDecodeCache, TonelessDecodeCache, ZhuyinDecodeCache, decode_segment_fuzzy_cached,

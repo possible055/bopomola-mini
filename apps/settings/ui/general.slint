@@ -26,12 +26,17 @@ export component GeneralPage inherits PageScroll {
     in-out property <int> key-scheme-idx: 1;
     in-out property <int> punct-layout-idx: 0;
     in-out property <int> space-behavior-idx: 0;
-    in-out property <bool> ctrl-punct: false;
+    in-out property <int> ctrl-punct-idx: 0;
+    in-out property <int> shift-punct-idx: 0;
+    in-out property <int> backtick-key-idx: 0;
+    in property <bool> backtick-leads: false;
+    in-out property <int> shift-letter-idx: 0;
     in-out property <bool> half-punct: false;
     in property <[HalfPunctItem]> half-punct-items: [];
     in-out property <bool> half-punct-expanded: false;
     in-out property <bool> english: true;
     in-out property <bool> english-raw-preedit: false;
+    in-out property <bool> english-lower-first: false;
     in-out property <bool> english-reversal-guard: true;
     in-out property <bool> english-key-order: true;
     in-out property <bool> english-overwrite: false;
@@ -50,6 +55,9 @@ export component GeneralPage inherits PageScroll {
     in property <bool> learning-busy: false;
     in-out property <bool> debug-trace: false;
     in property <string> shuangpin-status: "目前未匯入自訂方案";
+    property <bool> zhuyin: root.layout-idx == 0 || root.layout-idx == 1;
+    property <bool> mark-tables: root.key-scheme-idx == 0 || (root.zhuyin && root.shift-punct-idx == 1);
+    property <bool> english-runs: root.english && ((root.layout-idx == 0 && !root.abbreviation) || root.layout-idx == 2);
 
     callback refresh-backend();
     callback set-int(string, int);
@@ -157,12 +165,12 @@ export component GeneralPage inherits PageScroll {
 
         SettingRow {
             title: "標點表";
-            subtitle: "限 macOS 按鍵習慣（「拼音／雙拼」僅適用於雙拼／漢語拼音）";
-            enabled: root.key-scheme-idx == 0;
+            subtitle: "限 macOS 按鍵習慣，或 Shift＋標點設為全形時（「拼音／雙拼」僅適用於雙拼／漢語拼音）";
+            enabled: root.mark-tables;
 
             ComboBox {
                 width: Theme.combo-width;
-                enabled: root.key-scheme-idx == 0;
+                enabled: root.mark-tables;
                 model: ["Apple", "小麥注音", "拼音／雙拼"];
                 current-index <=> root.punct-layout-idx;
                 selected(_) => { root.set-int("punct_layout", root.punct-layout-idx); }
@@ -190,14 +198,64 @@ export component GeneralPage inherits PageScroll {
         RowDivider {}
 
         SettingRow {
-            title: "Ctrl 全形標點快捷鍵";
-            subtitle: "限 macOS 按鍵習慣";
-            enabled: root.key-scheme-idx == 0;
+            title: "Shift＋標點";
+            subtitle: "限注音排列、微軟新注音按鍵習慣（原本輸入半形）";
+            enabled: root.key-scheme-idx == 1 && root.zhuyin;
 
-            M3Switch {
-                enabled: root.key-scheme-idx == 0;
-                checked <=> root.ctrl-punct;
-                toggled => { root.set-bool("ctrl_punct", root.ctrl-punct); }
+            ComboBox {
+                width: Theme.combo-width;
+                enabled: root.key-scheme-idx == 1 && root.zhuyin;
+                model: ["跟隨按鍵習慣", "全形"];
+                current-index <=> root.shift-punct-idx;
+                selected(_) => { root.set-int("shift_punct", root.shift-punct-idx); }
+            }
+        }
+
+        RowDivider {}
+
+        SettingRow {
+            title: "Ctrl＋標點";
+            subtitle: "跟隨按鍵習慣時，只有微軟新注音會輸入全形標點";
+
+            ComboBox {
+                width: Theme.combo-width;
+                model: ["跟隨按鍵習慣", "全形", "不處理"];
+                current-index <=> root.ctrl-punct-idx;
+                selected(_) => { root.set-int("ctrl_punct", root.ctrl-punct-idx); }
+            }
+        }
+
+        RowDivider {}
+
+        SettingRow {
+            title: "反引號 `";
+            subtitle: root.backtick-leads
+                ? "沒有其他按鍵能輸入「，」和「。」，所以目前仍是標點前導鍵"
+                : "限注音排列。前導鍵再按標點會輸入全形；符號表先選分類再選符號";
+            enabled: root.zhuyin;
+
+            ComboBox {
+                width: Theme.combo-width;
+                enabled: root.zhuyin;
+                model: ["跟隨按鍵習慣", "·", "標點前導鍵", "符號表"];
+                current-index <=> root.backtick-key-idx;
+                selected(_) => { root.set-int("backtick_key", root.backtick-key-idx); }
+            }
+        }
+
+        RowDivider {}
+
+        SettingRow {
+            title: "組字中的 Shift＋字母";
+            subtitle: "限注音排列。還有注音沒打完時，一律接著輸入英文";
+            enabled: root.zhuyin;
+
+            ComboBox {
+                width: Theme.combo-width;
+                enabled: root.zhuyin;
+                model: ["跟隨按鍵習慣", "單一字母"];
+                current-index <=> root.shift-letter-idx;
+                selected(_) => { root.set-int("shift_letter", root.shift-letter-idx); }
             }
         }
 
@@ -205,17 +263,17 @@ export component GeneralPage inherits PageScroll {
 
         SettingRow {
             title: "全形標點改半形";
-            subtitle: "限 macOS 按鍵習慣";
-            enabled: root.key-scheme-idx == 0;
+            subtitle: "限 macOS 按鍵習慣，或 Shift＋標點設為全形時";
+            enabled: root.mark-tables;
 
             M3Switch {
-                enabled: root.key-scheme-idx == 0;
+                enabled: root.mark-tables;
                 checked <=> root.half-punct;
                 toggled => { root.set-bool("half_punct", root.half-punct); }
             }
         }
 
-        if root.half-punct && root.key-scheme-idx == 0: VerticalLayout {
+        if root.half-punct && root.mark-tables: VerticalLayout {
             padding-left: 16px;
             padding-right: 16px;
             padding-bottom: 8px;
@@ -262,6 +320,20 @@ export component GeneralPage inherits PageScroll {
         }
 
         SubGroup {
+            SettingRow {
+                title: "英文字首改成小寫";
+                subtitle: "用 Shift＋字母開始的英文。後面還有大寫就不變，例如 API";
+                enabled: root.english-runs;
+
+                M3Switch {
+                    enabled: root.english-runs;
+                    checked <=> root.english-lower-first;
+                    toggled => { root.set-bool("english_lower_first", root.english-lower-first); }
+                }
+            }
+
+            RowDivider {}
+
             SettingRow {
                 title: "未完成音節顯示原始按鍵";
                 subtitle: "限標準注音且未開簡碼";

@@ -23,9 +23,9 @@ pub enum SimplifiedContextMode {
 }
 
 pub use bopomola_protocol::{
-    APP_PROFILE_NAME_MAX, CANDIDATE_SIZE_MAX, HALF_PUNCT_ALL_MASK, HALF_PUNCT_DEFAULT_MASK, PACK_ACG, PACK_ACGMEME,
-    PACK_ASTRO, PACK_BEAUTY, PACK_IT, PACK_LEGAL, PACK_MEDICAL, PACK_MEME, PACK_QUOTES, SPACE_BEHAVIOR_MAX,
-    sanitize_app_profile_name,
+    APP_PROFILE_NAME_MAX, CANDIDATE_SIZE_MAX, CTRL_PUNCT_MAX, HALF_PUNCT_ALL_MASK, HALF_PUNCT_DEFAULT_MASK, PACK_ACG,
+    PACK_ACGMEME, PACK_ASTRO, PACK_BEAUTY, PACK_IT, PACK_LEGAL, PACK_MEDICAL, PACK_MEME, PACK_QUOTES,
+    SPACE_BEHAVIOR_MAX, sanitize_app_profile_name,
 };
 
 pub const SUBKEY_APP_PROFILES: &str = "AppProfiles";
@@ -268,15 +268,20 @@ define_settings! {
     KeyScheme, key_scheme, VAL_KEY_SCHEME = "KeyScheme" : enum_u8(1) = 1;
     Layout, layout, VAL_LAYOUT = "Layout" : enum_u8(3) = 0;
     PunctLayout, punct_layout, VAL_PUNCT_LAYOUT = "PunctLayout" : punct_layout = 0;
-    CtrlPunct, ctrl_punct, VAL_CTRL_PUNCT = "CtrlPunct" : bool = false;
+    CtrlPunct, ctrl_punct, VAL_CTRL_PUNCT = "CtrlPunct" : enum_u8(CTRL_PUNCT_MAX) = 0;
+    ShiftPunct, shift_punct, VAL_SHIFT_PUNCT = "ShiftPunct" : enum_u8(1) = 0;
+    BacktickKey, backtick_key, VAL_BACKTICK_KEY = "BacktickKey" : enum_u8(3) = 0;
+    ShiftLetter, shift_letter, VAL_SHIFT_LETTER = "ShiftLetter" : enum_u8(1) = 0;
     SpaceBehavior, space_behavior, VAL_SPACE_BEHAVIOR = "SpaceBehavior" : enum_u8(SPACE_BEHAVIOR_MAX) = 0;
     HalfPunct, half_punct, VAL_HALF_PUNCT = "HalfPunct" : bool = false;
     HalfPunctMask, half_punct_mask, VAL_HALF_PUNCT_MASK = "HalfPunctMask" : half_punct_mask = HALF_PUNCT_DEFAULT_MASK;
     ProfileMode, profile_mode, VAL_PROFILE_MODE = "ProfileMode" : enum_u8(2) = 0;
     ShuangpinScheme, shuangpin_scheme, VAL_SHUANGPIN_SCHEME = "ShuangpinScheme" : enum_u8(SHUANGPIN_SCHEME_MAX) = 0;
     ShuangpinCustomGen, shuangpin_custom_gen, VAL_SHUANGPIN_CUSTOM_GEN = "ShuangpinCustomGen" : raw_u32 = 0;
+    UserWordsGen, user_words_gen, VAL_USER_WORDS_GEN = "UserWordsGen" : raw_u32 = 0;
 
     CandidateForward, candidate_forward, VAL_CANDIDATE_FORWARD = "CandidateForward" : bool = false;
+    SelectionKeys, selection_keys, VAL_SELECTION_KEYS = "SelectionKeys" : enum_u8(1) = 0;
     Prediction, prediction, VAL_PREDICTION = "Prediction" : bool = true;
     BrowserFirstSyllable, browser_first_syllable, VAL_BROWSER_FIRST_SYLLABLE = "BrowserFirstSyllable" : bool = false;
     Abbreviation, abbreviation, VAL_ABBREVIATION = "Abbreviation" : bool = false;
@@ -285,6 +290,7 @@ define_settings! {
     EnglishKeyOrder, english_key_order, VAL_ENGLISH_KEY_ORDER = "EnglishKeyOrder" : bool = true;
     EnglishOverwrite, english_overwrite, VAL_ENGLISH_OVERWRITE = "EnglishOverwrite" : bool = false;
     EnglishRawPreedit, english_raw_preedit, VAL_ENGLISH_RAW_PREEDIT = "EnglishRawPreedit" : bool = false;
+    EnglishLowerFirst, english_lower_first, VAL_ENGLISH_LOWER_FIRST = "EnglishLowerFirst" : bool = false;
     ShiftToggle, shift_toggle, VAL_SHIFT_TOGGLE = "ShiftToggle" : bool = true;
     ShiftSide, shift_side, VAL_SHIFT_SIDE = "ShiftSide" : enum_u8(2) = 0;
     CjkSpacing, cjk_spacing, VAL_CJK_SPACING = "CjkSpacing" : bool = false;
@@ -319,6 +325,22 @@ define_settings! {
 }
 
 impl Settings {
+    /// Under the Microsoft key scheme on the Zhuyin layouts, only the Ctrl marks, the full-width Shift marks and the backtick leader type `，`
+    /// and `。` by a key of their own.
+    pub fn full_marks_unreachable(&self) -> bool {
+        const HALF_COMMA_OR_PERIOD: u32 = 1 << 18 | 1 << 19;
+        self.key_scheme == 1
+            && self.layout <= 1
+            && self.ctrl_punct == 2
+            && matches!(self.backtick_key, 1 | 3)
+            && (self.shift_punct == 0 || self.effective_half_punct_mask() & HALF_COMMA_OR_PERIOD != 0)
+    }
+
+    /// A key scheme or layout chosen elsewhere can leave `full_marks_unreachable`: the backtick then follows the key scheme.
+    pub fn backtick_in_force(&self) -> u8 {
+        if self.full_marks_unreachable() { 0 } else { self.backtick_key }
+    }
+
     pub fn shuangpin_builtin(&self) -> u32 {
         u32::from(self.shuangpin_scheme == 1)
     }

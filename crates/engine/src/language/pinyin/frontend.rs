@@ -61,7 +61,7 @@ pub struct Frontend {
     pub partial: bool,
     /// Every pinyin spelling with a lexicon syllable (`zhuyin::syllables` filtered by the pattern index), for `completions`.
     inventory: Vec<String>,
-    /// Persistent cache of `(piece_len, piece_bytes, fuzzy, tail) -> unit_of(...)` across keystrokes for this index.
+    /// Cache of `(piece_len, piece_bytes, fuzzy, tail) -> unit_of(...)` across the keystrokes of a composition.
     unit_cache: RefCell<HashMap<(u8, [u8; MAX_SYLLABLE], bool, bool), Option<(Unit, Kind)>>>,
 }
 
@@ -123,6 +123,16 @@ impl Frontend {
         let inventory =
             syllables().into_iter().filter(|py| to_zhuyin(py).is_some_and(|z| index.has_toneless(&z))).collect();
         Frontend { k, rerank, fuzzy: true, partial: true, inventory, unit_cache: RefCell::new(HashMap::new()) }
+    }
+
+    /// Drops the pieces of typed letters.
+    pub fn forget_units(&mut self) {
+        *self.unit_cache.get_mut() = HashMap::new();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn units_held(&self) -> usize {
+        self.unit_cache.borrow().len()
     }
 
     fn cached_unit<T>(

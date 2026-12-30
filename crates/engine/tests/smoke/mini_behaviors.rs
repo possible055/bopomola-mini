@@ -1,9 +1,13 @@
-use bopomola_engine::engine::{Engine, Key, KeyKind, Layout, MAX_SYLLABLES, MOD_SHIFT, ResetMode};
+use super::tiny_lex;
+use bopomola_engine::engine::{
+    BacktickKey, CtrlPunct, Engine, Key, KeyKind, Layout, MAX_SYLLABLES, MOD_CAPSLOCK, MOD_CONTROL, MOD_SHIFT,
+    ResetMode,
+};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
 fn engine_ms_raw_tiny() -> Engine {
-    let mut e = Engine::with_lexicon(super::tiny_lex(), Layout::Standard);
+    let mut e = Engine::with_lexicon(tiny_lex(), Layout::Standard);
     e.set_key_scheme(1).expect("MS Zhuyin key scheme");
     e.set_english(true).expect("english mixed on");
     e.set_english_raw_preedit(true).expect("raw preedit on");
@@ -189,13 +193,18 @@ fn pending_exact_lowercase_english_at_top_tab_then_enter_fixes_token() {
         assert_eq!(preview.active_span_utf16_start, prefix.encode_utf16().count() as u32);
         assert_eq!(preview.active_span_utf16_len, c0.encode_utf16().count() as u32);
         assert!(fly.key(Key::new(KeyKind::Down)).unwrap() == preview);
+        let symbol = fly.insert_symbol('☎', false).unwrap();
+        assert_eq!((symbol.commit, symbol.preedit.as_str()), (format!("{}☎", preview.preedit), ""));
+        super::type_str(&mut fly, "ni");
+        type_mixed_case(&mut fly, "Good");
+        assert!(fly.key(Key::new(KeyKind::Down)).unwrap() == preview);
         assert_eq!(fly.reset(ResetMode::Commit).commit, preview.preedit);
     });
 }
 
 #[test]
 fn mixed_prediction_splits_at_the_same_limit_when_typing_through_preview() {
-    let mut e = Engine::with_lexicon(super::tiny_lex(), Layout::Standard);
+    let mut e = Engine::with_lexicon(tiny_lex(), Layout::Standard);
     e.set_english(true).unwrap();
     e.set_english_complete(false);
     assert!(e.set_mixed_words("k\tㄋㄧˇ\tK你\t1"));
@@ -216,6 +225,20 @@ fn mixed_prediction_splits_at_the_same_limit_when_typing_through_preview() {
         assert_eq!(commit, format!("{prefix}K"));
         assert_eq!(next.preedit, "你ㄋ");
         e.reset(ResetMode::Discard);
+    }
+}
+
+#[test]
+fn composition_is_sent_whole_at_the_unit_limit_in_both_key_schemes() {
+    for scheme in [0, 1] {
+        let mut e = Engine::with_lexicon(tiny_lex(), Layout::Standard);
+        e.set_key_scheme(scheme).unwrap().unwrap();
+        for _ in 1..MAX_SYLLABLES {
+            assert!(super::type_str(&mut e, "cl3").commit.is_empty());
+        }
+        let last = super::type_str(&mut e, "cl3");
+        assert_eq!(last.commit, "好".repeat(MAX_SYLLABLES));
+        assert!(last.preedit.is_empty());
     }
 }
 
@@ -265,4 +288,233 @@ fn finalized_english_preserves_exact_typed_casing() {
             e.reset(ResetMode::Discard);
         }
     });
+}
+
+#[test]
+fn separate_key_settings_change_only_their_own_keys() {
+    type Set = fn(&mut Engine);
+    let (shift, ctrl) = (MOD_SHIFT, MOD_CONTROL);
+    let ni = [('s', 0), ('u', 0), ('3', 0)];
+    // Key scheme, setting, keys, and the preedit and handling of the last key without and with the setting.
+    let cases: &[(u32, Set, &[(char, u32)], (&str, bool), (&str, bool))] = &[
+        (1, |e| drop(e.set_shift_punct_full(true)), &[(',', shift)], ("", false), ("，", true)),
+        (1, |e| drop(e.set_shift_punct_full(true)), &[('2', shift)], ("", false), ("", false)),
+        (1, |e| drop(e.set_shift_punct_full(true)), &[('[', 0)], ("", false), ("", false)),
+        (1, |e| drop(e.set_ctrl_punct(CtrlPunct::Pass)), &[(',', ctrl)], ("，", true), ("", false)),
+        (0, |e| drop(e.set_ctrl_punct(CtrlPunct::FullWidth)), &[(',', ctrl)], ("", false), ("，", true)),
+        (1, |e| drop(e.set_backtick_key(BacktickKey::Dot)), &[('`', 0)], ("`", true), ("·", true)),
+        (0, |e| drop(e.set_backtick_key(BacktickKey::Leader)), &[('`', 0), (',', shift)], ("·，", true), ("＜", true)),
+        (0, |e| drop(e.set_backtick_key(BacktickKey::Leader)), &[('`', 0), ('\\', ctrl)], ("·、", true), ("`", true)),
+    ];
+    for (i, &(scheme, set, keys, without, with)) in cases.iter().enumerate() {
+        for (on, expected) in [(false, without), (true, with)] {
+            let mut e = Engine::with_lexicon(tiny_lex(), Layout::Standard);
+            e.set_key_scheme(scheme).unwrap();
+            if on {
+                set(&mut e);
+            }
+            let last = keys.iter().map(|&(c, m)| e.key(Key::ch(c, m)).unwrap()).last().unwrap();
+            assert_eq!((last.preedit.as_str(), last.handled), expected, "case {i}, on={on}");
+        }
+    }
+
+    let mut e = Engine::with_lexicon(tiny_lex(), Layout::Standard);
+    e.set_key_scheme(1).unwrap();
+    e.key(Key::ch('`', 0)).unwrap();
+    assert_eq!(e.set_backtick_key(BacktickKey::Dot).unwrap().preedit, "", "no leader is left without its key");
+
+    for (scheme, english) in [(0, false), (0, true), (1, false), (1, true)] {
+        let mut e = Engine::with_lexicon(tiny_lex(), Layout::Standard);
+        e.set_key_scheme(scheme).unwrap();
+        e.set_english(english).unwrap();
+        e.set_shift_letter_unit(true).unwrap();
+        let mut press = |keys: &[(char, u32)]| {
+            e.reset(ResetMode::Discard);
+            let last = keys.iter().map(|&(c, m)| e.key(Key::ch(c, m)).unwrap()).last().unwrap();
+            (last.preedit, last.english_run_utf16_len)
+        };
+        let a = [('a', shift)];
+        assert_eq!(press(&[&ni[..], &a].concat()), ("你A".into(), 0));
+        assert_eq!(press(&[&ni[..], &a, &ni].concat()), ("你A你".into(), 0));
+        if english {
+            assert_eq!(press(&a), ("A".into(), 1), "nothing composed yet");
+            assert_eq!(press(&[&ni[..], &ni[..2], &a].concat()), ("你suA".into(), 3), "unfinished keys stay English");
+        }
+    }
+}
+
+#[test]
+fn the_shift_letter_that_opens_english_shows_in_lower_case() {
+    for layout in [Layout::Standard, Layout::Flypy] {
+        let mut e = Engine::with_lexicon(tiny_lex(), layout);
+        e.set_english(true).unwrap();
+        e.set_english_lower_first(true).unwrap();
+        let mut typed = |text: &str| {
+            text.chars()
+                .map(|c| match c {
+                    '<' => e.key(Key::new(KeyKind::Backspace)).unwrap(),
+                    '^' => e.set_ascii(true).unwrap(),
+                    _ => {
+                        let shift = if c.is_ascii_uppercase() { MOD_SHIFT } else { 0 };
+                        e.key(Key::ch(c.to_ascii_lowercase(), shift)).unwrap()
+                    }
+                })
+                .last()
+                .unwrap()
+                .preedit
+        };
+        let mut both = |text: &str, shown: &str| {
+            assert_eq!(typed(text), shown, "{text}");
+        };
+        both("Bug", "bug");
+        both("<<<Api", "api");
+        both("<<<API", "API");
+        both("<<", "a");
+        both("<Bu<<<Kg", "kg");
+        both("<^g", "kg");
+        assert_eq!(e.key(Key::new(KeyKind::Enter)).unwrap().commit, "kg");
+        e.set_ascii(false).unwrap();
+        e.key(Key::ch('b', MOD_SHIFT)).unwrap();
+        e.key(Key::ch('u', 0)).unwrap();
+        assert_eq!(e.reset(ResetMode::Commit).commit, "bu");
+    }
+}
+
+#[test]
+fn the_symbol_table_goes_category_first_and_puts_one_symbol_in() {
+    for (scheme, vertical) in [(0, false), (0, true), (1, false), (1, true)] {
+        let mut e = Engine::with_lexicon(tiny_lex(), Layout::Standard);
+        e.set_key_scheme(scheme).unwrap();
+        e.set_candidate_vertical(vertical).unwrap();
+        e.set_backtick_key(BacktickKey::Symbols).unwrap();
+        let backtick = Key::ch('`', 0);
+        let [esc, backspace, enter] = [KeyKind::Esc, KeyKind::Backspace, KeyKind::Enter].map(Key::new);
+        let selected = |o: &bopomola_engine::engine::Output| o.candidates[o.selected.unwrap()].clone();
+
+        let open = e.key(backtick).unwrap();
+        assert_eq!((open.preedit.as_str(), open.total), ("`", 22));
+        assert_eq!(open.candidates[..3], ["⋯", "※", "常用符號"]);
+        let common = e.key(Key::ch('3', 0)).unwrap();
+        assert_eq!((common.preedit.as_str(), common.candidates[..3].concat().as_str()), ("`", "，、。"));
+        assert_eq!(selected(&e.key(esc).unwrap()), "常用符號", "back to the categories");
+        let closed = e.key(esc).unwrap();
+        assert!(closed.handled && closed.preedit.is_empty() && closed.candidates.is_empty());
+
+        e.key(backtick).unwrap();
+        assert_eq!(e.key(Key::ch('1', 0)).unwrap().preedit, "⋯");
+        e.reset(ResetMode::Discard);
+
+        let step = if vertical { KeyKind::Down } else { KeyKind::Right };
+        e.key(backtick).unwrap();
+        let category = selected(&(0..20).map(|_| e.key(Key::new(step)).unwrap()).last().unwrap());
+        assert_ne!(selected(&e.key(enter).unwrap()), category);
+        assert_eq!(selected(&e.key(backspace).unwrap()), category);
+        e.reset(ResetMode::Discard);
+
+        for c in ['s', 'u', '3', '`'] {
+            e.key(Key::ch(c, 0)).unwrap();
+        }
+        e.key(Key::ch('3', 0)).unwrap();
+        let picked = e.key(enter).unwrap();
+        assert_eq!((picked.commit.as_str(), picked.preedit.as_str()), ("", "你，"));
+
+        for close in [|e: &mut Engine| e.set_ascii(true), |e: &mut Engine| e.set_backtick_key(BacktickKey::Dot)] {
+            e.key(backtick).unwrap();
+            let o = close(&mut e).unwrap();
+            assert_eq!((o.preedit.as_str(), o.selected), ("你，", None));
+            e.set_ascii(false).unwrap();
+        }
+    }
+}
+
+#[test]
+fn shift_space_switches_to_full_width_characters() {
+    let space = |modifiers| Key { modifiers, ..Key::new(KeyKind::Space) };
+    let plain = |s: &str| s.chars().map(|c| Key::ch(c, 0)).collect::<Vec<_>>();
+    let caps_shift = MOD_CAPSLOCK | MOD_SHIFT;
+    for english in [false, true] {
+        let engine = |scheme| {
+            let mut e = Engine::with_lexicon(tiny_lex(), Layout::Standard);
+            e.set_key_scheme(scheme).unwrap();
+            e.set_english(english).unwrap();
+            e.set_shift_punct_full(true).unwrap();
+            e
+        };
+        for (keys, half, full) in [
+            (vec![Key::ch('[', 0)], ("", "", false), ("［", "", true)),
+            (vec![Key::ch(',', MOD_SHIFT)], ("", "，", true), ("＜", "", true)),
+            ([plain("su3"), vec![Key::ch('[', 0)]].concat(), ("", "你[", true), ("", "你［", true)),
+            ([plain("su3"), vec![Key::ch('5', MOD_SHIFT)]].concat(), ("", "你%", true), ("", "你％", true)),
+            ([plain("su3"), vec![Key::ch('a', MOD_SHIFT)]].concat(), ("", "你A", true), ("", "你Ａ", true)),
+            ([plain("su3"), vec![Key::ch('a', caps_shift)]].concat(), ("", "你a", true), ("", "你ａ", true)),
+            ([plain("su3"), vec![space(0)]].concat(), ("", "你 ", true), ("", "你　", true)),
+            (
+                [plain("su3"), vec![Key { ch: '7', ..Key::new(KeyKind::Keypad) }]].concat(),
+                ("", "你7", true),
+                ("", "你７", true),
+            ),
+            (vec![Key::ch('a', caps_shift)], ("", "", false), ("", "", false)),
+        ] {
+            for (on, expected) in [(false, half), (true, full)] {
+                let mut e = engine(1);
+                if on {
+                    let o = e.key(space(MOD_SHIFT)).unwrap();
+                    assert!(o.handled && o.full_width && o.commit.is_empty());
+                }
+                let o = keys.iter().map(|&k| e.key(k).unwrap()).last().unwrap();
+                assert_eq!((o.commit.as_str(), o.preedit.as_str(), o.handled), expected, "english={english}, on={on}");
+                assert_eq!(o.full_width, on);
+            }
+        }
+
+        let mut e = engine(1);
+        plain("su").into_iter().for_each(|k| drop(e.key(k).unwrap()));
+        assert!(!e.key(space(MOD_SHIFT)).unwrap().full_width, "Space still ends the syllable");
+        e.reset(ResetMode::Discard);
+        let mut in_window = |modifiers| {
+            e.reset(ResetMode::Discard);
+            plain("su3").into_iter().for_each(|k| drop(e.key(k).unwrap()));
+            assert!(e.key(Key::new(KeyKind::Down)).unwrap().selected.is_some());
+            e.key(space(modifiers)).unwrap()
+        };
+        assert!(in_window(MOD_SHIFT) == in_window(0), "a Space of the open window");
+
+        let other = engine(0).key(space(MOD_SHIFT)).unwrap();
+        assert!(!other.handled && !other.full_width, "key scheme 0 has no full-width state");
+    }
+
+    let mut e = engine_ms_raw_tiny();
+    e.set_full_width(true);
+    plain("su3").into_iter().for_each(|k| drop(e.key(k).unwrap()));
+    e.set_ascii(true).unwrap();
+    let typed = plain("a1").into_iter().chain([space(0)]).map(|k| e.key(k).unwrap().preedit).last().unwrap();
+    assert_eq!(typed, "你ａ１　", "the ASCII state");
+}
+
+/// A symbol of the shell's keypad: a mark in a Zhuyin composition, else sent behind what was composed. Nothing stays open.
+#[test]
+fn a_keypad_symbol_goes_in_whatever_is_open() {
+    let keys =
+        |s: &str| s.chars().map(|c| if c == '↓' { Key::new(KeyKind::Down) } else { Key::ch(c, 0) }).collect::<Vec<_>>();
+    for (scheme, layout, typed, commit, preedit) in [
+        (1, Layout::Standard, "", "☎", ""),
+        (1, Layout::Standard, "su", "☎", ""),
+        (1, Layout::Standard, "su3", "", "你☎"),
+        (0, Layout::Standard, "su3↓", "", "你☎"),
+        (1, Layout::Standard, "`", "☎", ""),
+        (1, Layout::Standard, "su3`", "", "你☎"),
+        (1, Layout::Flypy, "ni", "你☎", ""),
+        (1, Layout::Flypy, "ni`", "你☎", ""),
+        (0, Layout::Pinyin, "ni↓", "ni☎", ""),
+    ] {
+        for backtick in [BacktickKey::Leader, BacktickKey::Symbols] {
+            let mut e = Engine::with_lexicon(tiny_lex(), layout);
+            e.set_key_scheme(scheme).unwrap();
+            e.set_backtick_key(backtick).unwrap();
+            keys(typed).into_iter().for_each(|k| drop(e.key(k).unwrap()));
+            let o = e.insert_symbol('☎', false).unwrap();
+            assert_eq!((o.commit.as_str(), o.preedit.as_str(), o.selected), (commit, preedit, None), "{typed}");
+            assert!(o.handled && o.candidates.is_empty(), "{typed}");
+        }
+    }
 }

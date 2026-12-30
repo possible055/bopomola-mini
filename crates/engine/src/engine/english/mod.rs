@@ -11,4 +11,4 @@ pub use index::english_writing;
 #[cfg(test)]
 pub(in crate::engine) use index::{ENGLISH_FILES, english_table_of};
 pub(in crate::engine) use mixed::english_tail;
-pub(in crate::engine) use run::truncate_previous_ascii_word;
+pub(in crate::engine) use run::{run_as_shown, truncate_previous_ascii_word};

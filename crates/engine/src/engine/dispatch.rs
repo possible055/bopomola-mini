@@ -1,10 +1,19 @@
 use crate::engine::composition::Pred;
 use crate::engine::english::english_writing;
-use crate::engine::{
-    Engine, EngineError, Key, KeyKind, Layout, MAX_SYLLABLES, MOD_SHIFT, MS_MAX_SYLLABLES, Output, ResetMode,
-};
+use crate::engine::{Engine, EngineError, Key, KeyKind, Layout, MOD_SHIFT, Output, ResetMode};
+
+/// The keys of candidates 1-9 with `set_selection_letters`.
+const SELECTION_LETTERS: &str = "asdfghjkl";
 
 impl Engine {
+    /// Only where a letter cannot go on typing: on the Zhuyin layouts, with a window open or the prediction row entered.
+    pub(in crate::engine) fn letters_pick(&self) -> bool {
+        self.selection_letters
+            && matches!(self.layout, Layout::Standard | Layout::Eten)
+            && !self.ascii
+            && (self.cands.is_some() || self.pred_preview.is_some())
+    }
+
     /// The output of a key or pick that chose a candidate: the commit of the unit that reaches `MAX_SYLLABLES` (a digit alternative, a row item, a short word), or the
     /// plain snapshot.
     pub(in crate::engine) fn chosen(&mut self) -> Result<Output, EngineError> {
@@ -29,14 +38,10 @@ impl Engine {
         self.abbr && self.predict_on && self.lm.is_some() && self.cursor == self.syls.len()
     }
 
-    pub(in crate::engine) fn unit_cap(&self) -> usize {
-        if self.key_scheme == 1 { MS_MAX_SYLLABLES + 1 } else { MAX_SYLLABLES }
-    }
-
     pub(in crate::engine) fn clear_pend(&mut self) {
         self.pend = [None; 3];
         self.pend_tone = None;
-        self.backtick_leader = false;
+        self.close_backtick();
         self.pend_prev.clear();
         self.clear_shadow();
     }
@@ -65,7 +70,7 @@ impl Engine {
         let digits = if mode == ResetMode::Commit { self.digit_flush().unwrap_or_default().0 } else { String::new() };
         if mode == ResetMode::Commit && !self.run.is_empty() && !self.run_ascii {
             // docs/spec/english-mixed.md §4.4: an open run goes out in its writing, the text Enter would send (Enter ends the run first).
-            self.run = english_writing(&self.run);
+            self.run = english_writing(&self.take_run_shown());
         }
         let commit = if mode == ResetMode::Commit { digits + &self.shown().0 } else { String::new() };
         self.clear_all();
@@ -76,7 +81,22 @@ impl Engine {
         self.key_timed(k)
     }
 
-    pub(in crate::engine) fn key_timed(&mut self, k: Key) -> Result<Output, EngineError> {
+    pub(in crate::engine) fn key_timed(&mut self, mut k: Key) -> Result<Output, EngineError> {
+        if k.kind == KeyKind::Char
+            && k.modifiers == 0
+            && self.letters_pick()
+            && let Some(i) = SELECTION_LETTERS.find(k.ch)
+        {
+            k.ch = char::from(b'1' + i as u8);
+        }
+        self.turn(|e| e.dispatch(k))
+    }
+
+    /// What surrounds the work of one key, or of a symbol from the shell's keypad.
+    pub(in crate::engine) fn turn(
+        &mut self,
+        act: impl FnOnce(&mut Self) -> Result<Output, EngineError>,
+    ) -> Result<Output, EngineError> {
         // The shell reads the left text only before a key that may start a composition (a character key without modifiers or with Shift alone);
         // other keys start one too (Ctrl+\ on an empty composition), and Backspace to empty or Esc on unfinished symbols alone leaves the text of an
         // earlier composition, perhaps another app's. A key on an empty composition without a `set_left_context` since the last key forgets it.
@@ -109,7 +129,7 @@ impl Engine {
             self.paused = true;
         }
         self.cap_snapshot();
-        let mut r = self.dispatch(k).and_then(|mut o| self.cap_after(&mut o).map(|()| o));
+        let mut r = act(self).and_then(|mut o| self.cap_after(&mut o).map(|()| o));
         self.punct_insertion = None;
         let punct_undo = self.pu_now.take();
         // docs/spec/english-mixed.md §7.4: a key the engine passes on untouched (key-and-composition rule 1, rule 5q: not handled, nothing committed) leaves the late
@@ -138,6 +158,10 @@ impl Engine {
                 o.vertical = self.pred_vertical();
             }
             Ok(_) => {}
+        }
+        if self.composition_empty() && self.cands.is_none() {
+            self.clear_left();
+            self.drop_leftovers();
         }
         r
     }

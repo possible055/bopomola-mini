@@ -1,7 +1,7 @@
 use super::refresh::unfinished_tail_cut;
 use super::state::{Cand, Cover, PINYIN_K, PendingStep, PinyinState, SentenceData};
 use crate::engine::zhuyin::PunctPopup;
-use crate::engine::{Engine, Output, PAGE_SIZE, ResetMode};
+use crate::engine::{Engine, Output, ResetMode};
 use crate::language::pinyin::frontend::{Frontend, normalize, piece_byte_spans};
 use crate::learn::{context_key, record_key};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -130,11 +130,11 @@ impl Engine {
         self.paused = false;
     }
 
-    /// `pick` in `Layout::Pinyin`: `index` is a position in the last output's `candidates` (the page of the highlighted one).
-    /// `None` when it is outside that page (state unchanged).
+    /// `pick` in `Layout::Pinyin`: `index` is a position in the last output's `candidates`.
+    /// `None` when it is outside them (state unchanged).
     pub(in crate::engine) fn pinyin_click(&mut self, index: usize) -> Option<Output> {
-        let first = self.pinyin.sel / PAGE_SIZE * PAGE_SIZE;
-        if index >= PAGE_SIZE || first + index >= self.pinyin.cands.len() {
+        let (first, shown) = self.pinyin.visible();
+        if index >= shown {
             return None;
         }
         Some(self.with_pinyin(|e, st| e.pinyin_pick(st, first + index).expect("checked above")))
@@ -147,11 +147,7 @@ impl Engine {
             if st.cands.is_empty() {
                 return (false, String::new());
             }
-            if delta < 0 {
-                st.sel = (st.sel / PAGE_SIZE * PAGE_SIZE).saturating_sub(PAGE_SIZE);
-            } else {
-                pinyin_next_page(st);
-            }
+            st.turn_page(delta > 0);
             (true, String::new())
         })
     }
@@ -249,13 +245,5 @@ impl Engine {
             e.pinyin_done(st);
             (true, text)
         })
-    }
-}
-
-/// Moves the highlight to the first candidate of the next page, if there is one.
-pub(in crate::engine) fn pinyin_next_page(st: &mut PinyinState) {
-    let next = (st.sel / PAGE_SIZE + 1) * PAGE_SIZE;
-    if next < st.cands.len() {
-        st.sel = next;
     }
 }

@@ -1,4 +1,4 @@
-use crate::engine::PatternWord;
+use crate::engine::{GRID_ROWS, PAGE_SIZE, PatternWord};
 use crate::language::pinyin::frontend::{Frontend, PrefixWordReading};
 use crate::lm::PatternDecodeCache;
 use crate::pattern::{PatternIndex, UnitKey};
@@ -118,6 +118,8 @@ pub(in crate::engine) struct PinyinState {
     pub(in crate::engine) cands: Vec<Cand>,
     /// Highlighted candidate in `cands` (0 when empty).
     pub(in crate::engine) sel: usize,
+    /// First visible row while a horizontal list is expanded into `GRID_ROWS` rows. `None`: one row.
+    pub(in crate::engine) grid_top: Option<usize>,
     /// Latched candidate orientation when `cands` opened (empty -> non-empty); kept until `cands` closes.
     pub(in crate::engine) cand_vertical: bool,
     /// Latched key scheme (`key_scheme == 1`) when `cands` opened; kept through the window-closing key.
@@ -156,6 +158,12 @@ impl PinyinState {
         self.prefix_cache = None;
     }
 
+    pub(in crate::engine) fn forget_units(&mut self) {
+        if let Some((_, front)) = &mut self.front {
+            front.forget_units();
+        }
+    }
+
     /// Release decode/prefix caches (freeing backing allocations) and optionally drop the
     /// lazily-built `Frontend` when another layout is active (`SEC-3A-03`).
     pub(in crate::engine) fn trim_caches(&mut self, drop_front: bool) {
@@ -189,6 +197,41 @@ impl PinyinState {
         }
     }
 
+    /// `(index of the first, number)` of the candidates on screen; `sel` is always one of them.
+    pub(in crate::engine) fn visible(&self) -> (usize, usize) {
+        let (top, rows) = self.grid_top.map_or((self.sel / PAGE_SIZE, 1), |top| (top, GRID_ROWS));
+        let first = top * PAGE_SIZE;
+        (first, self.cands.len().saturating_sub(first).min(rows * PAGE_SIZE))
+    }
+
+    /// Expands a horizontal list into the grid. Not in the ASCII state, where the keys keep their one-row meaning.
+    pub(in crate::engine) fn expand(&mut self, ascii: bool) -> bool {
+        let can = !ascii && !self.cand_vertical && self.has_cands() && self.grid_top.is_none();
+        if can {
+            self.grid_top = Some(self.sel / PAGE_SIZE);
+        }
+        can
+    }
+
+    /// Highlights candidate `i`, scrolling the grid by as few rows as show it.
+    pub(in crate::engine) fn select(&mut self, i: usize) {
+        self.sel = i;
+        if let Some(top) = &mut self.grid_top {
+            let row = i / PAGE_SIZE;
+            *top = (*top).clamp((row + 1).saturating_sub(GRID_ROWS), row);
+        }
+    }
+
+    /// Moves to the page before or after (`GRID_ROWS` rows while expanded) and highlights its first candidate.
+    pub(in crate::engine) fn turn_page(&mut self, forward: bool) {
+        let (top, rows) = self.grid_top.map_or((self.sel / PAGE_SIZE, 1), |top| (top, GRID_ROWS));
+        let next = if forward { top + rows } else { top.saturating_sub(rows) };
+        if next * PAGE_SIZE < self.cands.len() {
+            self.sel = next * PAGE_SIZE;
+            self.grid_top = self.grid_top.map(|_| next);
+        }
+    }
+
     /// Clears the composition (keeps the front end).
     pub(in crate::engine) fn clear(&mut self) {
         self.picked.clear();
@@ -198,6 +241,7 @@ impl PinyinState {
         self.prefix_words.clear();
         self.cands.clear();
         self.sel = 0;
+        self.grid_top = None;
         self.cand_vertical = false;
         self.cand_ms = false;
         self.base.clear();

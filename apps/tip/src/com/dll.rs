@@ -163,6 +163,7 @@ pub extern "system" fn DllCanUnloadNow() -> HRESULT {
                 && !crate::link::client::attempted()
                 && !crate::ui::candidate::attempted()
                 && !crate::ui::modehint::attempted()
+                && !crate::ui::keypad::attempted()
                 && !crate::ui::langbar::attempted()
                 && !super::timers::attempted()
             {

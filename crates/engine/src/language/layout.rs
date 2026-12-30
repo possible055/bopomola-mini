@@ -1,13 +1,7 @@
 use crate::language::zhuyin::fuzzy::{FUZZY_ADJACENT, FUZZY_SOUND};
+use bopomola_shuangpin::keys::{KEYS_ETEN, KEYS_STANDARD, SYMBOLS, TONE_KEYS_ETEN, symbol_column};
+pub(crate) use bopomola_shuangpin::keys::{TONE_KEYS_STANDARD, TONE_MARKS};
 
-/// Initial (21), medial (3), final (13) symbols in the layout's column order.
-pub(crate) const SYMBOLS: &str = "ㄅㄆㄇㄈㄉㄊㄋㄌㄍㄎㄏㄐㄑㄒㄓㄔㄕㄖㄗㄘㄙㄧㄨㄩㄚㄛㄜㄝㄞㄟㄠㄡㄢㄣㄤㄥㄦ";
-pub(crate) const KEYS_STANDARD: &str = "1qaz2wsxedcrfv5tgbyhnujm8ik,9ol.0p;/-";
-pub(crate) const KEYS_ETEN: &str = "bpmfdtnlvkhg7c,./j;'sexuaorwiqzy890-=";
-/// Tone marks for tone 1..5 (tone 1 is unmarked).
-pub(crate) const TONE_MARKS: [&str; 5] = ["", "ˊ", "ˇ", "ˋ", "˙"];
-pub(crate) const TONE_KEYS_STANDARD: [char; 4] = ['6', '3', '4', '7'];
-pub(crate) const TONE_KEYS_ETEN: [char; 4] = ['2', '3', '4', '1'];
 /// Standard-layout keys that type a Zhuyin symbol in Chinese and a punctuation mark in English.
 pub(crate) const DUAL_PUNCT_STANDARD: [char; 5] = [',', '.', ';', '/', '-'];
 
@@ -44,16 +38,7 @@ impl Layout {
     pub fn symbol_of(self, key: char) -> Option<(usize, char)> {
         let i = self.keys().chars().position(|c| c == key)?;
         let sym = SYMBOLS.chars().nth(i)?;
-        Some((
-            if i < 21 {
-                0
-            } else if i < 24 {
-                1
-            } else {
-                2
-            },
-            sym,
-        ))
+        Some((symbol_column(sym)?, sym))
     }
     /// Tone index 1..=4 (marks ˊˇˋ˙) of an unshifted key; space is handled by the caller.
     pub(crate) fn tone_of(self, key: char) -> Option<usize> {

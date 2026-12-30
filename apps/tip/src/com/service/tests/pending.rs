@@ -3,6 +3,7 @@ use crate::input::keys::{self, Key, Mods};
 use crate::link::client::{PeekPending, ReapResult, Reply};
 use crate::link::poll::RowAction;
 use bopomola_protocol::{ClientConfig, Out};
+use std::collections::VecDeque;
 use std::mem::offset_of;
 
 fn rule21_out() -> Out {
@@ -22,6 +23,8 @@ fn rule21_out() -> Out {
         candidate_total: 0,
         candidate_vertical: 0,
         candidate_columns: 0,
+        candidate_letters: false,
+        full_width: false,
         english_run_utf16_start: 0,
         english_run_utf16_len: 0,
         active_span_utf16_start: 0,
@@ -101,6 +104,7 @@ struct TestShow {
 
 struct MockTipPort {
     meta: Option<PendingKeyMeta>,
+    queue: VecDeque<QueuedKey>,
     has_comp: bool,
     live_page_keys_open: bool,
     live_sel_open: bool,
@@ -126,6 +130,7 @@ impl MockTipPort {
     fn new(meta: PendingKeyMeta) -> Self {
         Self {
             meta: Some(meta),
+            queue: VecDeque::new(),
             has_comp: true,
             live_page_keys_open: false,
             live_sel_open: false,
@@ -207,6 +212,7 @@ impl PendingKeySessionPort<TestShow> for MockTipPort {
         self.unhandled_passthroughs.push(vk);
     }
     fn update_last_preedit(&mut self, _out: &Out) {}
+    fn adopt_full_width(&mut self, _vk: u32, _mods: Mods, _out: &Out) {}
     fn capture_ui_action(&mut self, out: &Out) -> RowAction<TestShow> {
         let show = (!out.candidates.is_empty()).then(|| TestShow { candidates: out.candidates.clone() });
         crate::link::poll::row_action_for(out, show)
@@ -216,6 +222,31 @@ impl PendingKeySessionPort<TestShow> for MockTipPort {
     }
     fn escape_pending_key(&mut self) {
         self.escape_calls += 1;
+    }
+    fn limit_pending_key(&mut self, _deadline_ms: u64) {}
+    fn now_ms(&self) -> u64 {
+        0
+    }
+    fn queue_len(&self) -> usize {
+        self.queue.len()
+    }
+    fn push_queued(&mut self, key: QueuedKey) {
+        self.queue.push_back(key);
+    }
+    fn pop_queued(&mut self) -> Option<QueuedKey> {
+        self.queue.pop_front()
+    }
+    fn clear_queue(&mut self) {
+        self.queue.clear();
+    }
+    fn field_refuses_text(&mut self) -> bool {
+        false
+    }
+    fn spells(&self) -> bool {
+        false
+    }
+    fn leaves_text(&self) -> bool {
+        false
     }
     fn ascii_on_cfg(&self) -> bool {
         self.ascii_on_cfg
@@ -257,6 +288,8 @@ fn out_with(pre: &str, commit: &str, cand_sel: i32, cand_vert: u8, cands: Vec<&s
         candidate_total: len,
         candidate_vertical: cand_vert,
         candidate_columns: 0,
+        candidate_letters: false,
+        full_width: false,
         english_run_utf16_start: 0,
         english_run_utf16_len: 0,
         active_span_utf16_start: 0,
@@ -390,7 +423,7 @@ fn pending_key_row6_cand_action_discards_stale_click_waiting_and_ready_reap() {
 
     let mut port = MockTipPort::new(PendingKeyMeta { vk: 0x31, mods: 0, composing_before: true });
     port.reap_result = ReapResult::Out(out_with("她", "", 0, 1, vec!["她"]));
-    match process_pending_timer_reap(&mut port) {
+    match process_pending_timer_reap(&mut port, None) {
         TimerReapOutcome::Applied(a) => assert!(a.sel_open && a.page_keys_open),
         _ => panic!("expected Applied"),
     }
@@ -424,7 +457,7 @@ fn pending_key_row4_esc_zero_io_local_escape_clears_preedit_and_underline() {
 fn pending_key_row5_5s_expiry_calls_end_stale() {
     let mut port = MockTipPort::new(PendingKeyMeta { vk: 0x41, mods: 0, composing_before: true });
     port.reap_result = ReapResult::Failed { timed_out_5s: true };
-    assert!(matches!(process_pending_timer_reap(&mut port), TimerReapOutcome::Failed));
+    assert!(matches!(process_pending_timer_reap(&mut port, None), TimerReapOutcome::Failed));
     assert_eq!(port.end_stale_calls, 1);
     assert!(!port.has_comp && port.preedit.is_empty());
     assert!(port.meta.is_none());
@@ -466,7 +499,7 @@ fn idle_pending_key_deferred_reap_unhandled_empty_out_inserts_passthrough_ascii(
     unhandled_empty.handled = false;
     port.reap_result = ReapResult::Out(unhandled_empty.clone());
 
-    match process_pending_timer_reap(&mut port) {
+    match process_pending_timer_reap(&mut port, None) {
         TimerReapOutcome::Applied(applied) => {
             assert!(applied.eaten, "claimed idle PendingKey inserts passthrough ASCII and reports eaten=true")
         }
@@ -502,7 +535,7 @@ fn idle_pending_key_esc_and_5s_expiry() {
 
     let mut p_exp = MockTipPort::idle(PendingKeyMeta { vk: 0x53, mods: 0, composing_before: true });
     p_exp.reap_result = ReapResult::Failed { timed_out_5s: true };
-    assert!(matches!(process_pending_timer_reap(&mut p_exp), TimerReapOutcome::Failed));
+    assert!(matches!(process_pending_timer_reap(&mut p_exp, None), TimerReapOutcome::Failed));
     assert!(p_exp.meta.is_none());
     assert!(!p_exp.has_comp);
 }
@@ -567,4 +600,300 @@ fn pending_key_out_n_followed_by_unmapped_key_passes_through_without_eating() {
         _ => panic!("expected Applied with eaten=false for unmapped K+1 after Out(N)"),
     }
     assert!(port.sent_keys.is_empty());
+}
+
+/// A host that may pause: a key sent meanwhile times out, and its answer comes when the pause ends. A wait ends it.
+#[derive(Default)]
+struct PausingHost {
+    engine: String,
+    owed: Option<Out>,
+    paused: bool,
+    pauses_again: bool,
+    broken: bool,
+    refuses_text: bool,
+    now_ms: u64,
+    deadline_ms: u64,
+    meta: Option<PendingKeyMeta>,
+    queue: VecDeque<QueuedKey>,
+    doc: String,
+    preedit: String,
+    steps: Vec<String>,
+}
+
+impl PausingHost {
+    /// Letters compose, and `d` makes one character of the last two, as a tone does. Space sends the text or is the app's, 5 sends the text and
+    /// is left to the caller.
+    fn answer(&mut self, k: Key) -> Out {
+        let mut o = Out { config_gen: 1, ..empty_out() };
+        match (k.kind, k.ch) {
+            (keys::KIND_CHAR, ch) if ch != u32::from('5') => {
+                if ch == u32::from('d') {
+                    self.engine.truncate(self.engine.len().saturating_sub(2));
+                }
+                self.engine.push(char::from_u32(ch).unwrap());
+            }
+            (4, _) => o.handled = self.engine.pop().is_some(),
+            _ => {
+                o.handled = k.kind == 2 && !self.engine.is_empty();
+                o.commit = std::mem::take(&mut self.engine).encode_utf16().collect();
+            }
+        }
+        o.preedit = self.engine.encode_utf16().collect();
+        o.cursor_utf16 = o.preedit.len() as u32;
+        o
+    }
+
+    /// Presses a key as the text service would, and lets the app have it when it is not eaten.
+    fn press(&mut self, vk: u32) {
+        let eaten = if self.owed.is_some() {
+            match process_next_key_during_pending(self, vk, Mods::default(), false) {
+                NextKeyOutcome::Applied(a) => a.eaten,
+                NextKeyOutcome::Aborted { eaten } => eaten,
+                NextKeyOutcome::Passthrough => false,
+                _ => true,
+            }
+        } else if !self.has_comp() && matches!(vk, 0x08 | 0x20) {
+            false
+        } else {
+            let composing_before = self.has_comp();
+            let key = keys::map_key(vk, Mods::default(), false).unwrap();
+            match self.send_key(key, composing_before, false, Vec::new()) {
+                Reply::Out(out) => {
+                    let meta = PendingKeyMeta { vk, mods: 0, composing_before };
+                    apply_key_out_port(self, meta, &out).is_ok_and(|a| a.eaten)
+                }
+                Reply::Pending => {
+                    self.set_pending_meta(PendingKeyMeta { vk, mods: 0, composing_before: true });
+                    true
+                }
+                Reply::Pass => true,
+            }
+        };
+        if !eaten {
+            match vk {
+                0x08 => drop(self.doc.pop()),
+                _ => self.doc.push(keys::passthrough_ascii(vk, Mods::default()).unwrap()),
+            }
+        }
+    }
+}
+
+impl PendingKeySessionPort<TestShow> for PausingHost {
+    fn take_pending_meta(&mut self) -> Option<PendingKeyMeta> {
+        self.meta.take()
+    }
+    fn set_pending_meta(&mut self, meta: PendingKeyMeta) {
+        self.meta = Some(meta);
+    }
+    fn has_comp(&self) -> bool {
+        !self.preedit.is_empty()
+    }
+    fn live_page_keys_open(&self) -> bool {
+        false
+    }
+    fn live_sel_open(&self) -> bool {
+        false
+    }
+    fn reset_last_char_kind(&mut self) {}
+    fn end_stale_comp(&mut self) {
+        self.doc += &std::mem::take(&mut self.preedit);
+    }
+    fn end_comp_on_apply_err(&mut self) {}
+    fn release_host(&mut self) {
+        self.engine.clear();
+    }
+    fn doc_apply(&mut self, out: &Out) -> std::result::Result<(), u32> {
+        self.doc += &String::from_utf16(&out.commit).unwrap();
+        let shown = std::mem::replace(&mut self.preedit, String::from_utf16(&out.preedit).unwrap());
+        if !out.commit.is_empty() || shown != self.preedit {
+            self.steps.push(format!("{}|{}", self.doc, self.preedit));
+        }
+        Ok(())
+    }
+    fn doc_apply_empty_escape(&mut self) -> bool {
+        self.preedit.clear();
+        true
+    }
+    fn insert_passthrough_ascii(&mut self, ch: char, _vk: u32, _mods: Mods) -> bool {
+        self.doc.push(ch);
+        true
+    }
+    fn note_unhandled_passthrough(&mut self, _vk: u32, _mods: Mods) {}
+    fn update_last_preedit(&mut self, _out: &Out) {}
+    fn adopt_full_width(&mut self, _vk: u32, _mods: Mods, _out: &Out) {}
+    fn capture_ui_action(&mut self, _out: &Out) -> RowAction<TestShow> {
+        RowAction::Hide
+    }
+    fn reap_pending_key(&mut self, wait_ms: Option<u64>) -> ReapResult {
+        self.paused &= wait_ms.is_none();
+        if self.owed.is_none() {
+            return ReapResult::NoPending;
+        }
+        if self.broken || self.now_ms >= self.deadline_ms {
+            self.owed = None;
+            self.engine.clear();
+            self.broken = false;
+            return ReapResult::Failed { timed_out_5s: false };
+        }
+        if self.paused {
+            return ReapResult::StillPending;
+        }
+        self.paused = self.pauses_again;
+        ReapResult::Out(self.owed.take().unwrap())
+    }
+    fn escape_pending_key(&mut self) {}
+    fn limit_pending_key(&mut self, deadline_ms: u64) {
+        self.deadline_ms = self.deadline_ms.min(deadline_ms);
+    }
+    fn now_ms(&self) -> u64 {
+        self.now_ms
+    }
+    fn queue_len(&self) -> usize {
+        self.queue.len()
+    }
+    fn push_queued(&mut self, key: QueuedKey) {
+        self.queue.push_back(key);
+    }
+    fn pop_queued(&mut self) -> Option<QueuedKey> {
+        self.queue.pop_front()
+    }
+    fn clear_queue(&mut self) {
+        self.queue.clear();
+    }
+    fn field_refuses_text(&mut self) -> bool {
+        self.refuses_text
+    }
+    fn spells(&self) -> bool {
+        false
+    }
+    fn leaves_text(&self) -> bool {
+        let front = self.meta.iter().chain(self.queue.iter().map(|k| &k.meta)).map(|m| (m.vk, m.mods));
+        leaves_text(self.preedit.chars().count(), front, |vk| vk != 0x20 && vk != 0x35)
+    }
+    fn ascii_on_cfg(&self) -> bool {
+        false
+    }
+    fn allows_left_context_for(&self, _k: Key) -> bool {
+        false
+    }
+    fn sample_allow_learning(&mut self) -> bool {
+        false
+    }
+    fn read_left_context(&mut self) -> Vec<u16> {
+        Vec::new()
+    }
+    fn send_key(&mut self, k: Key, _composing: bool, _allow_learning: bool, _left_context: Vec<u16>) -> Reply {
+        assert!(self.owed.is_none(), "one key at a time on the wire");
+        let out = self.answer(k);
+        if self.paused {
+            self.owed = Some(out);
+            self.deadline_ms = self.now_ms + QUEUE_KEEP_MS;
+            return Reply::Pending;
+        }
+        Reply::Out(out)
+    }
+}
+
+fn numbers(seed: u64) -> impl FnMut(u64) -> u64 {
+    let mut state = seed;
+    move |below| {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) % below
+    }
+}
+
+#[test]
+fn keys_typed_while_the_host_pauses_give_the_same_text() {
+    let mut next = numbers(7);
+    let mut longest = 0;
+    for run in 0..2_000 {
+        let (mut plain, mut pausing) = (PausingHost::default(), PausingHost::default());
+        for _ in 0..40 {
+            if next(8) == 0 {
+                pausing.paused = !pausing.paused;
+            }
+            if next(4) == 0 {
+                let _ = process_pending_timer_reap(&mut pausing, None);
+            }
+            let vk = [0x41, 0x42, 0x43, 0x44, 0x35, 0x20, 0x08, 0x08][next(8) as usize];
+            plain.press(vk);
+            pausing.press(vk);
+            longest = longest.max(pausing.queue.len());
+        }
+        pausing.paused = false;
+        let _ = process_pending_timer_reap(&mut pausing, None);
+        assert_eq!((&plain.doc, &plain.preedit), (&pausing.doc, &pausing.preedit), "run {run}");
+        assert_eq!(plain.steps, pausing.steps, "run {run}: every step is applied once and in order");
+        assert!(pausing.owed.is_none() && pausing.queue.is_empty() && pausing.meta.is_none());
+    }
+    assert!(longest > 10, "keys were held back");
+}
+
+#[test]
+fn a_failure_or_a_changed_field_drops_the_held_back_keys_for_good() {
+    let mut next = numbers(11);
+    for run in 0..2_000 {
+        let mut host = PausingHost { paused: true, ..Default::default() };
+        let stop_at = next(25) as u32;
+        for (i, vk) in (0x41..=0x5A).enumerate() {
+            if i as u32 == stop_at {
+                match run % 3 {
+                    0 => host.broken = host.owed.is_some(),
+                    1 => host.refuses_text = true,
+                    _ => host.now_ms += QUEUE_KEEP_MS,
+                }
+                host.paused = run % 2 == 0 && run % 3 != 1;
+                let owed = host.owed.is_some();
+                let _ = process_pending_timer_reap(&mut host, None);
+                assert!(host.queue.is_empty() && host.owed.is_none() && host.meta.is_none(), "run {run}");
+                assert!(!(run % 3 == 1 && owed && host.has_comp()), "nothing is left in a field that takes no text");
+                host.refuses_text = false;
+            }
+            host.press(vk);
+            if next(6) == 0 {
+                host.paused = !host.paused;
+                let _ = process_pending_timer_reap(&mut host, None);
+            }
+        }
+        host.paused = false;
+        let _ = process_pending_timer_reap(&mut host, None);
+        let text = host.doc.clone() + &host.preedit;
+        assert!(text.bytes().is_sorted_by(|a, b| a < b), "run {run}: typed twice or out of order: {text}");
+        assert!(text.ends_with('z'), "run {run}: typing goes on: {text}");
+    }
+
+    let mut host = PausingHost { paused: true, pauses_again: true, ..Default::default() };
+    host.press(0x41);
+    host.now_ms = 100;
+    host.press(0x42);
+    (host.now_ms, host.paused) = (5_000, false);
+    assert!(matches!(process_pending_timer_reap(&mut host, None), TimerReapOutcome::AppliedThenPending(_)));
+    host.now_ms = 100 + QUEUE_KEEP_MS;
+    assert!(matches!(process_pending_timer_reap(&mut host, None), TimerReapOutcome::Failed), "counted from its press");
+}
+
+#[test]
+fn only_keys_that_do_not_depend_on_the_screen_are_held_back() {
+    let plain = Mods::default();
+    let ctrl = Mods { ctrl: true, ..plain };
+    for (vk, mods, zhuyin, zhuyin_window, spells) in [
+        (0x41, plain, true, false, true),
+        (0x31, plain, true, false, false),
+        (0xBC, plain, true, false, false),
+        (0x20, plain, true, false, false),
+        (0x08, plain, true, false, true),
+        (0x08, ctrl, false, false, false),
+        (0x41, ctrl, false, false, false),
+        (0x0D, plain, false, false, false),
+        (0x28, plain, false, false, false),
+    ] {
+        assert_eq!(queueable(vk, mods, false, false), zhuyin, "vk {vk:#x}");
+        assert_eq!(queueable(vk, mods, false, true), zhuyin_window, "vk {vk:#x} with the window open");
+        assert_eq!(queueable(vk, mods, true, true), spells, "vk {vk:#x} in a spelling layout");
+    }
+    let mut host = PausingHost { paused: true, ..Default::default() };
+    for _ in 0..=QUEUE_MAX {
+        host.press(0x41);
+    }
+    assert_eq!(host.queue.len(), QUEUE_MAX);
 }

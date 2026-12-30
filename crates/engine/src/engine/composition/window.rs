@@ -101,7 +101,10 @@ impl Engine {
                 let fits = b <= to.min(lcp)
                     && (put_back || b + CAP_EDGE <= lcp)
                     && !self.forgot.iter().any(|&(x, y)| a < y && x < b);
-                if !fits || st.capped.best_lp_delta_with(&self.syls[a..b], word, self.tone3).is_none() {
+                if !fits
+                    || (st.capped.best_lp_delta_with(&self.syls[a..b], word, self.tone3).is_none()
+                        && !self.is_user_word(&self.syls[a..b], word))
+                {
                     break;
                 }
                 frozen.push(Fixed::frozen(a, b, word.clone()));

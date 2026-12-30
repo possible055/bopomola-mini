@@ -170,6 +170,7 @@ impl PreviousCandidates {
             PreviousList::Flypy(old) => Some(&old.cands),
             PreviousList::Pinyin { .. } => None,
         };
+        let expands = matches!(self.list, PreviousList::Pinyin { expands: true, .. });
         let nav = plain || (key.modifiers == MOD_SHIFT && flypy.is_some());
         let len = self.max_len(ranked_total);
         match key.kind {
@@ -178,6 +179,7 @@ impl PreviousCandidates {
             }
             KeyKind::Char if plain && key.ch == '-' => self.uses_page(-1, ranked_total),
             KeyKind::Char if plain && key.ch == '=' => self.uses_page(1, ranked_total),
+            KeyKind::Char if plain && key.ch == ']' => expands,
             KeyKind::PageUp if plain => self.uses_page(-1, ranked_total),
             KeyKind::PageDown if plain => self.uses_page(1, ranked_total),
             KeyKind::Left | KeyKind::Up if nav => self.wraps() && len > 1,
@@ -193,7 +195,7 @@ impl PreviousCandidates {
 
 enum PreviousList {
     // Pinyin promotes one sentence in a retained pool; Shuangpin rebuilds the list and its readings.
-    Pinyin { pick: usize, len: usize },
+    Pinyin { pick: usize, len: usize, expands: bool },
     Flypy(Box<PreviousFlypy>),
 }
 
@@ -503,7 +505,7 @@ const _: () = {
 impl Engine {
     pub fn rerank_warmup(&self, map: Option<&HashMap<char, char>>) -> Option<RerankWarmup> {
         let model = self.tinylm.as_ref()?;
-        if !self.jobs_on() || model.boundary_k().is_none() || self.left_committed_bytes != 0 {
+        if !self.jobs_on() || model.boundary_k().is_none() {
             return None;
         }
         let epoch = model.pred_epoch();
@@ -569,9 +571,11 @@ impl Engine {
 
     fn take_previous_candidates(&mut self, pick: usize) -> Option<PreviousCandidates> {
         let list = match self.layout {
-            Layout::Pinyin if pick < self.pinyin.rerank_pool.len() => {
-                PreviousList::Pinyin { pick, len: self.pinyin.cands.len() }
-            }
+            Layout::Pinyin if pick < self.pinyin.rerank_pool.len() => PreviousList::Pinyin {
+                pick,
+                len: self.pinyin.cands.len(),
+                expands: !self.ascii && !self.pinyin.cand_vertical,
+            },
             Layout::Flypy => PreviousList::Flypy(Box::new(PreviousFlypy {
                 cands: self.cands.take()?,
                 meta: std::mem::take(&mut self.flypy.cand_meta),
@@ -620,7 +624,7 @@ impl Engine {
                     self.flypy.en_run.is_empty()
                         && self.cands.as_ref().is_none_or(|c| c.sel == 0 && c.first == 0 && !c.expanded)
                 }
-                Layout::Pinyin => self.pinyin.sel == 0 && self.pinyin.has_cands(),
+                Layout::Pinyin => self.pinyin.sel == 0 && self.pinyin.grid_top.is_none() && self.pinyin.has_cands(),
                 _ => self.cands.is_none(),
             };
         if r.generation != self.generation {

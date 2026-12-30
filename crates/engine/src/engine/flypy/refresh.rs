@@ -3,12 +3,13 @@ use crate::assets::stretch_broken_curated;
 use crate::colloquial;
 use crate::engine::candidates::Cands;
 use crate::engine::composition::PathWord;
-use crate::engine::jobs::{RerankJob, Stretch, Swap, pool_lists, sinit_b_toneless, sinit_swap_toneless};
+use crate::engine::jobs::{RerankJob, Stretch, Swap, pool_lists, sinit_b_toneless, sinit_swap_toneless, touches};
+use crate::engine::user_words::{keeps, placed_of_toneless, used};
 use crate::engine::{Engine, EngineError, Output};
 use crate::learn::{SENTINEL, context_key, last_chars};
 use crate::lm::{
-    End, Learn, ScoredToneless, Sinit, decode_segment_toneless, decode_segment_toneless_cached, history, rerank_pool,
-    toneless_to_scored,
+    End, Learn, ScoredToneless, Sinit, decode_segment_toneless, decode_segment_toneless_cached, history,
+    rerank_pool_among, toneless_to_scored,
 };
 use crate::tinylm::TOPK;
 use crate::{BEAM_S1, decode_beam_toneless};
@@ -90,13 +91,16 @@ impl Engine {
                 let cfg = st.lm.scoring(self.profile);
                 let ctx_k = context_key(&before_confirmed);
                 let prev = if ctx_k == crate::learn::SENTINEL { "<s>" } else { history(&ctx_k, &st.lm) };
-                let learn = (self.learning_read && !self.learner.is_empty()).then(|| Learn {
-                    learner: &self.learner,
+                let user = used(&self.user_words);
+                let learner = if self.learning_read { &self.learner } else { &self.no_learner };
+                let learn = (!learner.is_empty() || user.is_some()).then_some(Learn {
+                    learner,
                     before: &before_confirmed,
                     after: None,
                     today,
                     eps_global: self.eps_global,
                     sinit: Sinit::Off,
+                    user,
                 });
                 let mut decoded_n = decode_n;
                 let mut best_opt = None;
@@ -187,15 +191,21 @@ impl Engine {
                         && let Some(model) = &self.tinylm
                     {
                         let scored = toneless_to_scored(&best);
-                        let pool = rerank_pool(&scored, TOPK);
+                        let own = if user.is_some() {
+                            self.own_words(placed_of_toneless(&best[0].1), &[])
+                        } else {
+                            Vec::new()
+                        };
+                        let pool = rerank_pool_among(&scored, TOPK, |i| keeps(&own, || placed_of_toneless(&best[i].1)));
                         self.fuzzy_skips += usize::from(pool.is_none());
                         let pool = pool.filter(|p| p.len() >= 2);
                         let guarded = pool.is_some()
                             && self.learn_guard
                             && best[0].1.iter().any(|((w, lp, .., mixed), r_span)| {
+                                let row = st.capped.best_lp_with(r_span, w, colloq);
                                 !*mixed
                                     && !r_span.iter().any(|s| !self.lex.has_syllable(s))
-                                    && st.capped.best_lp_with(r_span, w, colloq).is_none_or(|b| *lp > b)
+                                    && self.untaught_lp(r_span, w, row, today).is_none_or(|b| *lp > b)
                             });
                         self.guard_skips += usize::from(guarded);
                         if let Some(mut pool) = pool.filter(|_| !guarded) {
@@ -206,7 +216,7 @@ impl Engine {
                                 let lift = Learn { sinit: Sinit::Lift, ..*ln };
                                 let lifted_mixed =
                                     (!winning_mixed.is_empty()).then_some((winning_mixed.as_slice(), self.mixed_bonus));
-                                let lifted = decode_segment_toneless(
+                                let mut lifted = decode_segment_toneless(
                                     &st.capped,
                                     &segs[..decoded_n],
                                     &st.lm,
@@ -223,6 +233,7 @@ impl Engine {
                                     lifted_mixed,
                                 )
                                 .map_err(|_| EngineError::Internal)?;
+                                lifted.retain(|p| keeps(&own, || placed_of_toneless(&p.1)));
                                 match sinit_swap_toneless(&mut best, &lifted, &mut pool, &sinit_chars) {
                                     Swap::Missing => self.sinit.missing += 1,
                                     Swap::In => self.sinit.swaps += 1,
@@ -252,11 +263,12 @@ impl Engine {
                                 .first()
                                 .filter(|((_, _, _, _, _, _, mixed), _)| *mixed)
                                 .map(|((w, ..), _)| w.as_str());
+                            let alone = decoded_n == segs.len() && !touches(confirmed.trim_end().chars().last());
                             let (masked, bonus, order) = pool_lists(
                                 &cands_ref,
                                 &ng,
                                 used,
-                                &self.lex.manual,
+                                (&self.lex.manual, alone),
                                 pool_recur.then_some(&self.recur),
                                 taken,
                             );
@@ -414,6 +426,7 @@ impl Engine {
                     crate::fuzzy::DELTA_SOUND,
                     colloq,
                     &[],
+                    None,
                 )
             } else {
                 self.lex.toneless_candidates(&[], Some(key), &fkb, colloq, 0, &[])

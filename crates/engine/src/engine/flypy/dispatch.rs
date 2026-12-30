@@ -8,7 +8,7 @@ use crate::engine::zhuyin::{
 };
 use crate::engine::{
     Engine, EngineError, Key, KeyKind, Layout, MAX_SYLLABLES, MOD_CAPSLOCK, MOD_COMMAND, MOD_CONTROL, MOD_OPTION,
-    MOD_SHIFT, MS_MAX_SYLLABLES, Output,
+    MOD_SHIFT, Output,
 };
 use crate::language::layout::is_english_char;
 use std::borrow::Cow;
@@ -283,9 +283,9 @@ impl Engine {
             return self.handled();
         }
 
-        // Key scheme 1 rule 1m: Ctrl+<symbol> and Ctrl+Shift+<symbol> full-width punctuation; under key scheme 0 with `ctrl_punct` too.
+        // Key scheme 1 rule 1m: Ctrl+<symbol> and Ctrl+Shift+<symbol> full-width punctuation (`ctrl_punct_on`).
         // Not in the ASCII state or with an open English run, as in `dispatch_key` and pinyin mode: the keys pass on.
-        if (ms || self.ctrl_punct)
+        if self.ctrl_punct_on(ms)
             && is_char
             && (self.flypy.en_run.is_empty() || self.pred_preview.is_some())
             && !self.ascii
@@ -415,8 +415,7 @@ impl Engine {
                 return self.handled();
             }
             if is_char && m == MOD_SHIFT && k.ch.is_ascii_alphabetic() && self.english {
-                self.flypy_run_push(k.ch.to_ascii_uppercase());
-                self.pred_dirty = true;
+                self.flypy_start_run(k.ch.to_ascii_uppercase());
                 return self.handled();
             }
             if self.is_flypy_backtick_leader_key(k, ms) {
@@ -439,14 +438,13 @@ impl Engine {
             for ch in trailing.chars() {
                 self.flypy_run_push(ch);
             }
-            self.flypy_run_push(k.ch.to_ascii_uppercase());
-            self.pred_dirty = true;
+            self.flypy_start_run(k.ch.to_ascii_uppercase());
             return self.handled();
         }
 
         // 1. ASCII lowercase letter (or scheme-valid `';'` on odd key position) appends to buffer (capped at MAX_SYLLABLES * 2 keys).
         if is_char && m == 0 && k.ch.is_ascii_lowercase() {
-            let max_keys = if self.key_scheme == 1 { MS_MAX_SYLLABLES } else { MAX_SYLLABLES } * 2;
+            let max_keys = MAX_SYLLABLES * 2;
             if self.flypy.raw_buf.len() < max_keys {
                 self.flypy.raw_buf.push(k.ch);
                 self.refresh_flypy()?;
@@ -454,7 +452,7 @@ impl Engine {
             return self.handled();
         }
         if is_char && m == 0 && k.ch == ';' && self.flypy.raw_buf.len() % 2 == 1 {
-            let max_keys = if self.key_scheme == 1 { MS_MAX_SYLLABLES } else { MAX_SYLLABLES } * 2;
+            let max_keys = MAX_SYLLABLES * 2;
             if self.flypy.raw_buf.len() < max_keys {
                 let prev = self.flypy.raw_buf.as_bytes()[self.flypy.raw_buf.len() - 1] as char;
                 if self.shuangpin_scheme.accepts_semicolon_after(prev) {
@@ -545,6 +543,7 @@ impl Engine {
                         let mut letters = if by_table { last.raw } else { last.word };
                         letters.pop();
                         self.flypy.en_run = letters;
+                        self.flypy.en_run_lower = None;
                         self.flypy.en_run_ascii = (self.ascii || !by_table) && !self.flypy.en_run.is_empty();
                         if !self.flypy.en_run.is_empty() {
                             self.pred_dirty = true;

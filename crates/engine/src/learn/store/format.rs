@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 pub const FILE: &str = "learning.tsv";
 pub const TMP: &str = "learning.tsv.tmp";
 pub const CORRUPT: &str = "learning.tsv.corrupt";
+pub const PREV: &str = "learning.tsv.prev";
 pub const HEADER: &str = "#shanjie-learning v1";
 pub const MAX_BYTES: u64 = 16 * 1024 * 1024;
 /// Lines appended since the last full rewrite that force the next write to be a full rewrite (docs/spec/learning.md §10.3):
@@ -14,6 +15,8 @@ pub const MAX_BYTES: u64 = 16 * 1024 * 1024;
 /// 3 lines (taught, displaced, global), each new word learned, used or halved one (new-word B); one Enter can carry
 /// several.
 pub const JOURNAL_MAX: usize = 1024;
+/// Fewest faded records that make a full rewrite keep the replaced file as `PREV`; they must also be at least half of it.
+pub const PREV_MIN: usize = 10;
 
 /// Latest accepted day (9999-12-31 as days since 1970-01-01); earlier than 0 is rejected too.
 const MAX_DAY: i64 = 2_932_896;

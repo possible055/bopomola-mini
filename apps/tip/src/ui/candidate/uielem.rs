@@ -116,7 +116,6 @@ impl Cache {
         self.selected = Some(selected);
         self.columns = columns;
         self.doc_mgr = doc_mgr;
-        self.shown = true;
         self.updated_flags = if flags == 0 { TF_CLUIE_SELECTION } else { flags };
         self.updated_flags
     }
@@ -212,9 +211,6 @@ impl ITfCandidateListUIElement_Impl for CandUIElement_Impl {
                 let Ok(c) = self.cache.try_borrow() else {
                     return Err(Error::from_hresult(E_FAIL));
                 };
-                if !c.shown {
-                    return Err(Error::from_hresult(E_FAIL));
-                }
                 c.doc_mgr.clone().ok_or_else(|| Error::from_hresult(E_FAIL))
             },
             || self.clear_cache(),
@@ -239,9 +235,6 @@ impl ITfCandidateListUIElement_Impl for CandUIElement_Impl {
                 let Ok(c) = self.cache.try_borrow() else {
                     return Err(Error::from_hresult(E_FAIL));
                 };
-                if !c.shown {
-                    return Err(Error::from_hresult(E_FAIL));
-                }
                 match c.selected {
                     Some(sel) if sel < c.items.len() => Ok(sel as u32),
                     _ => Err(Error::from_hresult(E_FAIL)),
@@ -258,7 +251,7 @@ impl ITfCandidateListUIElement_Impl for CandUIElement_Impl {
                     return Err(Error::from_hresult(E_FAIL));
                 };
                 let idx = uindex as usize;
-                if !c.shown || idx >= c.items.len() {
+                if idx >= c.items.len() {
                     return Err(Error::from_hresult(E_INVALIDARG));
                 }
                 guard::alloc_bstr_units(&c.items[idx])
@@ -276,8 +269,7 @@ impl ITfCandidateListUIElement_Impl for CandUIElement_Impl {
                 let Ok(c) = self.cache.try_borrow() else {
                     return Err(Error::from_hresult(E_FAIL));
                 };
-                let (starts, page_cnt) =
-                    if c.shown { page_starts_for(c.items.len(), c.columns) } else { ([0u32; 5], 0) };
+                let (starts, page_cnt) = page_starts_for(c.items.len(), c.columns);
                 // SAFETY: checked non-null above.
                 unsafe { *pupagecnt = page_cnt as u32 };
                 if pindex.is_null() {
@@ -307,7 +299,7 @@ impl ITfCandidateListUIElement_Impl for CandUIElement_Impl {
                 let Ok(c) = self.cache.try_borrow() else {
                     return Err(Error::from_hresult(E_FAIL));
                 };
-                if !c.shown || c.items.is_empty() {
+                if c.items.is_empty() {
                     return Err(Error::from_hresult(E_FAIL));
                 }
                 let Some(sel) = c.selected.filter(|&s| s < c.items.len()) else {
@@ -327,6 +319,8 @@ pub enum Decision {
     DrawD2D,
     /// Host owns candidate rendering (`bshow == FALSE`); hide D2D popup while keeping UIElement active.
     HostDraws,
+    /// A nested call replaced or ended the element while the host was running; its result stands.
+    Stale,
 }
 
 struct Active {
@@ -365,6 +359,10 @@ pub fn bump_hide_gen_and_cancel() {
             let _ = KillTimer(None, id);
         }
     }
+}
+
+fn hide_generation() -> u64 {
+    HIDE_LATER.try_with(|cell| cell.try_borrow().map_or(0, |h| h.generation)).unwrap_or(0)
 }
 
 /// Schedules an HWND-independent UI thread timer (`SetTimer(None, ...)`) bound to the current generation
@@ -485,6 +483,7 @@ pub fn update_or_begin(
 
     match existing {
         Existing::Same { elem, elem_id, host_hides_d2d } => {
+            let generation = hide_generation();
             let updated = elem.cache.try_borrow_mut().map(|mut c| c.update(items, selected, columns, doc_mgr)).is_ok();
             if !updated {
                 end_active();
@@ -492,6 +491,9 @@ pub fn update_or_begin(
             }
             // SAFETY: zero `RefCell` borrows held; `elem_id` is a valid active UIElement ID.
             let ok = unsafe { mgr.UpdateUIElement(elem_id) }.is_ok();
+            if hide_generation() != generation {
+                return Decision::Stale;
+            }
             if !ok {
                 end_active();
                 return Decision::DrawD2D;
@@ -507,23 +509,46 @@ pub fn update_or_begin(
     let elem = CandUIElement::new_with(items, selected, columns, doc_mgr);
     let cand_iface: ITfCandidateListUIElement = elem.to_interface();
     let iface: ITfUIElement = cand_iface.into();
+    let generation = hide_generation();
     let mut bshow = TRUE;
     let mut elem_id = TF_INVALID_UIELEMENTID;
     // SAFETY: ZERO `RefCell` borrows held (`ACTIVE` and `elem.cache` are both unborrowed).
     let res = unsafe { mgr.BeginUIElement(&iface, &mut bshow, &mut elem_id) };
-    if res.is_err() || elem_id == TF_INVALID_UIELEMENTID {
+    let begun = res.is_ok() && elem_id != TF_INVALID_UIELEMENTID;
+    let stale = hide_generation() != generation;
+    if stale || !begun {
         elem.clear_cache();
-        return Decision::DrawD2D;
+        if begun {
+            // SAFETY: zero `RefCell` borrows held; `elem_id` was just handed out by this manager.
+            unsafe {
+                let _ = mgr.EndUIElement(elem_id);
+            }
+        }
+        return if stale { Decision::Stale } else { Decision::DrawD2D };
     }
-
     let host_hides_d2d = !bshow.as_bool();
+    if let Ok(mut c) = elem.cache.try_borrow_mut() {
+        c.shown = !host_hides_d2d;
+    }
     crate::com::timers::mark_touched();
     let _ = ACTIVE.try_with(|cell| {
         if let Ok(mut g) = cell.try_borrow_mut() {
             *g = Some(Active { mgr: mgr.clone(), elem, elem_id, host_hides_d2d });
         }
     });
-    if host_hides_d2d { Decision::HostDraws } else { Decision::DrawD2D }
+    if !host_hides_d2d {
+        return Decision::DrawD2D;
+    }
+    // SAFETY: zero `RefCell` borrows held; `elem_id` is a valid active UIElement ID.
+    let ok = unsafe { mgr.UpdateUIElement(elem_id) }.is_ok();
+    if hide_generation() != generation {
+        return Decision::Stale;
+    }
+    if !ok {
+        end_active();
+        return Decision::DrawD2D;
+    }
+    Decision::HostDraws
 }
 
 /// For tests: clones the currently active `ITfCandidateListUIElement` COM reference (if any).

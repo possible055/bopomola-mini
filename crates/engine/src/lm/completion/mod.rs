@@ -5,6 +5,7 @@ use crate::learn::{Learner, NEWWORD_MAX, context_key, record_key};
 use crate::lm::decode::{TonelessScoreCfg, TonelessScoreEnv, toneless_span_items};
 use crate::lm::{CappedLexicon, Lm, Profile};
 use crate::trigram::TriMemo;
+use crate::user_words::User;
 use scoring::FlypyCompEnv;
 use std::collections::{HashMap, HashSet};
 
@@ -25,6 +26,7 @@ impl CappedLexicon {
         delta_sound: f64,
         colloq: bool,
         new_words: &[(&[String], &str, f64)],
+        user: Option<User<'_>>,
     ) -> Vec<crate::flypy::TonelessCand> {
         let base = &*self.base;
         let tl = base.toneless();
@@ -50,7 +52,7 @@ impl CappedLexicon {
 
         if let Some(key) = incomplete_key {
             let combos: Vec<Vec<u32>> = fkb.get(key).iter().map(|&id| vec![id]).collect();
-            let items = toneless_span_items(self, combos, &[], 1, None, &[], 0, delta_sound, colloq, None);
+            let items = toneless_span_items(self, combos, &[], 1, None, &[], &[], 0, delta_sound, colloq, None);
             let mut scored: Vec<(crate::flypy::TonelessCand, bool)> = items
                 .iter()
                 .map(|it| {
@@ -77,7 +79,7 @@ impl CappedLexicon {
         }
 
         let n = segs.len();
-        let max_span = tl.max_len(colloq).max(NEWWORD_MAX).min(n);
+        let max_span = tl.max_len(colloq).max(NEWWORD_MAX).max(user.map_or(0, |u| u.words.max_len())).min(n);
         for l in (1..=max_span).rev() {
             let span_segs = &segs[..l];
             let items = toneless_span_items(
@@ -87,6 +89,7 @@ impl CappedLexicon {
                 l,
                 learner.map(|x| x.0),
                 new_words,
+                &user.map_or_else(Vec::new, |u| u.listed(span_segs)),
                 fuzzy,
                 delta_sound,
                 colloq,
@@ -105,7 +108,7 @@ impl CappedLexicon {
                             span_len: l,
                             reading: it.r_span.clone(),
                             score: sc,
-                            learned_new: it.pos.is_none(),
+                            learned_new: it.pos.is_none() && it.user.is_none(),
                         },
                         it.sound,
                     )
@@ -138,6 +141,7 @@ impl CappedLexicon {
         demote: bool,
         colloq: bool,
         new_words: &[(&[String], &str, f64)],
+        user: Option<User<'_>>,
         predict_on: bool,
     ) -> Vec<crate::flypy::FlypyCompletion> {
         let n = segs.len();
@@ -179,6 +183,7 @@ impl CappedLexicon {
             decoded_text,
             colloq,
             new_words,
+            user,
         );
         let mut by_word: HashMap<String, crate::flypy::FlypyCompletion> = HashMap::new();
 
@@ -194,6 +199,7 @@ impl CappedLexicon {
                 let pcombos = env.tl.span_trailing_prefix_combos(segs, tail_key, env.fkb);
                 env.scan_prefix_buckets(&pcombos, 32, false, &mut by_word);
                 env.collect_new_words(segs, Some(tail_key), false, &mut by_word);
+                env.collect_user_words(segs, Some(tail_key), &mut by_word);
             }
         } else {
             let pcombos = env.tl.span_prefix_combos(segs);
@@ -205,6 +211,7 @@ impl CappedLexicon {
                 env.collect_single_syl_ctx_recall(&first_bodies, &mut by_word);
             }
             env.collect_new_words(segs, None, false, &mut by_word);
+            env.collect_user_words(segs, None, &mut by_word);
             if n <= 4 {
                 let max_next_len = (6 - n).max(2);
                 env.collect_bigram_continuations(2, max_next_len, None, 0, 8, &mut by_word);

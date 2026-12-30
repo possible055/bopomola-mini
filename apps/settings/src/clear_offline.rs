@@ -11,7 +11,7 @@ use windows::core::PCWSTR;
 
 const LOCK_FILE_NAME: &str = "host.lock";
 const LEARNING_SUBDIR: &str = "learning";
-const LEARNING_FILES: [&str; 3] = ["learning.tsv", "learning.tsv.tmp", "learning.tsv.corrupt"];
+const LEARNING_FILES: [&str; 4] = ["learning.tsv", "learning.tsv.tmp", "learning.tsv.corrupt", "learning.tsv.prev"];
 
 /// Clears `%LOCALAPPDATA%\<IDS.timing_dir>\learning` offline using pure Win32 safe handle checks and `host.lock`.
 /// Returns `Some(())` on clean clear (or when directories do not exist), `None` on any lock contention or security check failure.
@@ -108,9 +108,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// WIN-W4 §3.1 (b): unlocked `learning` directory deletes the 3 learning files cleanly and leaves unrelated files untouched.
+    /// WIN-W4 §3.1 (b): unlocked `learning` directory deletes the learning files cleanly and leaves unrelated files untouched.
     #[test]
-    fn offline_clear_unlocked_deletes_only_three_learning_files() {
+    fn offline_clear_unlocked_deletes_only_learning_files() {
         let base = temp_base("unlocked");
         let timing = base.join("ShanjieTest");
         let learning = timing.join(LEARNING_SUBDIR);

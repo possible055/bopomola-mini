@@ -201,7 +201,7 @@ impl TextService_Impl {
         };
         let range_blocked = range.as_ref().is_some_and(|r| {
             // SAFETY: live interfaces inside edit session `ec`.
-            unsafe { crate::input::privacy_gate::sample_range(ec, &comp.ctx, r, false).suppress_cand }
+            unsafe { crate::input::privacy_gate::sample_range(ec, &comp.ctx, r).suppress_cand }
         });
         if edit_blocked || range_blocked {
             cand::clear_interactive_and_zero_now();

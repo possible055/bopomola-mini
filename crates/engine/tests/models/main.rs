@@ -3,10 +3,11 @@ mod mini_behaviors;
 use bopomola_engine::api::{
     Assets, BuildConfig, CandidateConfig, EnglishConfig, KeyConfig, LiveConfig, PunctConfig, ToleranceConfig,
 };
-use bopomola_engine::engine::{AssetMode, Engine, Key, KeyKind, Layout, PACK_ALL, PACK_ASTRO, ResetMode};
-use bopomola_engine::flypy::ShuangpinScheme;
+use bopomola_engine::engine::{AssetMode, Engine, Key, KeyKind, Layout, MOD_SHIFT, PACK_ALL, PACK_ASTRO, ResetMode};
+use bopomola_engine::flypy::{ShuangpinScheme, strip_tone};
 use bopomola_engine::lm::Profile;
 use bopomola_engine::tinylm::RerankLevel;
+use bopomola_engine::user_words::{Entry, UserWords};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -66,18 +67,26 @@ fn load_full_engine(mode: AssetMode) -> Engine {
 
 fn default_live() -> LiveConfig {
     LiveConfig {
-        keys: KeyConfig { key_scheme: 0, space_behavior: 0, ctrl_punct: false },
+        keys: KeyConfig { key_scheme: 0, ..KeyConfig::default() },
         punct: PunctConfig { punct_layout: 0, half_punct_mask: 0 },
-        candidates: CandidateConfig { vertical: false, forward: false, prediction: true, abbreviation: false },
+        candidates: CandidateConfig {
+            vertical: false,
+            forward: false,
+            letters: false,
+            prediction: true,
+            abbreviation: false,
+        },
         english: EnglishConfig {
             enabled: false,
             reversal_guard: true,
             key_order: true,
             overwrite: false,
             raw_preedit: false,
+            lower_first: false,
         },
         tolerance: ToleranceConfig { fuzzy: 0, tone3_sandhi: true },
         shuangpin: ShuangpinScheme::builtin(0).unwrap(),
+        user_words: Default::default(),
         rerank: None,
         demote_sensitive: true,
         profile: Profile::Chat,
@@ -282,25 +291,36 @@ fn compare_rerank_threads(single: &Assets, dual: &Assets) {
     assert!(a.key(Key::new(KeyKind::Enter)).unwrap().commit == b.key(Key::new(KeyKind::Enter)).unwrap().commit);
 }
 
-fn rerank_engine(assets: &Assets) -> Engine {
-    let live = LiveConfig {
-        keys: KeyConfig { key_scheme: 0, space_behavior: 0, ctrl_punct: false },
+fn rerank_live() -> LiveConfig {
+    LiveConfig {
+        keys: KeyConfig { key_scheme: 0, ..KeyConfig::default() },
         punct: PunctConfig { punct_layout: 0, half_punct_mask: 0 },
-        candidates: CandidateConfig { vertical: false, forward: false, prediction: true, abbreviation: false },
+        candidates: CandidateConfig {
+            vertical: false,
+            forward: false,
+            letters: false,
+            prediction: true,
+            abbreviation: false,
+        },
         english: EnglishConfig {
             enabled: false,
             reversal_guard: true,
             key_order: true,
             overwrite: false,
             raw_preedit: false,
+            lower_first: false,
         },
         tolerance: ToleranceConfig { fuzzy: 0, tone3_sandhi: true },
         shuangpin: ShuangpinScheme::builtin(0).unwrap(),
+        user_words: Default::default(),
         rerank: Some(RerankLevel::Standard),
         demote_sensitive: true,
         profile: Profile::Chat,
-    };
-    Engine::from_assets(assets, &BuildConfig::new(Layout::Standard, 0), &live).unwrap()
+    }
+}
+
+fn rerank_engine(assets: &Assets) -> Engine {
+    Engine::from_assets(assets, &BuildConfig::new(Layout::Standard, 0), &rerank_live()).unwrap()
 }
 
 fn check_background_rerank(assets: &Assets) {
@@ -453,6 +473,44 @@ fn packs_layer_and_rerank_protect_load_cleanly() {
     check_pack("便利店");
     fs::write(dir.join("astro-protect.tsv"), "弁利電\tㄅㄧㄢˋ ㄌㄧˋ ㄉㄧㄢˋ\tpin\n").unwrap();
     check_pack("弁利電");
+
+    // A row marked `whole` lets the rerank choose as soon as the word is part of a sentence. `E` opens an English run, `<` deletes it.
+    const CASES: [(Layout, &str, bool); 9] = [
+        (Layout::Standard, "1u04xu42u04", true),
+        (Layout::Standard, "，1u04xu42u04", true),
+        (Layout::Standard, "1u04xu42u04，", true),
+        (Layout::Standard, "fm41u04xu42u04", false),
+        (Layout::Standard, "1u04xu42u04E", false),
+        (Layout::Standard, "1u04xu42u04E<", true),
+        (Layout::Flypy, "bmlidm", true),
+        (Layout::Flypy, "bmlidmq", false),
+        (Layout::Flypy, "qubmlidm", false),
+    ];
+    let holds = |layout, keys: &str| {
+        let mut e = Engine::new_shared(&shared, layout, Some((&dir, PACK_ASTRO))).unwrap();
+        e.apply(&live).unwrap();
+        e.set_english(true).unwrap();
+        let mut shown = String::new();
+        for c in keys.chars() {
+            let key = match c {
+                '，' => Key::ch(',', MOD_SHIFT),
+                'E' => Key::ch('e', MOD_SHIFT),
+                '<' => Key::new(KeyKind::Backspace),
+                c => Key::ch(c, 0),
+            };
+            shown = e.key(key).unwrap().preedit;
+            let reranked = e.take_rerank_job().and_then(|job| e.apply_rerank(job.run()).unwrap());
+            shown = reranked.map_or(shown, |o| o.preedit);
+        }
+        assert!(shown.contains("弁利電") || shown.contains("便利店"), "{keys}: {shown}");
+        shown.contains("弁利電")
+    };
+    for (mark, expected) in [("\twhole", None), ("", Some(true))] {
+        fs::write(dir.join("astro-protect.tsv"), format!("弁利電\tㄅㄧㄢˋ ㄌㄧˋ ㄉㄧㄢˋ\tpin{mark}\n")).unwrap();
+        for (layout, keys, alone) in CASES {
+            assert_eq!(holds(layout, keys), expected.unwrap_or(alone), "{keys}{mark}");
+        }
+    }
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -499,4 +557,46 @@ fn pinyin_decode_and_abbreviation_prediction_with_lm() {
     let o4 = abbr.key(Key::ch('c', 0)).unwrap();
     assert_eq!(o4.preedit, "ㄏ");
     abbr.reset(ResetMode::Discard);
+}
+
+fn type_readings(e: &mut Engine, layout: Layout, live: &LiveConfig, readings: &str) {
+    e.apply(live).unwrap();
+    for syllable in readings.split(' ') {
+        let body = strip_tone(syllable);
+        if layout == Layout::Flypy {
+            let ((a, b), _) = live.shuangpin.iter_pairs().find(|(_, bodies)| bodies.contains(&body)).unwrap();
+            type_keys(e, &format!("{a}{b}"));
+        } else {
+            let tone = syllable[body.len()..].chars().next().map_or(' ', |t| layout.key_of_tone(t).unwrap());
+            type_keys(e, &body.chars().map(|c| layout.key_of_symbol(c).unwrap()).chain([tone]).collect::<String>());
+        }
+    }
+}
+
+#[test]
+fn user_words_are_typed_in_a_sentence_and_listed_newest_first() {
+    let mut words = UserWords::default();
+    for word in ["杜毓湛", "度預站"] {
+        words.insert(Entry::new("ㄉㄨˋ ㄩˋ ㄓㄢˋ", word).unwrap()).unwrap();
+    }
+    let without = rerank_live();
+    let with = LiveConfig { user_words: Arc::new(words), ..rerank_live() };
+    for layout in [Layout::Standard, Layout::Flypy] {
+        let mut e = Engine::from_assets(shared_mem_assets(), &BuildConfig::new(layout, 0), &without).unwrap();
+        e.set_learning_read(false);
+        let mut list = |live: &LiveConfig| {
+            type_readings(&mut e, layout, live, "ㄉㄨˋ ㄩˋ ㄓㄢˋ");
+            let candidates = e.key(Key::new(KeyKind::Down)).unwrap().candidates;
+            e.reset(ResetMode::Discard);
+            candidates
+        };
+        let before = list(&without);
+        assert_eq!(list(&with)[..2], ["度預站", "杜毓湛"]);
+        assert_eq!(list(&without), before);
+
+        type_readings(&mut e, layout, &with, "ㄨㄛˇ ㄗㄞˋ ㄉㄥˇ ㄉㄨˋ ㄩˋ ㄓㄢˋ ㄏㄨㄟˊ ㄌㄞˊ");
+        let job = e.take_rerank_job().expect("the rest of the sentence has other candidates");
+        e.apply_rerank(job.run()).unwrap();
+        assert_eq!(e.reset(ResetMode::Commit).commit, "我在等度預站回來");
+    }
 }

@@ -1,4 +1,5 @@
 use super::keyboard::rules::{OpenCloseAction, decide_openclose_change, should_preserve_simplified_hotkey};
+use super::keypad::{preserve_shortcut, unpreserve_shortcut};
 use super::mode::{
     GUID_PRESERVEDKEY_SIMPLIFIED, GUID_PRESERVEDKEY_SIMPLIFIED_UP, SIMPLIFIED_PRESERVED_KEY,
     SIMPLIFIED_PRESERVED_KEY_UP,
@@ -29,14 +30,14 @@ use windows_core::{Error, GUID, IUnknown, IUnknownImpl, Interface, Ref, Result};
 
 impl TextService_Impl {
     fn activate(&self, ptim: Ref<'_, ITfThreadMgr>, tid: u32, flags: u32) -> Result<()> {
+        self.deactivate()?;
+        if flags & TF_TMAE_SECUREMODE != 0 {
+            return Ok(());
+        }
         self.guarded(|| {
             let mgr = ptim.ok()?.clone();
             self.tid.set(tid);
             *self.thread_mgr.borrow_mut() = Some(mgr.clone());
-            if flags & TF_TMAE_SECUREMODE != 0 {
-                self.active.set(false);
-                return Ok(());
-            }
             if let Err(e) = self.advise(&mgr, tid) {
                 self.unadvise();
                 return Err(e);
@@ -80,6 +81,7 @@ impl TextService_Impl {
                     }
                 }
             }
+            preserve_shortcut(&ks, tid);
             let src: ITfSource = mgr.cast()?;
             let a: IUnknown = self.to_interface::<ITfThreadMgrEventSink>().cast()?;
             self.mgr_cookie.set(Some(src.AdviseSink(&ITfThreadMgrEventSink::IID, &a)?));
@@ -234,6 +236,9 @@ impl TextService_Impl {
                     let _ = ks.UnpreserveKey(&GUID_PRESERVEDKEY_SIMPLIFIED, &SIMPLIFIED_PRESERVED_KEY);
                 }
             }
+            if let Ok(ks) = mgr.cast::<ITfKeystrokeMgr>() {
+                unpreserve_shortcut(&ks);
+            }
             if self.key_sink_on.replace(false)
                 && let Ok(ks) = mgr.cast::<ITfKeystrokeMgr>()
             {
@@ -262,6 +267,9 @@ impl TextService_Impl {
 
     pub(in crate::com::service) fn deactivate(&self) -> Result<()> {
         self.guarded(|| {
+            if !self.active.get() && self.thread_mgr.borrow().is_none() {
+                return Ok(());
+            }
             self.clear_null_focus_defer();
             self.thread_unfocused.set(false);
             self.unattributed_close.set(false);
@@ -274,6 +282,8 @@ impl TextService_Impl {
             self.last_field_sensitive.set(false);
             self.langbar_sync_pending.set(false);
             self.simplified_hotkey_held.set(None);
+            self.keypad_held.set(None);
+            self.close_keypad();
             cand::destroy();
             self.kill_present_timer();
             self.kill_inertia_timer();
@@ -283,9 +293,10 @@ impl TextService_Impl {
             client::close();
             let old_seen = std::mem::take(&mut *self.seen_dims.borrow_mut());
             let old_ascii = std::mem::take(&mut *self.ascii_dims.borrow_mut());
+            let old_full_width = std::mem::take(&mut *self.full_width_dims.borrow_mut());
             let old_last = self.last_focus_dim.borrow_mut().take();
             let old_mgr = self.thread_mgr.borrow_mut().take();
-            drop((old_seen, old_ascii, old_last, old_mgr));
+            drop((old_seen, old_ascii, old_full_width, old_last, old_mgr));
             self.last_openclose.set(true);
             self.active.set(false);
             Ok(())
@@ -326,6 +337,8 @@ impl ITfCompartmentEventSink_Impl for TextService_Impl {
             self.last_openclose.set(open);
             if open {
                 self.unattributed_close.set(false);
+            } else {
+                self.close_keypad();
             }
             let composing = self.comp.borrow().is_some();
             let has_pending_key = client::has_pending_key();

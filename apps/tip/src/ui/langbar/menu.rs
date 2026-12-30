@@ -1,4 +1,5 @@
 use crate::com::service::TextService;
+use crate::input::keys;
 use bopomola_protocol::{ClientConfig, LEARNING_STATUS_CANNOT_SAVE, LEARNING_STATUS_UNAVAILABLE, MenuAction};
 use std::cell::Cell;
 use windows::Win32::Foundation::{HWND, POINT};
@@ -40,6 +41,7 @@ pub enum MenuCmd {
     ToggleRerank = 107,
     OpenSettings = 110,
     ToggleSimplifiedOutput = 114,
+    ToggleFullWidth = 115,
 }
 
 impl MenuCmd {
@@ -54,18 +56,21 @@ impl MenuCmd {
             107 => Some(Self::ToggleRerank),
             110 => Some(Self::OpenSettings),
             114 => Some(Self::ToggleSimplifiedOutput),
+            115 => Some(Self::ToggleFullWidth),
             _ => None,
         }
     }
 
-    pub const fn to_proto_action(self) -> MenuAction {
-        match self {
+    /// `None`: the shell does it itself.
+    pub const fn to_proto_action(self) -> Option<MenuAction> {
+        Some(match self {
             Self::TogglePrediction => MenuAction::TogglePrediction,
             Self::ToggleEnglish => MenuAction::ToggleEnglish,
             Self::ToggleRerank => MenuAction::ToggleRerank,
             Self::OpenSettings => MenuAction::OpenSettings,
             Self::ToggleSimplifiedOutput => MenuAction::ToggleSimplifiedOutput,
-        }
+            Self::ToggleFullWidth => return None,
+        })
     }
 }
 
@@ -82,6 +87,7 @@ pub enum LearningPause {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct MenuInputs {
     pub learning_pause: LearningPause,
+    pub full_width: bool,
     pub may_menu_action: bool,
 }
 
@@ -119,6 +125,14 @@ pub fn build_menu_spec(cfg: &ClientConfig, inp: MenuInputs) -> Vec<MenuEntry> {
         label: "簡中輸出\tCtrl+Alt+G".to_owned(),
         checked: cfg.simplified_output,
         enabled: act,
+    });
+
+    let has_full_width = keys::has_full_width(cfg);
+    items.push(MenuEntry::Item {
+        id: MenuCmd::ToggleFullWidth.id(),
+        label: "全形\tShift+Space".to_owned(),
+        checked: has_full_width && inp.full_width,
+        enabled: act && has_full_width,
     });
 
     items.push(MenuEntry::Item {

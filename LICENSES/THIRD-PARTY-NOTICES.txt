@@ -249,8 +249,9 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 Source:  https://codeberg.org/chewing/libchewing-data
          (`misc/symbols.dat`, commit f02d98c29aff9e0c471becad15b665d53aedcc77,
          SHA-256 eda621cced1aaf94563a2ec974f61a70e95e31c1577205290cb587bbd1e72b5e)
-File:    `data/lexicon/chewing-symbols.dat` (unmodified; repo-only, not
-         distributed in `dist/` or the Windows installer)
+File:    `data/lexicon/chewing-symbols.dat` (unmodified; compiled into
+         `bopomola-engine` and `bopomola-tip`, not distributed as a
+         separate file)
 License: Creative Commons Attribution 4.0 International (CC-BY-4.0)
          https://creativecommons.org/licenses/by/4.0/
 

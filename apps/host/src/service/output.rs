@@ -8,8 +8,8 @@ use bopomola_config::{Settings, SimplifiedContextMode};
 use bopomola_engine::api::BackgroundJob;
 use bopomola_engine::engine::{Engine, EngineError, Key as CoreKey, KeyKind, Output, RerankVocabulary, ResetMode};
 use bopomola_protocol::{
-    APP_CHAT_CHAT, APP_CHAT_FORMAL, APP_CHAT_HIDDEN, CAND_MAX, Key as WireKey, LEARNING_STATUS_CANNOT_SAVE,
-    LEARNING_STATUS_UNAVAILABLE, Out,
+    APP_CHAT_CHAT, APP_CHAT_FORMAL, APP_CHAT_HIDDEN, CAND_MAX, CAND_MAX_UTF16, Key as WireKey,
+    LEARNING_STATUS_CANNOT_SAVE, LEARNING_STATUS_UNAVAILABLE, Out,
 };
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -294,8 +294,7 @@ impl InputService {
         pred_pending: bool,
     ) -> Out {
         let pre_len = preedit.len() as u32;
-        let candidates: Vec<Vec<u16>> =
-            o.candidates.iter().take(CAND_MAX).map(|c| c.encode_utf16().collect()).collect();
+        let candidates: Vec<Vec<u16>> = o.candidates.iter().take(CAND_MAX).map(|c| candidate_utf16(c)).collect();
         let has_cands = !candidates.is_empty();
         let selected = o.selected.map_or(-1, |i| i as i32);
         let mut wire = Out {
@@ -318,6 +317,8 @@ impl InputService {
             } else {
                 0
             },
+            candidate_letters: has_cands && selected >= 0 && o.letters,
+            full_width: o.full_width,
             english_run_utf16_start: o.english_run_utf16_start,
             english_run_utf16_len: o.english_run_utf16_len,
             active_span_utf16_start: o.active_span_utf16_start,
@@ -338,6 +339,17 @@ impl InputService {
         wire.commit = o.commit.encode_utf16().collect();
         wire
     }
+}
+
+/// Clients refuse an `Out` with a candidate over `CAND_MAX_UTF16`. Picks go by index, so only the shown text is cut.
+fn candidate_utf16(text: &str) -> Vec<u16> {
+    let mut wire: Vec<u16> = text.encode_utf16().collect();
+    if wire.len() > CAND_MAX_UTF16 {
+        let splits_pair = (0xDC00..0xE000).contains(&wire[CAND_MAX_UTF16 - 1]);
+        wire.truncate(CAND_MAX_UTF16 - 1 - usize::from(splits_pair));
+        wire.push(0x2026);
+    }
+    wire
 }
 
 /// Centralized panic + internal-error guard.
@@ -373,6 +385,8 @@ pub(super) fn empty_out(config_gen: u64, took_over: bool, core_error: bool) -> O
         candidate_total: 0,
         candidate_vertical: 0,
         candidate_columns: 0,
+        candidate_letters: false,
+        full_width: false,
         english_run_utf16_start: 0,
         english_run_utf16_len: 0,
         active_span_utf16_start: 0,

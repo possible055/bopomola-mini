@@ -12,14 +12,14 @@ use crate::tinylm::{
 #[test]
 fn manual_mask_masks_what_takes_the_word_out() {
     let syl = strs(&MIA);
-    assert_eq!(manual_mask(&syl, &["米雅歌", "米亞哥", "米雅歌"], &mia()), [false, true, false]);
+    assert_eq!(manual_mask(&syl, &["米雅歌", "米亞哥", "米雅歌"], &mia(), true), [false, true, false]);
     assert_eq!(
-        manual_mask(&syl, &["米雅歌", "米亞哥"], &ManualSet::default()),
+        manual_mask(&syl, &["米雅歌", "米亞哥"], &ManualSet::default(), true),
         [false, false],
         "no manual word, nothing masked"
     );
     assert_eq!(
-        manual_mask(&syl, &["米亞哥", "米雅歌", "米亞歌"], &mia()),
+        manual_mask(&syl, &["米亞哥", "米雅歌", "米亞歌"], &mia(), true),
         [false; 3],
         "the first does not hold it: nothing protected"
     );
@@ -27,15 +27,20 @@ fn manual_mask_masks_what_takes_the_word_out() {
         manual_mask(
             &strs(&["ㄇㄧˇ", "ㄧㄚˇ", "ㄍㄜ", "ㄇㄧˇ", "ㄧㄚˇ", "ㄍㄜ"]),
             &["米雅歌米亞哥", "米亞哥米雅歌", "米雅歌米雅歌"],
-            &mia()
+            &mia(),
+            true
         ),
         [false, true, false],
         "holding the word at the other place (the second candidate) is not holding it at the protected one"
     );
-    assert_eq!(manual_mask(&strs(&["ㄇㄧˇ", "ㄧㄚˇ", "ㄍㄜ"]), &["米雅歌"], &mia()), [false], "a single candidate");
-    assert_eq!(manual_mask(&[], &[], &mia()), Vec::<bool>::new());
+    assert_eq!(
+        manual_mask(&strs(&["ㄇㄧˇ", "ㄧㄚˇ", "ㄍㄜ"]), &["米雅歌"], &mia(), true),
+        [false],
+        "a single candidate"
+    );
+    assert_eq!(manual_mask(&[], &[], &mia(), true), Vec::<bool>::new());
     // the same characters over other syllables are not the manual word
-    assert_eq!(manual_mask(&strs(&["ㄇㄧˇ", "ㄧㄚˋ", "ㄍㄜ"]), &["米雅歌", "米亞哥"], &mia()), [false, false]);
+    assert_eq!(manual_mask(&strs(&["ㄇㄧˇ", "ㄧㄚˋ", "ㄍㄜ"]), &["米雅歌", "米亞哥"], &mia(), true), [false, false]);
 }
 
 /// Test 2: ng [0, -0.5, -3] with tau 2: the gate (0.5 < 2) and every score are those of the whole list, candidate 1 would win (-0.5 against -5 and -4) and is
@@ -72,7 +77,7 @@ fn a_masked_candidate_cannot_win_but_still_counts_for_the_gate() {
             &cands,
             "",
             (100.0, f64::INFINITY, 0.0),
-            &manual_mask(&strs(&MIA), &cands, &mia()),
+            &manual_mask(&strs(&MIA), &cands, &mia(), true),
             &Default::default(),
         )
         .unwrap();
@@ -82,7 +87,7 @@ fn a_masked_candidate_cannot_win_but_still_counts_for_the_gate() {
             &cands,
             "",
             (100.0, f64::INFINITY, 0.0),
-            &manual_mask(&strs(&MIA), &cands, &ManualSet::default()),
+            &manual_mask(&strs(&MIA), &cands, &ManualSet::default(), true),
             &Default::default(),
         )
         .unwrap();
@@ -282,7 +287,7 @@ fn the_learning_term_is_the_fine_layer_or_the_gated_mid_or_coarse_layer() {
 #[test]
 fn another_candidate_holding_the_word_can_win() {
     let syl = strs(&["ㄇㄧˇ", "ㄧㄚˇ", "ㄍㄜ", "ㄏㄠˇ"]);
-    let mask = manual_mask(&syl, &["米雅歌好", "米亞哥好", "米雅歌號"], &mia());
+    let mask = manual_mask(&syl, &["米雅歌好", "米亞哥好", "米雅歌號"], &mia(), true);
     assert_eq!(mask, [false, true, false]);
     assert_eq!(
         pick_masked(&[0.0, -0.5, -1.0], &[-5.0, 0.0, -1.0], 1.0, 2.0, 0.0, &mask, &[]),
@@ -300,10 +305,18 @@ fn only_manual_tagged_rows_are_protected() {
     assert_eq!(lex.manual().len(), 1);
     let set = lex.manual();
     let syl = strs(&MIA);
-    assert_eq!(manual_mask(&syl, &["咪雅歌", "咪亞哥"], set), [false, true], "the manual row protects");
-    assert_eq!(manual_mask(&syl, &["米雅歌", "米亞哥"], set), [false, false], "the names row does not");
+    assert_eq!(manual_mask(&syl, &["咪雅歌", "咪亞哥"], set, true), [false, true], "the manual row protects");
+    assert_eq!(manual_mask(&syl, &["米雅歌", "米亞哥"], set, true), [false, false], "the names row does not");
     assert_eq!(
-        pick_masked(&[0.0, -0.5], &[-5.0, 0.0], 1.0, 2.0, 0.0, &manual_mask(&syl, &["米雅歌", "米亞哥"], set), &[]),
+        pick_masked(
+            &[0.0, -0.5],
+            &[-5.0, 0.0],
+            1.0,
+            2.0,
+            0.0,
+            &manual_mask(&syl, &["米雅歌", "米亞哥"], set, true),
+            &[]
+        ),
         1,
         "so it is replaced"
     );
@@ -311,6 +324,22 @@ fn only_manual_tagged_rows_are_protected() {
         crate::Lexicon::parse_with(base, Some("ㄇㄧˇ-ㄧㄚˇ-ㄍㄜ\t米雅\t-5.0\tmanual\n")).unwrap().manual().is_empty(),
         "a word that is not one character per syllable is not kept"
     );
+}
+
+/// A row marked `whole` protects its word only where the word stands alone; a plain row of the same word protects it everywhere.
+#[test]
+fn whole_rows_protect_a_word_typed_alone() {
+    let lex = |rows: &str| crate::Lexicon::parse("ㄇㄧˇ-ㄧㄚˇ-ㄍㄜ 米雅歌 -3.0\n").unwrap().with_protected(rows);
+    let (row, syl) = ("米雅歌\tㄇㄧˇ ㄧㄚˇ ㄍㄜ\tnote", strs(&MIA));
+    let twice = [&syl[..], &syl[..]].concat();
+    let whole = lex(&format!("{row}\twhole\n")).unwrap();
+    let set = whole.manual();
+    assert_eq!(manual_mask(&syl, &["米雅歌", "米亞哥"], set, true), [false, true]);
+    assert_eq!(manual_mask(&syl, &["米雅歌", "米亞哥"], set, false), [false, false], "text beside it");
+    assert_eq!(manual_mask(&twice, &["米雅歌米雅歌", "米亞哥米雅歌"], set, true), [false, false], "a longer stretch");
+    let both = lex(&format!("{row}\twhole\n{row}\n")).unwrap();
+    assert_eq!(manual_mask(&syl, &["米雅歌", "米亞哥"], both.manual(), false), [false, true]);
+    assert!(lex(&format!("{row}\tWhole\n")).is_err(), "another mark");
 }
 
 /// `rerank` is the rule the CLI measured: the key reaches the model as k (a Han key changes the LLs, and they are exactly

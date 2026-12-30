@@ -17,10 +17,10 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_WORD_WRAPPING_NO_WRAP, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
 };
 
-/// Single UTF-16 digit shortcut label (`'1'`..`'9'`) for candidate index `0..9`,
-/// or `None` for `idx >= 9` so indices beyond 9 never overflow ASCII into `':'`..`'K'`.
-pub(crate) fn candidate_digit_label(idx: usize) -> Option<[u16; 1]> {
-    (idx < MAX_VISIBLE_ROWS).then(|| [u16::from(b'1') + idx as u16])
+/// The shortcut label of candidate `idx` of a row: `1`-`9`, or the letters on the keycaps. `None` past the ninth.
+pub(crate) fn candidate_label(idx: usize, letters: bool) -> Option<[u16; 1]> {
+    let labels: &[u8; MAX_VISIBLE_ROWS] = if letters { b"ASDFGHJKL" } else { b"123456789" };
+    labels.get(idx).map(|&c| [u16::from(c)])
 }
 
 /// Bounds a single-column candidate list to at most `MAX_VISIBLE_ROWS` rows and clamps `selected` into `0..count`.
@@ -285,12 +285,14 @@ struct DrawStyle<'a> {
     theme: &'a Theme,
     props: D2D1_RENDER_TARGET_PROPERTIES,
     opts: D2D1_DRAW_TEXT_OPTIONS,
+    letters: bool,
 }
 
 pub(super) struct DrawRequest<'a> {
     pub(super) mode: Mode,
     pub(super) items: &'a [Vec<u16>],
     pub(super) selected: Option<usize>,
+    pub(super) letters: bool,
     pub(super) hover: Option<HitTarget>,
     pub(super) footer: FooterSpec,
     pub(super) light: bool,
@@ -462,7 +464,7 @@ fn draw_cand_mode(
             label_x: cell.label_x,
             label_w: cell.label_w,
             row_h: cell.text_h,
-            label: usize::from(cell.label_digit).checked_sub(1).and_then(candidate_digit_label),
+            label: usize::from(cell.label_digit).checked_sub(1).and_then(|i| candidate_label(i, style.letters)),
         })
         .collect();
     let frame =
@@ -477,12 +479,12 @@ pub(super) fn draw_mode(
     m: &Metrics,
     req: &DrawRequest<'_>,
 ) -> Option<(Frame, Vec<HitRegion>)> {
-    let DrawRequest { mode, items, selected, hover, footer, light, work_w, work_h } = *req;
+    let DrawRequest { mode, items, selected, letters, hover, footer, light, work_w, work_h } = *req;
     let theme = if light { &LIGHT } else { &DARK };
     let (text_format, number_format) = formats(dw, m)?;
     let props = gfx::render_target_props();
     let opts = D2D1_DRAW_TEXT_OPTIONS(D2D1_DRAW_TEXT_OPTIONS_CLIP.0 | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT.0);
-    let style = DrawStyle { d2d, dw, m, theme, props, opts };
+    let style = DrawStyle { d2d, dw, m, theme, props, opts, letters };
 
     match mode {
         Mode::VerticalCand => {
@@ -573,7 +575,7 @@ pub(super) fn draw_mode(
                     label_x: Some(block.left + m.number_x),
                     label_w: m.text_x - m.number_x,
                     row_h: m.row,
-                    label: if passive { (i == 0).then_some(TAB_GLYPH) } else { candidate_digit_label(i) },
+                    label: if passive { (i == 0).then_some(TAB_GLYPH) } else { candidate_label(i, letters) },
                 })
                 .collect();
             let frame =
@@ -612,7 +614,7 @@ pub(super) fn draw_mode(
                     label_x: hc.label_x,
                     label_w: m.horiz_num_w,
                     row_h: m.block_h,
-                    label: if entered { candidate_digit_label(i) } else { Some(TAB_GLYPH) },
+                    label: if entered { candidate_label(i, letters) } else { Some(TAB_GLYPH) },
                 })
                 .collect();
             let frame =

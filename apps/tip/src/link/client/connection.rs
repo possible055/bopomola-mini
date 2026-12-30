@@ -190,6 +190,12 @@ impl Drop for ZeroClientMsg {
     }
 }
 
+/// Asks for the settings. While a key's answer is owed nothing is sent: that answer would arrive in front of the
+/// settings and close the connection.
+pub(crate) fn refresh_config_conn(core: &mut ConnState, port: &mut impl ClientPort) -> bool {
+    core.pending_key.is_some() || core.get_config_on(port)
+}
+
 pub(crate) fn menu_action_conn(
     core: &mut ConnState,
     port: &mut impl ClientPort,

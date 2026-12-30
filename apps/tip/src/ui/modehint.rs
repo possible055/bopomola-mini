@@ -6,7 +6,7 @@
 //!   - English (`「英」`, `U+82F1`): hollow 2-DIP vermilion seal frame with warm paper/ink fill and vermilion glyph.
 //! - Auto-hides after 1.0 s via `WM_TIMER`.
 //! - Never logs any text, never sets a window title, and is completely suppressed on `PASSWORD_OR_PIN`
-//!   input scopes, Edit/RichEdit `ES_PASSWORD`, `FAIL_CLOSED` sampling errors, `PASSWORD_MANAGERS`, and `TF_TMAE_SECUREMODE`.
+//!   input scopes, Edit/RichEdit `ES_PASSWORD`, `PASSWORD_MANAGERS`, and `TF_TMAE_SECUREMODE`.
 //! - Protected against DLL unload via `modehint::attempted()` in `dll::DllCanUnloadNow()` and cleaned up
 //!   via `modehint::destroy()` in `tip::deactivate()`.
 
@@ -20,6 +20,10 @@ pub const GLYPH_ENGLISH: u16 = 0x82F1;
 pub const GLYPH_SIMPLIFIED: u16 = 0x7C21;
 /// `'繁'` (`U+7E41`) shown when toggling Simplified Chinese output off (`Ctrl+Alt+G`).
 pub const GLYPH_TRADITIONAL: u16 = 0x7E41;
+
+/// `'全'` and `'半'`, shown when `Shift+Space` switches the width of typed characters.
+pub const GLYPH_FULL_WIDTH: u16 = 0x5168;
+pub const GLYPH_HALF_WIDTH: u16 = 0x534A;
 
 /// Shanjie light-theme vermilion seal color (`#B83A2E`, matched to `windows/setup-ui/src/theme.rs`).
 pub const SEAL_VERMILION_LIGHT: u32 = 0xB83A2E;
@@ -99,7 +103,9 @@ pub fn place_mode_hint(anchor: Rect, w: i32, h: i32, work: Rect) -> (i32, i32) {
 }
 
 mod win_impl {
-    use super::{mode_hint_glyph, place_mode_hint, seal_style, simplified_hint_glyph};
+    use super::{
+        GLYPH_FULL_WIDTH, GLYPH_HALF_WIDTH, mode_hint_glyph, place_mode_hint, seal_style, simplified_hint_glyph,
+    };
     use crate::com::dll;
     use crate::guard;
     use crate::input::{appinfo, privacy_gate};
@@ -125,9 +131,9 @@ mod win_impl {
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::TextServices::{ITfComposition, ITfContext, TF_DEFAULT_SELECTION};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, KillTimer, MA_NOACTIVATE, RegisterClassExW,
-        SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetTimer,
-        SetWindowPos, ShowWindow, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW,
+        CS_IME, CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, KillTimer, MA_NOACTIVATE,
+        RegisterClassExW, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+        SetTimer, SetWindowPos, ShowWindow, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW,
         WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
     use windows::core::{BOOL, PCWSTR, w};
@@ -144,7 +150,7 @@ mod win_impl {
 
     /// Captures the caret/composition rectangle inside an edit session (`comp.is_none()` reads `GetSelection`
     /// and cleanly releases `ManuallyDrop`). Suppresses `GetTextExt` and returns `None` in password/PIN fields,
-    /// Win32 Edit/RichEdit `ES_PASSWORD` controls, fail-closed `InputScope` errors, and password-manager processes
+    /// Win32 Edit/RichEdit `ES_PASSWORD` controls, and password-manager processes
     /// (`privacy_gate` + `appinfo`).
     pub fn capture_from_context(ec: u32, ctx: &ITfContext, comp: Option<&ITfComposition>) -> Option<HintTarget> {
         if appinfo::process_info().is_none_or(|i| i.privacy_blocked) {
@@ -215,6 +221,7 @@ mod win_impl {
         CLASS.call_once(|| {
             let wc = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                style: CS_IME,
                 lpfnWndProc: Some(wnd_proc),
                 hInstance: dll::module().into(),
                 lpszClassName: CLASS_NAME,
@@ -290,6 +297,7 @@ mod win_impl {
     enum HintKind {
         Mode { ascii: bool },
         Simplified { simplified: bool },
+        Width { full: bool },
     }
 
     fn draw(
@@ -303,6 +311,9 @@ mod win_impl {
         let (style, glyph_u16) = match kind {
             HintKind::Mode { ascii } => (seal_style(ascii, light), mode_hint_glyph(ascii)),
             HintKind::Simplified { simplified } => (seal_style(false, light), simplified_hint_glyph(simplified)),
+            HintKind::Width { full } => {
+                (seal_style(false, light), if full { GLYPH_FULL_WIDTH } else { GLYPH_HALF_WIDTH })
+            }
         };
         let border_px = candlayout::scale(style.border_dip, dpi).max(1);
         let (w, h) = m.mode_hint_size();
@@ -398,6 +409,13 @@ mod win_impl {
         }
     }
 
+    /// Shows `"全"` or `"半"` near `target`, auto-hiding after 1.0 s.
+    pub fn show_full_width(target: HintTarget, full: bool) {
+        if !guard::run(false, || show_inner(target, HintKind::Width { full }), hide_now) {
+            hide();
+        }
+    }
+
     fn show_inner(target: HintTarget, kind: HintKind) -> bool {
         if let Some((h, _, _)) = state()
             && gfx::mine(h)
@@ -407,9 +425,10 @@ mod win_impl {
                 let _ = KillTimer(Some(h), HIDE_TIMER);
             }
         }
+        let owner = gfx::pick_owner(target.owner);
+        let target = HintTarget { rect: gfx::on_screen(owner, target.rect), ..target };
         let _dpi = DpiScope::enter();
         let Some((d2d, dw)) = gfx::factories() else { return false };
-        let owner = gfx::pick_owner(target.owner);
         let Some(hwnd) = ensure_window(owner, target.rect.left, target.rect.bottom) else { return false };
         // SAFETY: moves window to target monitor to read DPI and monitor work area.
         let (work, dpi) = unsafe {
@@ -507,7 +526,9 @@ mod win_impl {
 
 #[cfg(test)]
 pub use win_impl::window_for_test;
-pub use win_impl::{HintTarget, attempted, capture_from_context, destroy, hide, show, show_simplified};
+pub use win_impl::{
+    HintTarget, attempted, capture_from_context, destroy, hide, show, show_full_width, show_simplified,
+};
 
 #[cfg(test)]
 mod tests {

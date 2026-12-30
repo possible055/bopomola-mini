@@ -1,0 +1,369 @@
+import { LineEdit, ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import {
+    PageScroll,
+    PageHeader,
+    SectionCard,
+    ActionButton,
+    ButtonKind,
+} from "components.slint";
+
+export struct UserWordRow {
+    word: string,
+    reading: string,
+}
+
+export struct UserWordCheck {
+    ok: bool,
+    message: string,
+}
+
+component FieldRow inherits HorizontalLayout {
+    in property <string> label;
+    spacing: 12px;
+
+    Text {
+        width: 36px;
+        text: root.label;
+        color: Theme.on-surface;
+        font-size: 14px;
+        vertical-alignment: center;
+    }
+
+    @children
+}
+
+component ReadingField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    callback typed(string, string) -> string;
+    callback pasted(string, string) -> string;
+    callback submit();
+
+    forward-focus: fs;
+    height: 32px;
+    border-radius: Theme.radius-control;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: fs.has-focus ? Theme.primary : Theme.outline-variant;
+
+    accessible-role: text-input;
+    accessible-label: "注音";
+    accessible-placeholder-text: root.placeholder;
+    accessible-value: root.text;
+
+    clipboard := TextInput {
+        accessible-role: none;
+        width: 0px;
+        height: 0px;
+        visible: false;
+        enabled: false;
+    }
+
+    fs := FocusScope {
+        key-pressed(event) => {
+            if (event.modifiers.control && (event.text == "v" || event.text == "V")) {
+                clipboard.text = "";
+                clipboard.paste();
+                root.text = root.pasted(root.text, clipboard.text);
+                clipboard.text = "";
+                return accept;
+            }
+            if (event.modifiers.control || event.modifiers.alt || event.modifiers.meta) {
+                return reject;
+            }
+            if (event.text == Key.Return) {
+                root.submit();
+                return accept;
+            }
+            let next = root.typed(root.text, event.text);
+            if (next == root.text) {
+                return reject;
+            }
+            root.text = next;
+            return accept;
+        }
+    }
+
+    TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => { fs.focus(); }
+    }
+
+    Rectangle {
+        x: 10px;
+        width: parent.width - 20px;
+        clip: true;
+
+        if root.text == "" && !fs.has-focus: Text {
+            x: 0px;
+            text: root.placeholder;
+            color: Theme.on-surface-variant;
+            font-size: 14px;
+            height: 100%;
+            vertical-alignment: center;
+        }
+
+        shown := Text {
+            x: min(0px, parent.width - self.preferred-width - 2px);
+            width: self.preferred-width;
+            height: 100%;
+            text: root.text;
+            color: Theme.on-surface;
+            font-size: 14px;
+            vertical-alignment: center;
+        }
+
+        if fs.has-focus: Rectangle {
+            x: shown.x + shown.width;
+            y: (parent.height - self.height) / 2;
+            width: 1px;
+            height: 18px;
+            background: Theme.on-surface;
+        }
+    }
+}
+
+export component UserWordsPage inherits PageScroll {
+    in property <int> layout-idx: 0;
+    in property <[UserWordRow]> words: [];
+    in property <int> total: 0;
+    in property <string> problem: "";
+    in property <bool> can-clear: true;
+    in-out property <string> filter: "";
+
+    callback typed(string, string) -> string;
+    callback pasted(string, string) -> string;
+    pure callback check(string, string) -> UserWordCheck;
+    callback add(string, string) -> bool;
+    callback remove(string, string);
+    callback clear();
+    callback search();
+
+    private property <string> new-word: "";
+    private property <string> new-reading: "";
+    private property <bool> confirm-clear: false;
+    private property <UserWordCheck> state: root.check(root.new-word, root.new-reading);
+    private property <bool> can-add: root.state.ok && root.problem == "";
+
+    function submit() {
+        if (root.can-add && root.add(root.new-word, root.new-reading)) {
+            root.new-word = "";
+            root.new-reading = "";
+            word-field.focus();
+        }
+    }
+
+    PageHeader {
+        title: "自訂詞";
+        description: "加入詞和注音後，打這串注音就能選到這個詞。";
+    }
+
+    if root.layout-idx == 3: Text {
+        text: "漢語拼音目前不支援自訂詞。";
+        color: Theme.status-warn;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+
+    if root.problem != "": Rectangle {
+        border-radius: Theme.radius-card;
+        background: Theme.error-container;
+
+        VerticalLayout {
+            padding: 12px;
+
+            Text {
+                text: root.problem;
+                color: Theme.on-error-container;
+                font-size: 14px;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    SectionCard {
+        title: "新增自訂詞";
+
+        VerticalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-top: 10px;
+            padding-bottom: 12px;
+            spacing: 10px;
+
+            FieldRow {
+                label: "詞";
+
+                word-field := LineEdit {
+                    horizontal-stretch: 1;
+                    placeholder-text: "2 到 8 個漢字";
+                    text <=> root.new-word;
+                    accepted(_) => { reading-field.focus(); }
+                }
+            }
+
+            FieldRow {
+                label: "注音";
+
+                reading-field := ReadingField {
+                    horizontal-stretch: 1;
+                    placeholder: "直接按注音鍵，空白鍵為一聲";
+                    text <=> root.new-reading;
+                    typed(t, k) => { root.typed(t, k) }
+                    pasted(t, p) => { root.pasted(t, p) }
+                    submit => { root.submit(); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 12px;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.state.message;
+                    color: Theme.on-surface-variant;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+
+                ActionButton {
+                    text: "新增";
+                    kind: ButtonKind.filled;
+                    enabled: root.can-add;
+                    clicked => { root.submit(); }
+                }
+            }
+        }
+    }
+
+    SectionCard {
+        title: "我的自訂詞（" + root.total + "）";
+
+        VerticalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-top: 10px;
+            padding-bottom: 12px;
+            spacing: 10px;
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                LineEdit {
+                    horizontal-stretch: 1;
+                    min-width: 96px;
+                    placeholder-text: "搜尋詞或注音";
+                    text <=> root.filter;
+                    edited(_) => { root.search(); }
+                }
+
+                ActionButton {
+                    y: (parent.height - self.height) / 2;
+                    text: "清空";
+                    kind: ButtonKind.danger;
+                    enabled: root.can-clear && !root.confirm-clear;
+                    clicked => { root.confirm-clear = true; }
+                }
+            }
+
+            if root.confirm-clear: Rectangle {
+                border-radius: Theme.radius-control;
+                background: Theme.surface-nested;
+                border-width: 1px;
+                border-color: Theme.outline-variant;
+
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 10px;
+
+                    Text {
+                        text: "確定要刪除所有自訂詞嗎？此操作無法復原。";
+                        color: Theme.on-surface;
+                        font-size: 14px;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+
+                        ActionButton {
+                            text: "確認清空";
+                            kind: ButtonKind.danger;
+                            clicked => {
+                                root.confirm-clear = false;
+                                root.clear();
+                            }
+                        }
+
+                        ActionButton {
+                            text: "取消";
+                            kind: ButtonKind.outlined;
+                            clicked => { root.confirm-clear = false; }
+                        }
+                    }
+                }
+            }
+
+            if root.words.length == 0: Rectangle {
+                height: 40px;
+                border-radius: Theme.radius-control;
+                background: Theme.surface-nested;
+
+                Text {
+                    text: root.total == 0 ? "尚無自訂詞" : "沒有符合的詞";
+                    color: Theme.on-surface-variant;
+                    font-size: 12px;
+                }
+            }
+
+            if root.words.length > 0: ListView {
+                height: min(root.words.length * 40px, 320px);
+
+                for row in root.words: Rectangle {
+                    height: 40px;
+
+                    HorizontalLayout {
+                        padding-right: 14px;
+                        spacing: 12px;
+
+                        Text {
+                            width: 132px;
+                            text: row.word;
+                            color: Theme.on-surface;
+                            font-size: 14px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        Text {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            text: row.reading;
+                            color: Theme.on-surface-variant;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        ActionButton {
+                            y: (parent.height - self.height) / 2;
+                            text: "刪除";
+                            enabled: root.problem == "";
+                            clicked => { root.remove(row.word, row.reading); }
+                        }
+                    }
+                }
+            }
+
+            Text {
+                text: "儲存在 %LOCALAPPDATA%\\BopoMolaMini\\user-words.tsv，內容未加密。刪除自訂詞不會清除選字記憶，輸入法學過的詞可能仍會出現。";
+                color: Theme.on-surface-variant;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+    }
+}

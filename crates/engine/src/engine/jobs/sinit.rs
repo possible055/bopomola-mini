@@ -104,17 +104,18 @@ pub(in crate::engine) fn sinit_swap_toneless<'a>(
 
 /// docs/spec/decoder.md §7 and docs/spec/semantic-rerank.md §3.1.1: what a job's stretch keeps of its pool `cands` (the decoder's order, after
 /// `sinit_swap`) with the n-gram scores `ng`: the manual mask with `cands[0]` (the decoder's first) as the base (`used`, the readings that path used, is
-/// asked for only when `manual` has words), each candidate's pool weight (`RecurGrams::pool_bonus`; all 0 without `recur`), and `lm::pool_order` of the
+/// asked for only when `manual` has words; `alone`: no text touches the stretch), each candidate's pool weight (`RecurGrams::pool_bonus`; all 0 without `recur`), and `lm::pool_order` of the
 /// three (empty: not reordered).
 pub(in crate::engine) fn pool_lists(
     cands: &[&str],
     ng: &[f64],
     used: impl FnOnce() -> Vec<String>,
-    manual: &ManualSet,
+    (manual, alone): (&ManualSet, bool),
     recur: Option<&RecurGrams>,
     mixed: Option<&str>,
 ) -> (Vec<bool>, Vec<f64>, Vec<usize>) {
-    let mut masked = if manual.is_empty() { vec![false; cands.len()] } else { manual_mask(&used(), cands, manual) };
+    let mut masked =
+        if manual.is_empty() { vec![false; cands.len()] } else { manual_mask(&used(), cands, manual, alone) };
     // docs/spec/decoder.md §7: the Han part of a mixed word the decoder's first path took through the edge (it starts the stretch) is protected for this job
     // only, by the rule of `manual_mask`: a candidate that does not hold it there cannot be chosen.
     if let Some(han) = mixed {
@@ -123,6 +124,11 @@ pub(in crate::engine) fn pool_lists(
     let bonus: Vec<f64> = cands.iter().map(|c| recur.map_or(0.0, |r| r.pool_bonus(c))).collect();
     let order = pool_order(ng, &bonus, &masked).map_or_else(Vec::new, |(o, _)| o);
     (masked, bonus, order)
+}
+
+/// Whether the text beside a stretch makes it part of a sentence, which punctuation and nothing do not. Spaces are passed over.
+pub(in crate::engine) fn touches(beside: Option<char>) -> bool {
+    beside.is_some_and(char::is_alphanumeric)
 }
 
 /// What the sentence-start single-character learning (SINIT, docs/spec/learning.md §7) did in the current decode, counted for the

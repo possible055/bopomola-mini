@@ -1,4 +1,3 @@
-use super::selection::pinyin_next_page;
 use super::state::{Cand, Cover, PINYIN_MAX_LETTERS, PinyinState, utf16_len};
 use crate::engine::zhuyin::{PunctPopup, ms_ctrl_punct_of, option_char};
 use crate::engine::{
@@ -23,7 +22,7 @@ impl Engine {
 
     /// The snapshot of the pinyin composition (`view` in `Layout::Pinyin`): `preedit` is the picked text followed
     /// by the raw letters, the cursor at its end; the active span is the letters (the picked text when there are none);
-    /// the candidates are the page of the highlighted one.
+    /// the candidates are the page of the highlighted one, or the visible grid rows while expanded.
     pub(in crate::engine) fn pinyin_view(&self, handled: bool, commit: String) -> Output {
         let st = &self.pinyin;
         let mut preedit = format!("{}{}", st.picked, st.letters);
@@ -45,10 +44,10 @@ impl Engine {
                 if st.cands.is_empty() {
                     (Vec::new(), None, 0, 0, 0, 0)
                 } else {
-                    let first = st.sel / PAGE_SIZE * PAGE_SIZE;
-                    let end = (first + PAGE_SIZE).min(st.cands.len());
-                    let list = st.cands[first..end].iter().map(|c| c.text.clone()).collect();
-                    (list, Some(st.sel - first), 0, first as u32, st.cands.len() as u32, st.cand_vertical as u32)
+                    let (first, shown) = st.visible();
+                    let list = st.cands[first..first + shown].iter().map(|c| c.text.clone()).collect();
+                    let columns = if st.grid_top.is_some() { PAGE_SIZE as u32 } else { 0 };
+                    (list, Some(st.sel - first), columns, first as u32, st.cands.len() as u32, st.cand_vertical as u32)
                 }
             }
         };
@@ -67,6 +66,8 @@ impl Engine {
             english_run_utf16_len: 0,
             active_span_utf16_start,
             active_span_utf16_len,
+            letters: false,
+            full_width: self.full_width,
         }
     }
 
@@ -93,6 +94,7 @@ impl Engine {
             st.prefix_words.clear();
             st.cands.clear();
             st.sel = 0;
+            st.grid_top = None;
             st.cand_vertical = false;
             st.cand_ms = false;
         } else {
@@ -128,8 +130,8 @@ impl Engine {
             return (false, String::new());
         }
 
-        // Key scheme 1 rule 1m: Ctrl+<symbol> and Ctrl+Shift+<symbol> full-width punctuation; under key scheme 0 with `ctrl_punct` too.
-        if (ms || self.ctrl_punct)
+        // Key scheme 1 rule 1m: Ctrl+<symbol> and Ctrl+Shift+<symbol> full-width punctuation (`ctrl_punct_on`).
+        if self.ctrl_punct_on(ms)
             && is_char
             && let Some(p) = ms_ctrl_punct_of(k.ch, m)
         {
@@ -187,16 +189,12 @@ impl Engine {
             if !(m == 0 && st.cand_vertical && !st.cands.is_empty()) {
                 return (false, String::new());
             }
-            if k.kind == KeyKind::PageUp {
-                st.sel = (st.sel / PAGE_SIZE * PAGE_SIZE).saturating_sub(PAGE_SIZE);
-            } else {
-                pinyin_next_page(st);
-            }
+            st.turn_page(k.kind == KeyKind::PageDown);
             return eaten;
         }
 
-        // Key scheme 1 rule 1m: Ctrl+<symbol> and Ctrl+Shift+<symbol> commit best sentence + full-width mark; under key scheme 0 with `ctrl_punct` too.
-        if (ms || self.ctrl_punct)
+        // Key scheme 1 rule 1m: Ctrl+<symbol> and Ctrl+Shift+<symbol> commit best sentence + full-width mark (`ctrl_punct_on`).
+        if self.ctrl_punct_on(ms)
             && is_char
             && !self.ascii
             && let Some(p) = ms_ctrl_punct_of(k.ch, m)
@@ -277,14 +275,16 @@ impl Engine {
                     let i = st.sel / PAGE_SIZE * PAGE_SIZE + (k.ch as usize - '1' as usize);
                     return self.pinyin_pick(st, i).unwrap_or(eaten);
                 }
-                '-' => {
-                    st.sel = (st.sel / PAGE_SIZE * PAGE_SIZE).saturating_sub(PAGE_SIZE);
+                '-' | '=' => {
+                    st.turn_page(k.ch == '=');
                     return eaten;
                 }
-                '=' => {
-                    pinyin_next_page(st);
+                ']' if st.grid_top.is_some() => {
+                    st.turn_page(true);
                     return eaten;
                 }
+                ']' if st.expand(self.ascii) => return eaten,
+                '[' if st.grid_top.take().is_some() => return eaten,
                 _ => {}
             }
         }
@@ -346,16 +346,34 @@ impl Engine {
                 eaten
             }
             KeyKind::Esc => {
-                self.pinyin_done(st);
+                if st.grid_top.take().is_none() {
+                    self.pinyin_done(st);
+                }
                 eaten
             }
+            KeyKind::Up if m == 0 && st.grid_top.is_some() => {
+                if st.sel < PAGE_SIZE {
+                    st.grid_top = None;
+                } else {
+                    st.select(st.sel - PAGE_SIZE);
+                }
+                eaten
+            }
+            KeyKind::Down if m == 0 && st.grid_top.is_some() => {
+                let last = st.cands.len() - 1;
+                if st.sel / PAGE_SIZE < last / PAGE_SIZE {
+                    st.select((st.sel + PAGE_SIZE).min(last));
+                }
+                eaten
+            }
+            KeyKind::Down if m == 0 && st.expand(self.ascii) => eaten,
             KeyKind::Left | KeyKind::Up if m == 0 => {
-                st.sel = st.sel.saturating_sub(1);
+                st.select(st.sel.saturating_sub(1));
                 eaten
             }
             KeyKind::Right | KeyKind::Down if m == 0 => {
                 if st.sel + 1 < st.cands.len() {
-                    st.sel += 1;
+                    st.select(st.sel + 1);
                 }
                 eaten
             }

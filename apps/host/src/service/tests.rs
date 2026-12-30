@@ -43,7 +43,7 @@ fn key_enter() -> Key {
 fn send_key(svc: &InputService, conn: u64, ctx: u64, key: Key, auth: &ConnAuth) -> proto::Out {
     match svc.handle(
         conn,
-        ClientMsg::Key { ctx, shown_snap: 0, key, allow_learning: false, left_context: vec![] },
+        ClientMsg::Key { ctx, shown_snap: 0, key, allow_learning: false, full_width: false, left_context: vec![] },
         auth,
     ) {
         Some(ServerMsg::Out(o)) => o,
@@ -104,6 +104,16 @@ fn owner_isolation_and_drop_connection() {
 
     svc.handle(10, ClientMsg::Reset { ctx: 0 }, &auth);
     assert!(!send_key(&svc, 20, 2, ch('3'), &auth).preedit.is_empty());
+
+    // A keypad symbol goes into its sender's own composition only.
+    for (conn, ctx, takes_it) in [(10, 1, false), (20, 1, false), (20, 2, true)] {
+        let Some(ServerMsg::Out(o)) =
+            svc.handle(conn, ClientMsg::InsertSymbol { ctx, symbol: '☎', allow_learning: false }, &auth)
+        else {
+            panic!("expected ServerMsg::Out");
+        };
+        assert_eq!((!o.took_over, utf16_to_string(&o.preedit).ends_with('☎')), (takes_it, takes_it));
+    }
     svc.handle(20, ClientMsg::Reset { ctx: 0 }, &auth);
     assert!(send_key(&svc, 20, 2, key_enter(), &auth).commit.is_empty());
     svc.drop_connection(20);
@@ -231,33 +241,92 @@ fn clear_learning_respects_auth_gate() {
 fn idle_keys_match_the_core() {
     use bopomola_engine::api::KeyContext;
     use bopomola_engine::engine::ResetMode;
-    use bopomola_mini_tip::keys::{Mods, map_key, may_eat};
+    use bopomola_mini_tip::keys::{Mods, map_key, may_eat, shell_types};
 
     let cx = KeyContext { left_context: None, allow_learning: false };
     for layout in 0..=3 {
         let base_settings = Settings { layout, prediction: false, rerank: false, ..Settings::default() };
-        let (build, initial_live, _) =
-            config::map_settings(&base_settings, ShuangpinScheme::builtin_microsoft(), Profile::Formal, 0, 0, 0);
+        let (build, initial_live, _) = config::map_settings(
+            &base_settings,
+            ShuangpinScheme::builtin_microsoft(),
+            Arc::default(),
+            Profile::Formal,
+            0,
+            0,
+            0,
+        );
         let mut engine = Engine::from_assets(&shared_assets(), &build, &initial_live).unwrap();
-        for key_scheme in 0..=1 {
-            let settings = Settings { key_scheme, ..base_settings.clone() };
-            let (_, live, cfg) =
-                config::map_settings(&settings, ShuangpinScheme::builtin_microsoft(), Profile::Formal, 0, 0, 0);
+        // Ctrl marks, Shift marks, backtick, mark table, half-width marks.
+        let variants = [
+            (0, 0, 0, 0, false),
+            (1, 1, 1, 0, true),
+            (2, 1, 2, 1, false),
+            (2, 0, 1, 1, true),
+            (0, 1, 2, 1, true),
+            (2, 1, 3, 0, false),
+            (2, 1, 1, 0, true),
+        ];
+        for (key_scheme, keys) in (0..=1).flat_map(|scheme| variants.map(|v| (scheme, v))) {
+            let (ctrl_punct, shift_punct, backtick_key, punct_layout, half_punct) = keys;
+            let settings = Settings {
+                key_scheme,
+                ctrl_punct,
+                shift_punct,
+                backtick_key,
+                punct_layout,
+                half_punct,
+                half_punct_mask: bopomola_config::HALF_PUNCT_ALL_MASK,
+                ..base_settings.clone()
+            };
+            let (_, live, cfg) = config::map_settings(
+                &settings,
+                ShuangpinScheme::builtin_microsoft(),
+                Arc::default(),
+                Profile::Formal,
+                0,
+                0,
+                0,
+            );
             engine.apply(&live).unwrap();
-            for mask in 0..8 {
+            for (full_width, mask) in [false, true].into_iter().flat_map(|on| (0..8).map(move |m| (on, m))) {
+                engine.set_full_width(full_width);
                 let mods = Mods { shift: mask & 1 != 0, ctrl: mask & 2 != 0, caps: mask & 4 != 0, ..Mods::default() };
                 for vk in 0..=255 {
                     let Some(key) = map_key(vk, mods, false) else { continue };
+                    if shell_types(&cfg, vk, mods, full_width, || false) {
+                        continue;
+                    }
                     let out = engine.handle_key(super::to_core_key(key).unwrap(), &cx).unwrap();
                     assert_eq!(
                         may_eat(&cfg, false, false, key),
                         out.handled,
-                        "idle: layout={layout}, scheme={key_scheme}, mask={mask}, vk={vk}"
+                        "idle: layout={layout}, scheme={key_scheme}, keys={keys:?}, full={full_width}, mask={mask}, vk={vk}"
                     );
                     if out.handled {
                         engine.reset(ResetMode::Discard);
                     }
                 }
+            }
+            engine.set_full_width(false);
+            if key_scheme == 1 && layout <= 1 {
+                let none = Mods::default();
+                let mut types_comma = |keys: &[(u32, Mods)]| {
+                    engine.reset(ResetMode::Discard);
+                    let shown = keys.iter().map(|&(vk, mods)| {
+                        let key = super::to_core_key(map_key(vk, mods, false).unwrap()).unwrap();
+                        engine.handle_key(key, &cx).unwrap().preedit
+                    });
+                    shown.last().unwrap() == "，"
+                };
+                let direct = types_comma(&[(0xBC, Mods { ctrl: true, ..none })])
+                    || types_comma(&[(0xBC, Mods { shift: true, ..none })]);
+                assert!(direct || types_comma(&[(0xC0, none), (0xBC, none)]), "layout={layout}, keys={keys:?}");
+                assert_eq!(
+                    settings.full_marks_unreachable(),
+                    !direct && matches!(backtick_key, 1 | 3),
+                    "the backtick leads only when no other key types a full-width comma: layout={layout}, keys={keys:?}"
+                );
+                engine.reset(ResetMode::Discard);
             }
         }
     }
@@ -267,7 +336,7 @@ fn idle_keys_match_the_core() {
 fn poll_dispatches_prediction_after_rerank_and_replays_until_ack() {
     let settings = Settings::default();
     let (build, live, _) =
-        config::map_settings(&settings, ShuangpinScheme::builtin_microsoft(), Profile::Formal, 0, 0, 0);
+        config::map_settings(&settings, ShuangpinScheme::builtin_microsoft(), Arc::default(), Profile::Formal, 0, 0, 0);
     let mut reference = Engine::from_assets(&shared_assets(), &build, &live).unwrap();
     let (mut svc, store) = make_service(settings);
     let wait = Duration::from_secs(30);
@@ -328,25 +397,27 @@ fn poll_dispatches_prediction_after_rerank_and_replays_until_ack() {
     assert!(preview.candidates == out.candidates);
 }
 
+fn type_until_reranked(svc: &InputService, keys: &str) -> (proto::Out, u64, proto::Out) {
+    let auth = ConnAuth::default();
+    let me = Owner { conn: 1, ctx: 1 };
+    let mut initial = None;
+    for c in keys.chars() {
+        initial = Some(send_key(svc, 1, 1, ch(c), &auth));
+    }
+    let initial = initial.unwrap();
+    assert!(initial.pending);
+    assert!(!svc.rerank_worker.wait_until_ready(me, Duration::from_secs(30)));
+    let PollResult::Snapshot { snap, out } = svc.handle_poll(me, 0).what else { panic!("missing rerank") };
+    assert!(initial.candidates[0] != out.candidates[0]);
+    (initial, snap, out)
+}
+
 #[test]
 fn manual_selection_uses_the_presented_candidate_order() {
     let auth = ConnAuth::default();
-    let me = Owner { conn: 1, ctx: 1 };
     for (layout, keys, key, index) in [(3, "changxuan", ch('2'), 1), (2, "ihxr", Key { kind: 16, ..ch('1') }, 0)] {
         let (svc, _) = make_service(Settings { layout, ..Settings::default() });
-        let rerank = || {
-            let mut input = keys.chars();
-            let last = input.next_back().unwrap();
-            for c in input {
-                send_key(&svc, 1, 1, ch(c), &auth);
-            }
-            let initial = send_key(&svc, 1, 1, ch(last), &auth);
-            assert!(initial.pending);
-            assert!(!svc.rerank_worker.wait_until_ready(me, Duration::from_secs(30)));
-            let PollResult::Snapshot { snap, out } = svc.handle_poll(me, 0).what else { panic!("missing rerank") };
-            assert!(initial.candidates[0] != out.candidates[0]);
-            (initial, snap, out)
-        };
+        let rerank = || type_until_reranked(&svc, keys);
         for presented in [false, true] {
             for mouse in [false, true] {
                 let (initial, snap, ranked) = rerank();
@@ -356,7 +427,14 @@ fn manual_selection_uses_the_presented_candidate_order() {
                 let msg = if mouse {
                     ClientMsg::Pick { ctx: 1, shown_snap, index: index as u32, allow_learning: false }
                 } else {
-                    ClientMsg::Key { ctx: 1, shown_snap, key, allow_learning: false, left_context: vec![] }
+                    ClientMsg::Key {
+                        ctx: 1,
+                        shown_snap,
+                        key,
+                        allow_learning: false,
+                        full_width: false,
+                        left_context: vec![],
+                    }
                 };
                 let Some(ServerMsg::Out(picked)) = svc.handle(1, msg, &auth) else { panic!("missing pick") };
                 assert!(picked.commit == visible.candidates[index] && picked.preedit.is_empty());
@@ -387,6 +465,30 @@ fn manual_selection_uses_the_presented_candidate_order() {
         let automatic = send_key(&svc, 1, 1, Key { kind: 2, ch: 0, modifiers: 0 }, &auth);
         assert!(automatic.commit == ranked.candidates[0] && automatic.preedit.is_empty());
     }
+    let (svc, _) = make_service(Settings { layout: 3, candidate_vertical: false, ..Settings::default() });
+    for expand in [Key { kind: 10, ch: 0, modifiers: 0 }, ch(']')] {
+        let (initial, _, _) = type_until_reranked(&svc, "changxuan");
+        let grid = send_key(&svc, 1, 1, expand, &auth);
+        assert!(grid.candidate_columns == 9 && grid.candidates[..9] == initial.candidates);
+        send_key(&svc, 1, 1, Key { kind: 6, ch: 0, modifiers: 0 }, &auth);
+        send_key(&svc, 1, 1, Key { kind: 6, ch: 0, modifiers: 0 }, &auth);
+    }
+}
+
+#[test]
+fn long_sentence_candidate_is_shortened_for_display_only() {
+    let settings = Settings { layout: 2, key_scheme: 0, rerank: false, ..Settings::default() };
+    let (svc, _) = make_service(settings);
+    let auth = ConnAuth::default();
+    let mut shown = Vec::new();
+    for c in "nihk".repeat(33).chars() {
+        let out = send_key(&svc, 1, 1, ch(c), &auth);
+        assert!(proto::out_ok(&out));
+        shown = out.candidates.into_iter().next().unwrap_or_default();
+    }
+    let committed = send_key(&svc, 1, 1, Key { kind: 2, ch: 0, modifiers: 0 }, &auth).commit;
+    assert_eq!(committed.len(), 66);
+    assert_eq!(utf16_to_string(&shown), format!("{}…", utf16_to_string(&committed[..63])));
 }
 
 #[test]
@@ -424,6 +526,7 @@ fn send_key_ctx(svc: &InputService, conn: u64, ctx: u64, key: Key, left_context:
             shown_snap: 0,
             key,
             allow_learning: false,
+            full_width: false,
             left_context: left_context.encode_utf16().collect(),
         },
         auth,
@@ -559,7 +662,7 @@ fn learning_key(svc: &InputService, key: Key, left_context: &str) -> proto::Out 
     let left_context = left_context.encode_utf16().collect();
     match svc.handle(
         1,
-        ClientMsg::Key { ctx: 1, shown_snap: 0, key, allow_learning: true, left_context },
+        ClientMsg::Key { ctx: 1, shown_snap: 0, key, allow_learning: true, full_width: false, left_context },
         &ConnAuth::default(),
     ) {
         Some(ServerMsg::Out(o)) => o,
@@ -664,7 +767,7 @@ fn asset_mode_and_backend_wait_for_a_host_restart() {
 fn background_job() -> BackgroundJob {
     let settings = Settings { rerank: true, ..Settings::default() };
     let scheme = ShuangpinScheme::builtin_microsoft();
-    let (build, live, _) = config::map_settings(&settings, scheme, Profile::Formal, 0, 0, 0);
+    let (build, live, _) = config::map_settings(&settings, scheme, Arc::default(), Profile::Formal, 0, 0, 0);
     let mut engine = Engine::from_assets(&shared_assets(), &build, &live).expect("engine");
     for c in "su3cl3".chars() {
         let _ = engine.key(CoreKey::ch(c, 0)).expect("type key");

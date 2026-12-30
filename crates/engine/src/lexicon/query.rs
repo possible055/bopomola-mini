@@ -32,9 +32,10 @@ impl Lexicon {
 
     /// The rerank-protect rows (`data/lexicon/rerank-protect.tsv`, docs/spec/lexicon-and-packs.md §2.12) join the set `manual()` returns,
     /// so the rerank mask (`tinylm::manual_mask`) protects them like the manual words; no score and no entry changes, and a base word is
-    /// allowed. Rows are `word<TAB>reading<TAB>note` with the syllables space-separated; `#` lines and blank lines are skipped. A row that is
-    /// not three fields, not all Han characters, not one character per syllable, or whose (reading, word) is in no layer of this lexicon is
-    /// an error naming the line: a mistyped protect word must not quietly protect nothing.
+    /// allowed. Rows are `word<TAB>reading<TAB>note` with the syllables space-separated, and `<TAB>whole` behind it for a word protected only
+    /// when it is typed alone; `#` lines and blank lines are skipped. A row with other fields, not all Han characters, not one character per
+    /// syllable, or whose (reading, word) is in no layer of this lexicon is an error naming the line: a mistyped protect word must not
+    /// quietly protect nothing.
     pub fn with_protected(mut self, text: &str) -> Result<Lexicon, String> {
         let mut rows = Vec::new();
         for (i, l) in text.lines().enumerate() {
@@ -43,7 +44,11 @@ impl Lexicon {
             }
             let n = i + 1;
             let f: Vec<&str> = l.split('\t').collect();
-            let [w, reading, _] = f[..] else { return Err(format!("line {n}: expected word<TAB>reading<TAB>note")) };
+            let (w, reading, whole) = match f[..] {
+                [w, reading, _] => (w, reading, false),
+                [w, reading, _, "whole"] => (w, reading, true),
+                _ => return Err(format!("line {n}: expected word<TAB>reading<TAB>note[<TAB>whole]")),
+            };
             let syls: Syls = reading.split(' ').filter(|s| !s.is_empty()).map(String::from).collect();
             if w.is_empty() || !w.chars().all(learn::is_han) {
                 return Err(format!("line {n}: the word is not all Han characters"));
@@ -54,10 +59,12 @@ impl Lexicon {
             if !self.has(&syls, w) {
                 return Err(format!("line {n}: the lexicon has no entry for this word under this reading"));
             }
-            rows.push((w.to_string(), syls.join("-")));
+            rows.push((w.to_string(), syls.join("-"), whole));
         }
         let manual = Arc::make_mut(&mut self.manual);
-        rows.iter().for_each(|(w, r)| manual.push(w, r));
+        for (w, r, whole) in &rows {
+            if *whole { manual.push_whole(w, r) } else { manual.push(w, r) }
+        }
         Ok(self)
     }
 

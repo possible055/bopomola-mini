@@ -3,8 +3,10 @@ use super::state::{LmState, PathWord};
 use crate::assets::stretch_broken_curated;
 use crate::colloquial;
 use crate::engine::jobs::{
-    RerankJob, Stretch, Swap, pick_tentative_shown, pool_lists, sinit_b, sinit_swap, stretch_is_confident_noop, text_of,
+    RerankJob, Stretch, Swap, pick_tentative_shown, pool_lists, sinit_b, sinit_swap, stretch_is_confident_noop,
+    text_of, touches,
 };
+use crate::engine::user_words::{keeps, placed_of, used};
 use crate::engine::{Engine, EngineError, Layout};
 use crate::learn::{
     Level, NEWWORD_MIN, PUNCT_PREFIX, SENTINEL, context_key, english_of, fine_key, is_single, mid_key, newword_score,
@@ -12,10 +14,11 @@ use crate::learn::{
 };
 use crate::lm::{
     DecodedWord, End, Learn, Scored, Sinit, SinitLayer, decode_segment_fuzzy, decode_segment_fuzzy_cached, history,
-    rerank_pool,
+    rerank_pool_among,
 };
 use crate::tinylm::TOPK;
 use crate::{BEAM_S1, NoLearning, decode_beam};
+use std::borrow::Cow;
 
 impl Engine {
     /// Recompute the display string: free segments decoded top-1, fixed words in between.
@@ -79,14 +82,15 @@ impl Engine {
         // The clock (a libc time conversion) is read only when a record could use it.
         let today = if self.learning_read && !self.learner.is_empty() { self.today() } else { 0 };
         // docs/spec/learning.md §8.4: a fixed word the lexicon lacks is a new word picked in the window; once its record is
-        // gone (forgotten, cleared, or hidden by `set_learning_read(false)`) the span is unfixed and decoded again, never an error.
+        // gone (forgotten, cleared, or hidden by `set_learning_read(false)`) and it is no word of the user, the span is unfixed and decoded again, never an error.
         if self.fixed.iter().any(|f| f.end - f.start >= NEWWORD_MIN) {
-            let (syls, learner, lex, colloq) =
-                (&self.syls, self.learning_read.then_some(&self.learner), &self.lex, self.tone3);
+            let (syls, learner, user, lex, colloq) =
+                (&self.syls, self.learning_read.then_some(&self.learner), &self.user_words, &self.lex, self.tone3);
             self.fixed.retain(|f| {
                 let r = &syls[f.start..f.end];
                 syls[f.start].starts_with(PUNCT_PREFIX)
                     || learner.is_some_and(|l| l.new_word_day(r, &f.word).is_some())
+                    || user.has(r, &f.word)
                     || lex.has_with(r, &f.word, colloq)
             });
         }
@@ -99,6 +103,8 @@ impl Engine {
                 (0.0, 0.0)
             } else if let Some(x) = st.capped.best_lp_delta_with(r, &f.word, self.tone3) {
                 x
+            } else if let Some(lp) = self.user_lp(r, &f.word, today) {
+                (lp, 0.0)
             } else {
                 // A fixed new word scores S(w) of its record, below ACTIVE too (docs/spec/learning.md §8.4).
                 let w = self
@@ -139,6 +145,8 @@ impl Engine {
         let manual = self.lex.manual().clone();
         // docs/spec/semantic-rerank.md §3.1.1: the pool weight needs the decoder's term too.
         let pool_recur = self.recur_on && self.pool_recur_on;
+        let user = used(&self.user_words);
+        let decode_learner = if self.learning_read { &self.learner } else { &self.no_learner };
         let mut stretches = Vec::new();
         // docs/spec/decoder.md §6.6: the position table over the whole composition, sliced per stretch.
         let t3 = self.t3();
@@ -181,19 +189,21 @@ impl Engine {
                     }
                     _ => End::Eos,
                 };
-                let before = format!("{}{out}{}", self.left, if after_run { self.run.as_str() } else { "" });
-                let run_next = before_run.then(|| format!("{PUNCT_PREFIX}{}", self.run));
+                let before =
+                    format!("{}{out}{}", self.left, if after_run { self.run_shown() } else { Cow::Borrowed("") });
+                let run_next = before_run.then(|| format!("{PUNCT_PREFIX}{}", self.run_shown()));
                 let after = run_next.as_deref().or(self.syls.get(stop).map(String::as_str));
                 // docs/spec/learning.md §7.2 and §7.3: with a job the pool, its n-gram scores, the anchor and the display before the rerank are the decode that
                 // ignores rule 10 records (`Sinit::Off`); the lift only finds the learned path below. Without a job a rule 10 record has no effect (docs/spec/learning.md §7.6):
                 // the decode is `Sinit::Off` too.
-                let learn = (self.learning_read && !self.learner.is_empty()).then(|| Learn {
-                    learner: &self.learner,
+                let learn = (!decode_learner.is_empty() || user.is_some()).then_some(Learn {
+                    learner: decode_learner,
                     before: &before,
                     after,
                     today,
                     eps_global: self.eps_global,
                     sinit: Sinit::Off,
+                    user,
                 });
                 let tone3 = t3_on.map(|_| (&t3[start..stop], crate::tone3::DELTA_TONE3));
                 // docs/spec/decoder.md §4.7: the mixed words that may start this stretch (none behind an open run: it is no token yet).
@@ -250,11 +260,20 @@ impl Engine {
                 let mut best = decode(&mut self.zhuyin_caches, learn.as_ref())?;
                 let eligible = jobs && best.len() >= 2;
                 // docs/spec/decoder.md §6.5: the pool is the first TOPK paths with no fuzzy word; none when the n-gram first has one.
-                let pool = if eligible { rerank_pool(&best, TOPK) } else { None };
+                let own = if eligible && user.is_some() {
+                    self.own_words(placed_of(&best[0].1), &self.syls[start..stop])
+                } else {
+                    Vec::new()
+                };
+                let pool = if eligible {
+                    rerank_pool_among(&best, TOPK, |i| keeps(&own, || placed_of(&best[i].1)))
+                } else {
+                    None
+                };
                 self.fuzzy_skips += usize::from(eligible && pool.is_none());
                 // A pool of fewer than 2 paths has nothing to choose among: no job, and not the guard's doing, so it is not counted.
                 let pool = pool.filter(|p| p.len() >= 2);
-                let guarded = pool.is_some() && self.learn_guard && self.boosted(st, start, &best[0].1, &t3);
+                let guarded = pool.is_some() && self.learn_guard && self.boosted(st, start, &best[0].1, &t3, today);
                 self.guard_skips += usize::from(guarded);
                 let pool = pool.filter(|_| !guarded);
                 // docs/spec/learning.md §7.3 and §7.4: the learned sentence-start characters of the stretch, and the pool with a learned path in it.
@@ -267,7 +286,8 @@ impl Engine {
                 if let (Some(pool), Some(ln), false) = (pool.as_mut(), learn.as_ref(), sinit_chars.is_empty()) {
                     self.sinit.stretches += 1;
                     let lift = Learn { sinit: Sinit::Lift, ..*ln };
-                    let lifted = decode(&mut self.lift_caches, Some(&lift))?;
+                    let mut lifted = decode(&mut self.lift_caches, Some(&lift))?;
+                    lifted.retain(|p| keeps(&own, || placed_of(&p.1)));
                     match sinit_swap(&mut best, &lifted, pool, &sinit_chars) {
                         Swap::Missing => self.sinit.missing += 1,
                         Swap::In => self.sinit.swaps += 1,
@@ -303,7 +323,7 @@ impl Engine {
                     }
                     let mut gap_text = out[job_end..].to_string();
                     if let Some(o) = cut_out.filter(|&o| o >= job_end) {
-                        gap_text.insert_str(o - job_end, &self.run); // the model sees the run between the Chinese on its two sides
+                        gap_text.insert_str(o - job_end, &self.run_shown()); // the model sees the run between the Chinese on its two sides
                     }
                     // The decoder's order (the pool after `sinit_swap`): the mask with the decoder's first path as the base, each path's pool weight,
                     // and the order they give (docs/spec/decoder.md §7, docs/spec/semantic-rerank.md §3.1.1).
@@ -318,11 +338,15 @@ impl Engine {
                             fuzzy,
                         )
                     };
+                    let alone = !after_run
+                        && !before_run
+                        && !touches(out.trim_end().chars().last())
+                        && !self.touched_behind(stop, gap);
                     let (masked, bonus, order) = pool_lists(
                         &cands,
                         &ng,
                         used,
-                        &manual,
+                        (&manual, alone),
                         pool_recur.then_some(&self.recur),
                         taken.as_ref().map(|t| t.0.as_str()),
                     );
@@ -436,7 +460,7 @@ impl Engine {
                 colloquial,
                 level: self.rerank_level,
                 eps_sinit: self.eps_sinit,
-                external_left_bytes: left.len().saturating_sub(self.left_committed_bytes),
+                external_left_bytes: left.len(),
                 left,
                 stretches,
                 pending,
@@ -444,6 +468,39 @@ impl Engine {
             self.hold(held);
         }
         Ok(())
+    }
+
+    /// Whether the text behind the units up to `to`, the fixed words from `next` on, makes them part of a sentence.
+    fn touched_behind(&self, mut to: usize, next: usize) -> bool {
+        for f in &self.fixed[next..] {
+            if f.start != to {
+                return true;
+            }
+            match f.word.trim_start().chars().next() {
+                None => to = f.end,
+                first => return touches(first),
+            }
+        }
+        to < self.syls.len()
+    }
+
+    /// Whether the English run that just opened changes how the units decode: it stands in front of some, or behind a word that was protected
+    /// because it stood alone.
+    pub(in crate::engine) fn run_divides(&self) -> bool {
+        if self.cursor < self.syls.len() {
+            return true;
+        }
+        let Some(&(from, to)) = self.free.last() else { return false };
+        let (mut left, mut words) = (to - from, Vec::new());
+        for w in self.path.iter().rev().take_while(|_| to == self.syls.len()) {
+            if left == 0 {
+                break;
+            }
+            left = left.saturating_sub(w.syllables);
+            words.push(w.word.as_str());
+        }
+        words.reverse();
+        self.lex.manual().has_whole_word(&words.concat())
     }
 
     /// SINIT (docs/spec/learning.md §7.3, §7.4): the sentence-start single characters the learner holds for the stretch
@@ -505,8 +562,9 @@ impl Engine {
         from: usize,
         words: &[DecodedWord],
         t3: &[crate::tone3::Pos],
+        today: i64,
     ) -> bool {
-        if !self.learning_read || self.learner.is_empty() {
+        if self.decode_learner().is_empty() && self.user_words.is_empty() {
             return false;
         }
         let mut at = from;
@@ -529,10 +587,12 @@ impl Engine {
             // `rerank_pool`.)
             // A word the capped lexicon lacks under its reading is a learned new word (docs/spec/learning.md §8.4): taught, so boosted.
             let sandhi = |s: &[String]| self.lex.tone3_reading(s, t3.get(at - n..at).unwrap_or(&[]), w.as_str());
-            span.is_none_or(|s| {
-                let s = sandhi(s).unwrap_or_else(|| s.to_vec());
+            // A word of the user is no more taught than a lexicon word: the pool keeps it without the guard.
+            span.is_none_or(|typed| {
+                let s = sandhi(typed).unwrap_or_else(|| typed.to_vec());
+                let row = st.capped.best_lp_with(&s, w.as_str(), self.tone3);
                 !s.iter().any(|x| !self.lex.has_syllable(x))
-                    && st.capped.best_lp_with(&s, w.as_str(), self.tone3).is_none_or(|best| lp > best)
+                    && self.untaught_lp(typed, w.as_str(), row, today).is_none_or(|best| lp > best)
             })
         })
     }

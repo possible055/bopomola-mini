@@ -68,6 +68,7 @@ impl<'a> FlypyCompEnv<'a> {
             n + 1,
             self.scfg0.learner.map(|x| x.0),
             &[],
+            &self.user.map_or_else(Vec::new, |u| u.with_tail(segs, tail_key, self.tl, self.fkb)),
             0,
             crate::fuzzy::DELTA_SOUND,
             self.colloq,
@@ -123,6 +124,7 @@ impl<'a> FlypyCompEnv<'a> {
             tail_segs.len() + 1,
             self.scfg0.learner.map(|x| x.0),
             &[],
+            &self.user.map_or_else(Vec::new, |u| u.with_tail(tail_segs, tail_key, self.tl, self.fkb)),
             0,
             crate::fuzzy::DELTA_SOUND,
             self.colloq,
@@ -330,6 +332,34 @@ impl<'a> FlypyCompEnv<'a> {
         }
     }
 
+    /// The longer words of the user that start with what was typed.
+    pub(super) fn collect_user_words(
+        &self,
+        segs: &[crate::flypy::FlySeg],
+        tail_key: Option<char>,
+        map: &mut HashMap<String, crate::flypy::FlypyCompletion>,
+    ) {
+        for t in self.user.map_or_else(Vec::new, |u| u.longer(segs, tail_key, self.tl, self.fkb)) {
+            let ts = match self.lexicon_entry(t.reading, t.word) {
+                Some((p, range)) => self.score_lex_entry(p, t.reading.to_vec(), range).0,
+                None => self.score_user_word(&t),
+            };
+            self.upsert(
+                map,
+                crate::flypy::FlypyCompletion {
+                    word: t.word.to_string(),
+                    span_len: t.reading.len(),
+                    reading: t.reading.to_vec(),
+                    score: ts.score,
+                    learned_weight: ts.learned_weight,
+                    learned_new: false,
+                    exact_trailing: false,
+                    is_lexicon_word: true,
+                },
+            );
+        }
+    }
+
     pub(super) fn recall_learned(
         &self,
         segs: &[crate::flypy::FlySeg],
@@ -381,28 +411,23 @@ impl<'a> FlypyCompEnv<'a> {
                 continue;
             }
             let exact_tr = trailing_key.is_some() && r.reading.len() == n + 1;
-            let main_range = self.base.find(&self.base.ids(&r.reading)).map(|rid| self.base.range(rid));
-            let colloq_range = self.base.colloq_range(&r.reading).filter(|_| self.colloq);
-            let mut inserted = false;
-            for range in main_range.into_iter().chain(colloq_range) {
-                if let Some(p) = range.clone().find(|&p| self.capped.word_of(&self.capped.cent(p)) == r.word) {
-                    let (ts, _) = self.score_lex_entry(p, r.reading.clone(), range);
-                    self.upsert(
-                        map,
-                        crate::flypy::FlypyCompletion {
-                            word: r.word.clone(),
-                            span_len: r.reading.len(),
-                            reading: r.reading.clone(),
-                            score: ts.score,
-                            learned_weight: lw,
-                            learned_new: false,
-                            exact_trailing: exact_tr,
-                            is_lexicon_word: true,
-                        },
-                    );
-                    inserted = true;
-                    break;
-                }
+            let entry = self.lexicon_entry(&r.reading, &r.word);
+            let mut inserted = entry.is_some();
+            if let Some((p, range)) = entry {
+                let (ts, _) = self.score_lex_entry(p, r.reading.clone(), range);
+                self.upsert(
+                    map,
+                    crate::flypy::FlypyCompletion {
+                        word: r.word.clone(),
+                        span_len: r.reading.len(),
+                        reading: r.reading.clone(),
+                        score: ts.score,
+                        learned_weight: lw,
+                        learned_new: false,
+                        exact_trailing: exact_tr,
+                        is_lexicon_word: true,
+                    },
+                );
             }
             if !inserted
                 && r.word.starts_with(&self.decoded_text)

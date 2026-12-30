@@ -22,12 +22,12 @@ use windows::Win32::UI::WindowsAndMessaging::KillTimer;
 #[cfg(test)]
 use connection::{
     ClientPort, ConnState, Step, ZeroU16, config_for_shift_tap_with, menu_action_conn, menu_action_with_prev_conn,
-    poll_conn, poll_snapshot_allowed, refresh_live_config_conn,
+    poll_conn, poll_snapshot_allowed, refresh_config_conn, refresh_live_config_conn,
 };
 #[cfg(not(test))]
 use connection::{
     ClientPort, ConnState, Step, ZeroU16, config_for_shift_tap_with, menu_action_with_prev_conn, poll_conn,
-    refresh_live_config_conn,
+    refresh_config_conn, refresh_live_config_conn,
 };
 use pending::{
     KeyAttempt, escape_pending_key_conn, key_attempt_conn, peek_pending_key_conn, reap_pending_key_conn,
@@ -38,7 +38,7 @@ use transport::{BREAKER_UNTIL, TIMEOUTS, connect, connect_existing, failed, hand
 #[cfg(not(test))]
 use transport::{TIMEOUTS, connect, connect_existing, failed, me, refused};
 
-pub(crate) use connection::{REPLY, REPLY_MS};
+pub(crate) use connection::{PENDING_KEY_TIMEOUT_MS, REPLY, REPLY_MS};
 pub use pending::{PeekFrameStatus, PeekPending, ReapResult, Reply, classify_peek_bytes};
 pub use transport::{
     allow_learning_process, allows_left_context, attempted, blocked, may_connect, may_menu_action, now_ms,
@@ -160,7 +160,7 @@ impl Link {
 /// or `false` if the stream was cut / malformed / broken and the connection must close.
 fn get_config_on(link: &mut Link) -> bool {
     let (core, mut port) = WinPort::for_link(link);
-    core.get_config_on(&mut port)
+    refresh_config_conn(core, &mut port)
 }
 
 /// Sends `T_MENU_ACTION` on `link` with `REPLY_MS` deadline: 0-byte timeout keeps the connection and never trips
@@ -246,13 +246,29 @@ fn call_action(message: impl FnOnce(&ConnState) -> ClientMsg) -> Option<Out> {
 #[cfg(test)]
 fn call(link: &mut Link, ctx: u64, k: Key, allow_learning: bool, left_context: &[u16]) -> Result<(Out, bool), Step> {
     let shown_snap = link.core.shown_snap(ctx);
-    call_msg(link, ClientMsg::Key { ctx, shown_snap, key: k, allow_learning, left_context: left_context.to_vec() })
+    call_msg(
+        link,
+        ClientMsg::Key {
+            ctx,
+            shown_snap,
+            key: k,
+            allow_learning,
+            full_width: false,
+            left_context: left_context.to_vec(),
+        },
+    )
 }
 
 /// Mouse pick of candidate/prediction index `index` for `ctx`; never reconnects on pipe failure.
 pub fn pick(ctx: u64, index: u32, allow_learning: bool) -> Option<Out> {
     let allow_learning = allow_learning && allow_learning_process();
     call_action(|core| ClientMsg::Pick { ctx, shown_snap: core.shown_snap(ctx), index, allow_learning })
+}
+
+/// Puts a symbol of the punctuation keypad into the composition of `ctx`; never reconnects on pipe failure.
+pub fn insert_symbol(ctx: u64, symbol: char, allow_learning: bool) -> Option<Out> {
+    let allow_learning = allow_learning && allow_learning_process();
+    call_action(|_| ClientMsg::InsertSymbol { ctx, symbol, allow_learning })
 }
 
 /// Candidate page turn (`delta` in {-1, +1}) for `ctx`; rejects out-of-range deltas locally.
@@ -268,7 +284,7 @@ pub fn page(ctx: u64, delta: i8) -> Option<Out> {
 /// `allow_learning`: per-key InputScope verdict, further narrowed by the cached password-manager process gate (`me.allow_learning_process`).
 /// `left_context` is never cached and is zeroed on return.
 #[cfg(windows)]
-pub fn key(ctx: u64, k: Key, composing: bool, allow_learning: bool, left_context: Vec<u16>) -> Reply {
+pub fn key(ctx: u64, k: Key, composing: bool, allow_learning: bool, full_width: bool, left_context: Vec<u16>) -> Reply {
     let left_context = ZeroU16(left_context);
     if blocked() {
         return Reply::Pass;
@@ -284,7 +300,17 @@ pub fn key(ctx: u64, k: Key, composing: bool, allow_learning: bool, left_context
             let Some(link) = slot.as_mut() else { return Reply::Pass };
             let (attempt, close) = {
                 let (core, mut port) = WinPort::for_link(link);
-                key_attempt_conn(core, &mut port, ctx, k, composing, effective_allow, &left_context.0, again)
+                key_attempt_conn(
+                    core,
+                    &mut port,
+                    ctx,
+                    k,
+                    composing,
+                    effective_allow,
+                    full_width,
+                    &left_context.0,
+                    again,
+                )
             };
             if close {
                 *slot = None;
@@ -336,6 +362,17 @@ pub fn escape_pending_key() {
         let Some(link) = slot.as_mut() else { return };
         if escape_pending_key_conn(&mut link.core) {
             *slot = None;
+        }
+    });
+}
+
+/// Gives up on the key in flight at `deadline_ms` at the latest.
+pub fn limit_pending_key(deadline_ms: u64) {
+    let _ = LINK.try_with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut()
+            && let Some(pk) = slot.as_mut().and_then(|link| link.core.pending_key.as_mut())
+        {
+            pk.deadline_ms = pk.deadline_ms.min(deadline_ms);
         }
     });
 }

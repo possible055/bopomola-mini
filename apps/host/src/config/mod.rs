@@ -1,16 +1,37 @@
 pub mod profile;
 pub mod shuangpin;
+pub mod user_words;
 
 use bopomola_config::Settings;
 use bopomola_engine::api::{
-    BuildConfig, CandidateConfig, EnglishConfig, KeyConfig, LiveConfig, PunctConfig, ToleranceConfig,
+    BacktickKey, BuildConfig, CandidateConfig, CtrlPunct, EnglishConfig, KeyConfig, LiveConfig, PunctConfig,
+    ToleranceConfig,
 };
 use bopomola_engine::engine::{AssetMode, Layout};
 use bopomola_engine::flypy::ShuangpinScheme;
 use bopomola_engine::lm::Profile;
 use bopomola_engine::tinylm::RerankLevel;
+use bopomola_engine::user_words::UserWords;
 use bopomola_protocol::{APP_CHAT_HIDDEN, ClientConfig};
+use bopomola_winutil::fs::{self, CallerSids};
+use std::path::Path;
 use std::sync::Arc;
+use windows::Win32::Foundation::GENERIC_READ;
+use windows::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL};
+
+/// Reads `1..=max_bytes` of a plain file of the user, whose folder the caller has pinned.
+fn read_user_file(path: &Path, sids: &CallerSids, max_bytes: usize) -> Option<Vec<u8>> {
+    let fh = fs::open_nolink(
+        path,
+        GENERIC_READ.0 | READ_CONTROL.0,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        false,
+    )?;
+    if !fs::file_is_plain_owned(fh.0, sids) {
+        return None;
+    }
+    fs::read_bounded(fh.0, max_bytes)
+}
 
 pub fn layout_of(v: u8) -> Layout {
     match v {
@@ -83,11 +104,12 @@ pub fn rerank_level_of(v: u8) -> RerankLevel {
     }
 }
 
-/// Projects `Settings` (+ resolved `shuangpin` scheme and current `profile`) into
+/// Projects `Settings` (+ resolved `shuangpin` scheme, `user_words` and current `profile`) into
 /// `(BuildConfig, LiveConfig, ClientConfig)`.
 pub fn map_settings(
     s: &Settings,
     shuangpin: Arc<ShuangpinScheme>,
+    user_words: Arc<UserWords>,
     profile: Profile,
     config_gen: u64,
     rerank_levels_mask: u8,
@@ -103,12 +125,25 @@ pub fn map_settings(
         keys: KeyConfig {
             key_scheme: u32::from(s.key_scheme.min(1)),
             space_behavior: u32::from(s.space_behavior.min(2)),
-            ctrl_punct: s.ctrl_punct,
+            ctrl_punct: match s.ctrl_punct {
+                0 => CtrlPunct::Scheme,
+                1 => CtrlPunct::FullWidth,
+                _ => CtrlPunct::Pass,
+            },
+            shift_punct_full: s.shift_punct == 1,
+            backtick: match s.backtick_in_force() {
+                0 => BacktickKey::Scheme,
+                1 => BacktickKey::Dot,
+                2 => BacktickKey::Leader,
+                _ => BacktickKey::Symbols,
+            },
+            shift_letter_unit: s.shift_letter == 1,
         },
         punct: PunctConfig { punct_layout: u32::from(punct_layout), half_punct_mask },
         candidates: CandidateConfig {
             vertical: s.candidate_vertical,
             forward: s.candidate_forward,
+            letters: s.selection_keys == 1,
             prediction: s.prediction,
             abbreviation: s.abbreviation,
         },
@@ -118,12 +153,14 @@ pub fn map_settings(
             key_order: s.english_key_order,
             overwrite: s.english_overwrite,
             raw_preedit: s.english_raw_preedit,
+            lower_first: s.english_lower_first,
         },
         tolerance: ToleranceConfig {
             fuzzy: s.fuzzy_flags & bopomola_config::FUZZY_ALL_MASK,
             tone3_sandhi: s.tone3_sandhi,
         },
         shuangpin,
+        user_words,
         rerank: s.rerank.then(|| rerank_level_of(s.rerank_level)),
         demote_sensitive: s.demote_sensitive,
         profile,
@@ -150,7 +187,8 @@ pub fn map_settings(
         loaded_packs_mask: 0,
         app_chat_state: APP_CHAT_HIDDEN,
         candidate_size: s.candidate_size.min(bopomola_config::CANDIDATE_SIZE_MAX),
-        ctrl_punct: s.ctrl_punct,
+        ctrl_punct: s.ctrl_punct.min(bopomola_config::CTRL_PUNCT_MAX),
+        shift_punct_full: s.shift_punct == 1,
         space_behavior: s.space_behavior.min(bopomola_config::SPACE_BEHAVIOR_MAX),
         simplified_output: s.simplified_output,
         mode_hint: s.mode_hint,

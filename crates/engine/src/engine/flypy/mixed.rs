@@ -65,7 +65,8 @@ impl Engine {
         }
         let start = self.flypy.confirmed.len();
         let (up_len, mixed_matches) = self.flypy_en_run_mixed_rows(&u, true);
-        let mut words = self.run_row_for(&u, start);
+        let shown = self.flypy.en_run_shown().into_owned();
+        let mut words = self.run_row_for(&u, &shown, start);
         if up_len == 0 || mixed_matches.is_empty() {
             return words;
         }
@@ -141,7 +142,7 @@ impl Engine {
 
     pub(in crate::engine) fn flypy_end_run(&mut self) {
         self.clear_pred();
-        let raw = std::mem::take(&mut self.flypy.en_run);
+        let raw = self.flypy.take_en_run_shown();
         let verbatim = std::mem::take(&mut self.flypy.en_run_ascii);
         if raw.is_empty() {
             return;
@@ -154,8 +155,15 @@ impl Engine {
         if self.flypy.en_run.len() == ENGLISH_RUN_MAX {
             self.flypy_end_run();
         }
+        self.flypy.en_run_lower = self.flypy.en_run_lower.filter(|&at| at < self.flypy.en_run.len());
         self.flypy.en_run.push(c);
         self.flypy.en_run_ascii |= self.ascii;
+    }
+
+    pub(in crate::engine) fn flypy_start_run(&mut self, upper: char) {
+        self.flypy_run_push(upper);
+        self.flypy.en_run_lower = (self.english_lower_first && !self.ascii).then(|| self.flypy.en_run.len() - 1);
+        self.pred_dirty = true;
     }
 
     pub(in crate::engine) fn flypy_restore_last_en_own(&mut self) {

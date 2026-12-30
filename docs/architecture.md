@@ -23,11 +23,14 @@ flowchart LR
   end
   SET["bopomola-mini-settings.exe"]
   REG[("HKCU Settings")]
+  WORDS[("user-words.tsv")]
   TIP <-->|"named pipe: keys, menu actions"| SVC
   SVC -->|"write menu-changed settings"| REG
   SET -->|"write settings"| REG
   REG -->|"change notification"| SVC
   SET <-->|"pipe: status, clear learning"| SVC
+  SET -->|"write custom words"| WORDS
+  WORDS -->|"read at startup and after changes"| SVC
 ```
 
 One resident host process runs per user logon session.
@@ -61,6 +64,8 @@ An unmodified `Space` on the first candidate of the unexpanded first page can st
 3. Changes to `BuildConfig` rebuild the engine; all other changes apply live.
 4. The TIP learns of a settings update from the next response and fetches the updated `ClientConfig`.
 
+Custom words use the same notification without a pipe message. Settings replaces `user-words.tsv`, then increments `UserWordsGen` in the registry. The host reads the file again only when that value has changed and applies the list through `LiveConfig`, without rebuilding the engine. If the host is not running, it reads the file at the next start. Changes made to the file outside Settings take effect at the next host start or the next edit in Settings.
+
 ### 2.4 Startup and Idle Behavior
 
 - At logon, the `HKLM` `Run` entry launches the host (`--resident --logon`, exiting with code 8 if the profile is not enabled). If the host is not running, a TIP inside a standard-privilege process starts it on demand; elevated, sandboxed, and packaged (MSIX) processes never launch it.
@@ -74,7 +79,7 @@ An unmodified `Space` on the first candidate of the unexpanded first page can st
 | Path | Responsibility |
 |---|---|
 | `crates/engine` | Core IME engine, language models, user learning, `shanjie-eval` (precompiled index builder and sentence-decoding evaluator), and `shanjie-bench` (CPU/ISA benchmark CLI, behind `bench-isa`) |
-| `crates/shuangpin` | Shuangpin scheme format and importer |
+| `crates/shuangpin` | Shuangpin scheme format and importer, syllable table, and custom word file format |
 | `crates/config` | Settings schema, range validation, and registry I/O |
 | `crates/protocol` | Host–client wire protocol and shared application identity |
 | `crates/winutil` | Shared pipe, token, and file-security helpers |
@@ -96,21 +101,21 @@ flowchart BT
 Build-only `winres` is omitted from the diagram.
 
 - `tip` does not depend on `engine` or `config`. All settings it needs arrive from the host via `ClientConfig`.
-- `settings` does not depend on `engine`. Importing Shuangpin schemes only requires `shuangpin`.
+- `settings` does not depend on `engine`. Importing Shuangpin schemes and editing custom words only require `shuangpin`.
 - Rust source files are limited to 1,000 lines, checked by `scripts/check-file-lines.ps1`.
 
 ## 4. Engine
 
 ### 4.1 Public Interface
 
-The host uses `crates/engine/src/api.rs` for construction, configuration, and request handling. It also uses `engine` types and methods directly for state, learning, and job management, plus `lm::Profile`, `flypy::ShuangpinScheme`, and `tinylm::{InferenceBackend, ActiveBackend, BackendFallback, RerankThreads, RerankLevel}`.
+The host uses `crates/engine/src/api.rs` for construction, configuration, and request handling. It also uses `engine` types and methods directly for state, learning, and job management, plus `lm::Profile`, `flypy::ShuangpinScheme`, `user_words::UserWords`, and `tinylm::{InferenceBackend, ActiveBackend, BackendFallback, RerankThreads, RerankLevel}`.
 
 | Type or Function | Purpose |
 |---|---|
 | `Assets` | Immutable lexicons and models; loaded once via `Assets::load_with_options` (or `Assets::load` for Rust/1T tools and tests) and reused across engine rebuilds |
 | `Assets::backend_status`, `rerank_threads` | Reports active inference backend, fallback reason (if any), and active rerank thread mode |
 | `BuildConfig` | Keyboard layout and enabled word packs |
-| `LiveConfig` | All other live-updatable engine settings |
+| `LiveConfig` | All other live-updatable engine settings, including the custom word list |
 | `KeyContext` | Per-keystroke left context before the caret and whether learning is permitted |
 | `Engine::from_assets` | Constructs an engine from `Assets` and both config structs |
 | `apply`, `apply_changes` | Applies full settings or only changed fields |
@@ -131,6 +136,7 @@ The host uses `crates/engine/src/api.rs` for construction, configuration, and re
 | `tinylm/` | Semantic reranking model, inference backends, dual-thread/cancellation runtime, and colloquial scoring term |
 | `predict/` | Prediction index, reusable query contexts/stamp pool, prediction queries, and digit-run disambiguation |
 | `learn/` | User selection learning and persistence |
+| `user_words.rs`, `engine/user_words.rs` | Custom word scores and matching, and their use in the composition, candidate window, and reranking |
 | `storage/` | Memory mapping, block cache, and SHA-256 |
 
 ### 4.3 Rerank Arithmetic, Backends, and Threading
@@ -155,9 +161,9 @@ The host uses `crates/engine/src/api.rs` for construction, configuration, and re
 - `InputService::handle` under `service/` processes all messages. Tests call it directly without named pipes.
 - All connections share a single engine instance, owned by `(connection, input field)`. When ownership switches, any prior composition is discarded.
 - `InputService` catches engine panics and internal errors, then resets the engine. Do not add separate recovery at individual call sites.
-- **Engine rebuilds:** Construct the new engine outside locks, swap it in only when no composition is active, and drop the old engine outside locks. Load learning data at swap time so selections learned while waiting are not lost. Custom Shuangpin schemes are cached across unrelated settings reloads (`Settings::affects_shuangpin`).
+- **Engine rebuilds:** Construct the new engine outside locks, swap it in only when no composition is active, and drop the old engine outside locks. Load learning data at swap time so selections learned while waiting are not lost. Custom Shuangpin schemes are cached across unrelated settings reloads (`Settings::affects_shuangpin`), and custom words are read again only when `UserWordsGen` changes.
 - The lock order is `rebuild_lock` → `slot` → `config`. Do not hold `slot` and `config` at the same time.
-- Asset or service initialization failures attempt to write Windows Application event 5 (source `BopoMolaMini`) with only the stage and error category, then exit with code 5. Worker creation failures, failed menu writes, unreadable Simplified conversion tables, and settings-reload/engine-rebuild profile failures use event 6. The host does not advertise Simplified output without a loaded table. Optional [performance tracing](security.md#memory-and-diagnostics) is independent of this event.
+- Asset or service initialization failures attempt to write Windows Application event 5 (source `BopoMolaMini`) with only the stage and error category, then exit with code 5. Worker creation failures, failed menu writes, unreadable Simplified conversion tables, unusable custom word files, and settings-reload/engine-rebuild profile failures use event 6. The host does not advertise Simplified output without a loaded table. Optional [performance tracing](security.md#memory-and-diagnostics) is independent of this event.
 
 ## 6. TIP
 
@@ -180,8 +186,9 @@ The host uses `crates/engine/src/api.rs` for construction, configuration, and re
 - `SettingsStore` has two implementations: `RegistryStore` for production and `MemoryStore` for tests.
 - Write one value at a time so concurrent edits from the language-bar menu and the Settings application do not overwrite each other.
 - `Settings` is mapped to engine and TIP settings exclusively in the host's `map_settings()`.
-- The Settings application has five pages: General, Candidates, Appearance, Learning, and About. It follows the Windows light/dark theme (`Theme.dark`), enables controls according to the layout and key scheme, watches the registry for external updates, and saves each change immediately. It also accepts `--clear-learning` to show a standalone confirmation dialog under its own single-instance mutex.
+- The Settings application has six pages: General, Candidates, Appearance, Learning, Custom Words, and About. It follows the Windows light/dark theme (`Theme.dark`), enables controls according to the layout and key scheme, watches the registry for external updates, and saves each change immediately. It also accepts `--clear-learning` to show a standalone confirmation dialog under its own single-instance mutex.
 - Settings queries the host over the pipe for learning status (`Welcome`) and active inference backend/thread status (`GetBackend`). The host normally clears learning data; Settings uses [offline clear](security.md#clear-requests) only when opening the host pipe reports that it does not exist.
+- `user_words/` reads and edits the custom word file, and `user_words_page.rs` connects it to the page. `data_file.rs` holds the safe file replacement shared with the Shuangpin importer. The reading field handles key events itself instead of using a text input, because an active IME would turn Bopomofo keys into characters.
 - `update.rs` looks up the latest GitHub release when the user presses the update button on the About page. `check()` sends the request through WinHTTP on a background thread with 5-second timeouts, and `interpret()` compares versions from the status code and `Location` header alone, so tests need no network. `SettingsWindow` holds the result because switching pages recreates the About page. See [Update check](security.md#update-check).
 
 The host resolves the scoring profile for each application. See [Chat and Formal profiles](behavior.md#chat-and-formal-profiles) for the selection rules.
@@ -252,5 +259,6 @@ For changes to key handling or candidate selection, check the corresponding [inp
 | CPU/ISA benchmarks | `crates/engine/src/tinylm/compute/bench.rs`, `crates/engine/src/bin/shanjie-bench/`, `scripts/pack-bench.ps1`, `scripts/summarize-bench.py` |
 | Caller permissions and field privacy | `apps/host/src/server.rs`, `apps/host/src/service/mod.rs`, `apps/tip/src/input/privacy_gate.rs`; see [Security and Privacy](security.md) |
 | User learning | `crates/engine/src/engine/learning.rs`, `crates/engine/src/learn/`; see [storage and clearing](security.md#learning-storage-and-clearing) |
+| Custom words | `crates/shuangpin/src/user_words.rs` (format and limits), `crates/engine/src/user_words.rs`, `crates/engine/src/engine/user_words.rs`, `apps/host/src/config/user_words.rs`, `apps/settings/src/user_words/`, `apps/settings/ui/user_words.slint`; see [ranking](behavior.md#custom-words) and [storage](security.md#custom-word-storage) |
 | Model, index, and oneDNN loading | `crates/engine/src/assets/`, `crates/engine/src/lm/model/`, `crates/engine/src/tinylm/load.rs`, `scripts/build-onednn.ps1`; see [Data and Models](data.md) |
 | Built-in chat-app and password-manager lists | `BUILTIN_CHAT_APPS`, `PASSWORD_MANAGERS` in `crates/protocol/src/ids.rs` (profile resolution in `apps/host/src/config/profile.rs`) |

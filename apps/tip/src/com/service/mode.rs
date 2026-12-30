@@ -16,7 +16,7 @@ use crate::tsf::{com_identity_key, same_com_identity};
 use crate::ui::candidate as cand;
 use crate::ui::langbar::{self, LangBarButton, LearningPause};
 use crate::ui::modehint;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows::Win32::UI::TextServices::{
     ITfCompositionSink, ITfContext, ITfDocumentMgr, ITfLangBarItem, ITfLangBarItemButton, ITfLangBarItemMgr,
@@ -33,6 +33,28 @@ pub(in crate::com::service) const SIMPLIFIED_PRESERVED_KEY: TF_PRESERVEDKEY =
     TF_PRESERVEDKEY { uVKey: keys::VK_G, uModifiers: TF_MOD_CONTROL | TF_MOD_ALT };
 pub(in crate::com::service) const SIMPLIFIED_PRESERVED_KEY_UP: TF_PRESERVEDKEY =
     TF_PRESERVEDKEY { uVKey: keys::VK_G, uModifiers: TF_MOD_CONTROL | TF_MOD_ALT | TF_MOD_ON_KEYUP };
+
+pub(in crate::com::service) type Dims = RefCell<Vec<(usize, ITfDocumentMgr)>>;
+
+pub(in crate::com::service) fn has_dim(dims: &Dims, dim: &ITfDocumentMgr) -> bool {
+    let key = com_identity_key(dim);
+    dims.borrow().iter().any(|(k, _)| *k == key)
+}
+
+/// Adds `dim`, or takes it out; whether it is in now.
+pub(in crate::com::service) fn toggle_dim(dims: &Dims, dim: &ITfDocumentMgr) -> bool {
+    let key = com_identity_key(dim);
+    let removed = {
+        let mut dims = dims.borrow_mut();
+        if let Some(pos) = dims.iter().position(|(k, _)| *k == key) {
+            Some(dims.remove(pos))
+        } else {
+            dims.push((key, dim.clone()));
+            None
+        }
+    };
+    removed.is_none()
+}
 
 impl TextService_Impl {
     /// The core's candidate window / prediction row is gone, or the composition it belonged to ended.
@@ -65,17 +87,7 @@ impl TextService_Impl {
     }
 
     fn toggle_ascii_dim(&self, dim: &ITfDocumentMgr) -> bool {
-        let key = com_identity_key(dim);
-        let removed = {
-            let mut dims = self.ascii_dims.borrow_mut();
-            if let Some(pos) = dims.iter().position(|(k, _)| *k == key) {
-                Some(dims.remove(pos))
-            } else {
-                dims.push((key, dim.clone()));
-                None
-            }
-        };
-        removed.is_none()
+        toggle_dim(&self.ascii_dims, dim)
     }
 
     pub(in crate::com::service) fn add_ascii_dim(&self, dim: &ITfDocumentMgr) {
@@ -284,6 +296,9 @@ impl TextService_Impl {
         }
         // SAFETY: checked non-null; TSF passes a valid GUID pointer.
         let guid = unsafe { *rguid };
+        if let Some(eaten) = self.keypad_preserved_key(pic.as_ref(), &guid) {
+            return Ok(eaten);
+        }
         if guid == GUID_PRESERVEDKEY_SIMPLIFIED_UP {
             self.simplified_hotkey_held.set(None);
             return Ok(false);
@@ -325,6 +340,7 @@ impl TextService_Impl {
         if should_ignore_langbar_ascii_toggle(self.active.get(), client::blocked(), client::has_pending_key()) {
             return;
         }
+        self.close_keypad();
         let _ = self.sync_observed_openclose();
         struct RealToggleDocPort<'a> {
             svc: &'a TextService_Impl,

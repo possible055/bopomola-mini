@@ -333,7 +333,7 @@ impl Engine {
         let mut commit = String::new();
         for &k in keys {
             self.d_emitted += 1;
-            commit.push_str(&self.insert_token(token_reading(k), Some(k.to_string()), None)?.commit);
+            commit.push_str(&self.insert_token(token_reading(k), Some(self.width_of(k).to_string()), None)?.commit);
         }
         Ok(commit)
     }

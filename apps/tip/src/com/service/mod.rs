@@ -1,12 +1,14 @@
 mod candidates;
 mod focus;
 mod keyboard;
+mod keypad;
 mod latency;
 mod layout;
 mod lifecycle;
 mod mode;
 #[cfg(test)]
 mod tests;
+mod width;
 
 use super::timers::{self, ArmedFlags, TimerKind};
 use crate::document::doc::{self, Comp, CompSlot};
@@ -17,15 +19,16 @@ use crate::input::keys::Mods;
 use crate::input::shift_tap::{IdleModeHintTracker, ShiftTap};
 use crate::link::client;
 use crate::link::poll::{Poller, Presentation};
-use crate::tsf::{com_identity_key, same_com_identity};
+use crate::tsf::same_com_identity;
 use crate::ui::candidate as cand;
 use crate::ui::langbar::LangBarButton;
 use crate::ui::modehint;
 use bopomola_protocol::Out;
-use keyboard::pending::{Outcome, PendingKeyMeta};
+use keyboard::pending::{Outcome, PendingKeyMeta, QueuedKey};
 use keyboard::rules::mode_hint_enabled;
 use layout::LayoutRetry;
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 #[cfg(test)]
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
@@ -70,6 +73,9 @@ pub struct TextService {
     pub(in crate::com::service) simplified_key_up_preserved: Cell<bool>,
     /// Monotonic ms timestamp of the last handled `Ctrl+Alt+G` key-down while the chord remains held.
     pub(in crate::com::service) simplified_hotkey_held: Cell<Option<u64>>,
+    /// The key the symbol keypad answered last, while it may still be down, and when (monotonic ms). Outlives a change of focus: Excel
+    /// moves it to the cell editor on the very symbol, with the key still down.
+    pub(in crate::com::service) keypad_held: Cell<Option<(u32, u64)>>,
     pub(in crate::com::service) mgr_cookie: Cell<Option<u32>>,
     pub(in crate::com::service) focus_cookie: Cell<Option<u32>>,
     /// `ITfSource` of `GUID_COMPARTMENT_KEYBOARD_OPENCLOSE` and its advise cookie (broken in `unadvise()`).
@@ -95,10 +101,14 @@ pub struct TextService {
     pub(in crate::com::service) seen_dims: RefCell<Vec<(usize, ITfDocumentMgr)>>,
     /// Document managers currently in per-document ASCII mode, paired with their `IUnknown` identity keys.
     pub(in crate::com::service) ascii_dims: RefCell<Vec<(usize, ITfDocumentMgr)>>,
+    /// Document managers in the full-width state, paired with their `IUnknown` identity keys.
+    pub(in crate::com::service) full_width_dims: RefCell<Vec<(usize, ITfDocumentMgr)>>,
     /// Most recently focused document manager on this thread.
     pub(in crate::com::service) last_focus_dim: RefCell<Option<ITfDocumentMgr>>,
     /// Cached per-field privacy verdict from the latest key in the current focus.
     pub(in crate::com::service) last_field_sensitive: Cell<bool>,
+    /// Whether the field was a secure one when the latest key was sent from it.
+    pub(in crate::com::service) sent_from_secure_field: Cell<bool>,
     /// Native TSF taskbar input-indicator button (`GUID_LBI_INPUTMODE`, WIN-W12).
     pub(in crate::com::service) langbar: RefCell<Option<ComObject<LangBarButton>>>,
     /// Deferred taskbar sync flag set inside `DoEditSession`, flushed strictly outside `DoEditSession`.
@@ -116,6 +126,10 @@ pub struct TextService {
     latency: Option<latency::Latency>,
     /// Single in-flight key metadata while `PendingKey` waits for late `Out(N)`.
     pub(in crate::com::service) pending_key_meta: RefCell<Option<PendingKeyMeta>>,
+    /// Keys typed after the one in flight, not sent yet. Memory only; each is zeroed when it leaves.
+    pub(in crate::com::service) key_queue: RefCell<VecDeque<QueuedKey>>,
+    /// A session is applying owed answers; an app that runs its message loop meanwhile must not start another.
+    pub(in crate::com::service) catching_up: Cell<bool>,
     /// Context associated with an in-flight `PendingKey`.
     pub(in crate::com::service) pending_ctx: RefCell<Option<ITfContext>>,
     /// Last usable anchor rectangle for the open composition (zero text, zero COM references).
@@ -155,6 +169,7 @@ impl TextService {
             simplified_key_preserved: Cell::new(false),
             simplified_key_up_preserved: Cell::new(false),
             simplified_hotkey_held: Cell::new(None),
+            keypad_held: Cell::new(None),
             mgr_cookie: Cell::new(None),
             focus_cookie: Cell::new(None),
             openclose_source: RefCell::new(None),
@@ -169,8 +184,10 @@ impl TextService {
             sel_open: Cell::new(false),
             seen_dims: RefCell::new(Vec::new()),
             ascii_dims: RefCell::new(Vec::new()),
+            full_width_dims: RefCell::new(Vec::new()),
             last_focus_dim: RefCell::new(None),
             last_field_sensitive: Cell::new(false),
+            sent_from_secure_field: Cell::new(false),
             langbar: RefCell::new(None),
             langbar_sync_pending: Cell::new(false),
             shift_tap: RefCell::new(ShiftTap::default()),
@@ -180,6 +197,8 @@ impl TextService {
             presentation: RefCell::new(Presentation::default()),
             latency: latency::Latency::open(),
             pending_key_meta: RefCell::new(None),
+            key_queue: RefCell::default(),
+            catching_up: Cell::new(false),
             pending_ctx: RefCell::new(None),
             last_anchor: RefCell::new(CompAnchorCache::default()),
             layout_source: RefCell::new(None),
@@ -201,6 +220,13 @@ impl TextService {
     pub(in crate::com::service) fn clear_pending_key_meta(&self) {
         let _old_meta = self.pending_key_meta.try_borrow_mut().ok().and_then(|mut s| s.take());
         let _old_ctx = self.pending_ctx.try_borrow_mut().ok().and_then(|mut c| c.take());
+        self.clear_key_queue();
+    }
+
+    pub(in crate::com::service) fn clear_key_queue(&self) {
+        if let Ok(mut q) = self.key_queue.try_borrow_mut() {
+            q.clear();
+        }
     }
 
     pub(in crate::com::service) fn clear_anchor_cache(&self) {
@@ -305,8 +331,7 @@ impl TextService {
     }
 
     pub(in crate::com::service) fn is_ascii_dim(&self, dim: &ITfDocumentMgr) -> bool {
-        let key = com_identity_key(dim);
-        self.ascii_dims.borrow().iter().any(|(k, _)| *k == key)
+        mode::has_dim(&self.ascii_dims, dim)
     }
 
     /// Per-document English mode toggled via the taskbar button.
@@ -362,6 +387,7 @@ impl TextService_Impl {
         self.last_char_kind.set(LastCharKind::Unknown);
         self.simplified_hotkey_held.set(None);
         self.cand_closed();
+        self.close_keypad();
         modehint::hide();
         self.poll_ended();
         self.langbar_sync_pending.set(false);
@@ -448,6 +474,7 @@ impl TextService_Impl {
             return o.eaten && granted_ok;
         }
         let mode_hint = o.mode_hint.take();
+        self.show_width_hint(o.width_hint.take());
         if o.ran || o.eaten {
             if prewarm && o.eaten {
                 cand::prewarm();

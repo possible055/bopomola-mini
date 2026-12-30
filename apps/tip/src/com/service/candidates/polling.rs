@@ -122,6 +122,9 @@ impl TextService_Impl {
     }
 
     fn poll_tick_inner(&self) {
+        if self.catching_up.get() {
+            return;
+        }
         if self.poller.borrow().in_pending_key() {
             match client::peek_pending_key() {
                 PeekPending::None => {
@@ -208,7 +211,7 @@ impl TextService_Impl {
         };
         let sink: ITfCompositionSink = self.to_interface();
         let mut port = RealPendingKeyPort::new(self, ec, &ctx, &sink, self.cjk_spacing_active());
-        let outcome = process_pending_timer_reap(&mut port);
+        let outcome = process_pending_timer_reap(&mut port, None);
         self.finish_pending_key_reap(expected_ui_gen, outcome);
         self.note_langbar_sync_if_mismatched();
     }
@@ -218,14 +221,23 @@ impl TextService_Impl {
         expected_ui_gen: u64,
         outcome: TimerReapOutcome<cand::Show>,
     ) {
+        let still_owed = matches!(outcome, TimerReapOutcome::AppliedThenPending(_));
         match outcome {
-            TimerReapOutcome::Applied(applied) => {
+            TimerReapOutcome::Applied(applied) | TimerReapOutcome::AppliedThenPending(applied) => {
                 self.page_keys_open.set(applied.page_keys_open);
                 self.sel_open.set(applied.sel_open);
                 self.schedule_poll_action(expected_ui_gen, applied.action);
                 let comp_open = self.comp.borrow().is_some();
                 if let Ok(mut p) = self.poller.try_borrow_mut() {
-                    p.key_answered(applied.pending && comp_open, applied.pred_pending && comp_open, client::now_ms());
+                    if still_owed {
+                        p.enter_pending_key(client::now_ms());
+                    } else {
+                        p.key_answered(
+                            applied.pending && comp_open,
+                            applied.pred_pending && comp_open,
+                            client::now_ms(),
+                        );
+                    }
                 }
                 self.poll_sync();
                 if !comp_open {
@@ -238,7 +250,7 @@ impl TextService_Impl {
             TimerReapOutcome::StillPending => {
                 self.poll_sync();
             }
-            TimerReapOutcome::Failed | TimerReapOutcome::ApplyFailed => {
+            TimerReapOutcome::Failed => {
                 self.page_keys_open.set(false);
                 self.sel_open.set(false);
                 self.invalidate_presentation();

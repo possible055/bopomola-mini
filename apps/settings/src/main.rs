@@ -2,10 +2,13 @@
 
 mod actions;
 mod clear_offline;
+mod data_file;
 mod helpers;
 mod pipe;
 mod shuangpin_store;
 mod update;
+mod user_words;
+mod user_words_page;
 
 use bopomola_config::{
     FUZZY_ALL_MASK, HALF_PUNCT_ALL_MASK, HALF_PUNCT_ITEMS, RegistryStore, SettingKey, Settings, SettingsStore,
@@ -210,6 +213,9 @@ fn write_error_msg(err: &StoreError) -> &'static str {
     }
 }
 
+const FULL_MARKS_UNREACHABLE: &str =
+    "這樣就沒有按鍵可以直接輸入「，」和「。」。請保留 Ctrl＋標點或全形的 Shift＋標點，或把反引號設為標點前導鍵。";
+
 fn show_status(weak: &slint::Weak<SettingsWindow>, timer: &Rc<Timer>, msg: impl Into<SharedString>, is_error: bool) {
     let Some(w) = weak.upgrade() else {
         return;
@@ -368,15 +374,18 @@ fn run_gui() -> Result<(), slint::PlatformError> {
                         return;
                     }
                 };
-                let refresh_sp = {
+                let (refresh_sp, refresh_words) = {
                     let mut prev = lw.lock().unwrap_or_else(|e| e.into_inner());
-                    let changed = prev.affects_shuangpin(&loaded);
+                    let changed = (prev.affects_shuangpin(&loaded), prev.user_words_gen != loaded.user_words_gen);
                     *prev = loaded.clone();
                     changed
                 };
                 apply_settings_to_ui(&win, &loaded);
                 if refresh_sp {
                     refresh_shuangpin_ui(&win);
+                }
+                if refresh_words {
+                    user_words_page::refresh(&win);
                 }
                 if let Err(e) = refresh_app_profiles_ui(&win, s.as_ref()) {
                     win.set_status_error(true);
@@ -415,16 +424,37 @@ fn run_gui() -> Result<(), slint::PlatformError> {
                 Some((SettingKey::PunctLayout, code))
             }
             "space_behavior" => Some((SettingKey::SpaceBehavior, val as u32)),
+            "ctrl_punct" => Some((SettingKey::CtrlPunct, val as u32)),
+            "shift_punct" => Some((SettingKey::ShiftPunct, val as u32)),
+            "backtick_key" => Some((SettingKey::BacktickKey, val as u32)),
+            "shift_letter" => Some((SettingKey::ShiftLetter, val as u32)),
             "shift_side" => Some((SettingKey::ShiftSide, val as u32)),
             "rerank_level" => Some((SettingKey::RerankLevel, val as u32)),
             "profile_mode" => Some((SettingKey::ProfileMode, val as u32)),
             "candidate_size" => Some((SettingKey::CandidateSize, val as u32)),
+            "selection_keys" => Some((SettingKey::SelectionKeys, val as u32)),
             "inference_backend" => Some((SettingKey::InferenceBackend, val as u32)),
             "rerank_thread_mode" => Some((SettingKey::RerankThreadMode, val as u32)),
             "asset_mode" => Some((SettingKey::AssetMode, val as u32)),
             _ => None,
         };
         if let Some((sk, v)) = mapped {
+            if let Ok(cur) = s_int.load() {
+                let mut next = cur.clone();
+                match sk {
+                    SettingKey::CtrlPunct => next.ctrl_punct = val as u8,
+                    SettingKey::ShiftPunct => next.shift_punct = val as u8,
+                    SettingKey::BacktickKey => next.backtick_key = val as u8,
+                    _ => {}
+                }
+                if next.full_marks_unreachable() && !cur.full_marks_unreachable() {
+                    if let Some(w) = w_int.upgrade() {
+                        apply_settings_to_ui(&w, &cur);
+                    }
+                    show_status(&w_int, &t_int, FULL_MARKS_UNREACHABLE, true);
+                    return;
+                }
+            }
             match s_int.write(sk, v) {
                 Ok(())
                     if matches!(
@@ -452,10 +482,10 @@ fn run_gui() -> Result<(), slint::PlatformError> {
     let t_bool = Rc::clone(&status_timer);
     win.on_set_bool(move |key, val| {
         let (sk, set_checked): (SettingKey, fn(&SettingsWindow, bool)) = match key.as_str() {
-            "ctrl_punct" => (SettingKey::CtrlPunct, SettingsWindow::set_ctrl_punct),
             "half_punct" => (SettingKey::HalfPunct, SettingsWindow::set_half_punct),
             "english" => (SettingKey::English, SettingsWindow::set_english),
             "english_raw_preedit" => (SettingKey::EnglishRawPreedit, SettingsWindow::set_english_raw_preedit),
+            "english_lower_first" => (SettingKey::EnglishLowerFirst, SettingsWindow::set_english_lower_first),
             "english_reversal_guard" => (SettingKey::EnglishReversalGuard, SettingsWindow::set_english_reversal_guard),
             "english_key_order" => (SettingKey::EnglishKeyOrder, SettingsWindow::set_english_key_order),
             "english_overwrite" => (SettingKey::EnglishOverwrite, SettingsWindow::set_english_overwrite),
@@ -678,6 +708,8 @@ fn run_gui() -> Result<(), slint::PlatformError> {
         spawn_check_update(w_update.clone(), Arc::clone(&update_busy));
     });
 
+    user_words_page::connect(&win, &status_timer);
+
     let _ = slint::invoke_from_event_loop(apply_window_icon);
     win.run()
 }
@@ -710,7 +742,12 @@ fn apply_settings_to_ui(win: &SettingsWindow, s: &Settings) {
         _ => 0,
     });
     win.set_space_behavior_idx(i32::from(s.space_behavior));
-    win.set_ctrl_punct(s.ctrl_punct);
+    win.set_ctrl_punct_idx(i32::from(s.ctrl_punct));
+    win.set_shift_punct_idx(i32::from(s.shift_punct));
+    win.set_backtick_key_idx(i32::from(s.backtick_key));
+    win.set_backtick_leads(s.full_marks_unreachable());
+    win.set_shift_letter_idx(i32::from(s.shift_letter));
+    win.set_english_lower_first(s.english_lower_first);
     win.set_half_punct(s.half_punct);
     win.set_half_punct_items(build_half_punct_model(s.half_punct_mask));
     win.set_english(s.english);
@@ -756,6 +793,7 @@ fn apply_settings_to_ui(win: &SettingsWindow, s: &Settings) {
     win.set_candidate_vertical(s.candidate_vertical);
     win.set_candidate_forward(s.candidate_forward);
     win.set_candidate_size_idx(i32::from(s.candidate_size));
+    win.set_selection_keys_idx(i32::from(s.selection_keys));
     win.set_mode_hint(s.mode_hint);
 }
 

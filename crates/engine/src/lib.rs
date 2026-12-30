@@ -9,7 +9,9 @@ pub mod lm;
 pub(crate) mod predict;
 pub mod script;
 pub(crate) mod storage;
+mod symbols;
 pub mod tinylm;
+pub mod user_words;
 
 pub use language::english::auto::binary as engauto;
 pub use language::flypy;

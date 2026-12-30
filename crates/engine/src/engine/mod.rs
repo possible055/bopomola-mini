@@ -10,6 +10,7 @@ mod pinyin;
 mod settings;
 #[cfg(test)]
 mod tests;
+mod user_words;
 mod zhuyin;
 
 pub use crate::assets::*;
@@ -38,6 +39,7 @@ use crate::learn_store::LearnStore;
 use crate::lm::{Lm, Profile, RecurGrams, TonelessDecodeCache, WordBoost, ZhuyinDecodeCache};
 use crate::mixed::MixedTable;
 use crate::tinylm::{RerankLevel, TinyLm};
+use crate::user_words::UserWords;
 use candidates::Cands;
 use composition::{CapSnap, EnWords, Fixed, Held, LmState, PathWord, Pred, PredPreview, Shadow, UpRun};
 use flypy::FlypyState;
@@ -55,9 +57,6 @@ pub const MOD_CAPSLOCK: u32 = 16;
 /// everything (docs/spec/keys-and-composition.md §8.2). 128 since docs/spec/keys-and-composition.md §5: past the small model's window (`TinyLm::ctx`), the head of a
 /// long free stretch is frozen (`cap_refreeze`) so the rerank still sees a stretch that fits.
 pub const MAX_SYLLABLES: usize = 128;
-/// Most units kept in the composition under `key_scheme == 1` (Microsoft Bopomofo, docs/spec/keys-and-composition.md §4.1.1, §5.2);
-/// inserting a 32nd unit commits the leading decoded segment from the front until `<= MS_MAX_SYLLABLES` units remain.
-pub const MS_MAX_SYLLABLES: usize = 31;
 pub const PAGE_SIZE: usize = 9;
 /// Rows visible in the expanded grid (a-4: five, with a scroll bar).
 pub const GRID_ROWS: usize = 5;
@@ -170,6 +169,28 @@ pub enum ResetMode {
     CommitFinished,
 }
 
+/// The 11 `Ctrl+<symbol>` / `Ctrl+Shift+<symbol>` keys of full-width marks, on every layout.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum CtrlPunct {
+    /// Taken under key scheme 1 only.
+    #[default]
+    Scheme,
+    FullWidth,
+    Pass,
+}
+
+/// The plain backtick on the Zhuyin layouts.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum BacktickKey {
+    /// The leader under key scheme 1, `·` under 0.
+    #[default]
+    Scheme,
+    Dot,
+    Leader,
+    /// Opens the two-level symbol table.
+    Symbols,
+}
+
 /// What the shell needs after one key. Holds input text, so no `Debug`.
 #[derive(Clone, PartialEq)]
 pub struct Output {
@@ -198,6 +219,10 @@ pub struct Output {
     /// docs/spec/windows-tip.md §3.10, §4.4: the active word/span in `preedit`, start and length in UTF-16 code units; both 0 when composition is empty.
     pub active_span_utf16_start: u32,
     pub active_span_utf16_len: u32,
+    /// The letters of `SELECTION_LETTERS` pick the numbered candidates now, so the labels show them.
+    pub letters: bool,
+    /// `Engine::set_full_width`, or what `Shift+Space` has made of it since.
+    pub full_width: bool,
 }
 
 impl Shared {
@@ -309,9 +334,15 @@ pub struct Engine {
     /// docs/spec/keys-and-composition.md §6.1: under key scheme 0, Space and Down on a composition open the window over the range rule 15d
     /// takes under key scheme 1 (rightward from the cursor, the last unit at the end), with the shown item first (default off; `set_candidate_forward`).
     pub(in crate::engine) candidate_forward: bool,
-    /// docs/spec/keys-and-composition.md §4.1.1: under key scheme 0, rule 1m's 11 `Ctrl+<symbol>` / `Ctrl+Shift+<symbol>` keys put their full-width
-    /// mark in as they do under key scheme 1 (default off; `set_ctrl_punct`). Key scheme 1 always takes them.
-    pub(in crate::engine) ctrl_punct: bool,
+    /// `SELECTION_LETTERS` pick like the digits (default off; `set_selection_letters`).
+    pub(in crate::engine) selection_letters: bool,
+    /// Rule 1m's 11 `Ctrl+<symbol>` / `Ctrl+Shift+<symbol>` keys (docs/spec/keys-and-composition.md §4.1.1; `set_ctrl_punct`).
+    pub(in crate::engine) ctrl_punct: CtrlPunct,
+    pub(in crate::engine) shift_punct_full: bool,
+    pub(in crate::engine) backtick_key: BacktickKey,
+    pub(in crate::engine) shift_letter_unit: bool,
+    /// The full-width state (default off; `set_full_width`, `Shift+Space`). Read through `fw`.
+    pub(in crate::engine) full_width: bool,
     /// docs/spec/keys-and-composition.md §4.1.4: what a plain Space does on a composition (0 the rules as they are, 1 commit and a space at the end, 2 a space unit);
     /// every key scheme, the Zhuyin layouts (`set_space_behavior`).
     pub(in crate::engine) space_behavior: u8,
@@ -361,8 +392,6 @@ pub struct Engine {
     /// when the loaded small model declares L, else its trailing English word (and one space after it), else empty. Never returned over
     /// the C ABI, written, logged or sent anywhere; cleared with `left` (`clear_all`) and after a rule 22 pass-through.
     pub(in crate::engine) left_full: String,
-    /// Bytes from Zhuyin auto-commits at the end of the longer context. Both contexts retain suffixes.
-    pub(in crate::engine) left_committed_bytes: usize,
     /// `left_full` holds the last L characters of a longer text (it was cut), so a word starting at its first character may be half
     /// of one.
     pub(in crate::engine) left_cut: bool,
@@ -400,6 +429,10 @@ pub struct Engine {
     /// What SINIT did in the current decode (`sinit_stats`); reset with the job in `invalidate`.
     pub(in crate::engine) sinit: SinitStats,
     pub(in crate::engine) learner: Learner,
+    /// Always empty: what decoding reads instead of `learner` while `learning_read` is off.
+    pub(in crate::engine) no_learner: Learner,
+    /// The words the user added in the settings.
+    pub(in crate::engine) user_words: Arc<UserWords>,
     pub(in crate::engine) store: Option<LearnStore>,
     /// docs/spec/learning.md §10.4 bit0: the last full rewrite failed. Set by a failed full rewrite; cleared only by a
     /// successful full rewrite or clear. While it is set, `must_rewrite` is set too.
@@ -408,6 +441,10 @@ pub struct Engine {
     /// before every full rewrite; cleared only when a full rewrite's rename (or a clear) succeeds, so
     /// a failure or a panic part way leaves it set.
     pub(in crate::engine) must_rewrite: bool,
+    /// Records that faded from memory since the last full rewrite, so the file still has them.
+    pub(in crate::engine) faded: usize,
+    /// A forget or a clear since the last full rewrite: the next one deletes `learning.tsv.prev` and makes no new copy.
+    pub(in crate::engine) forget_owed: bool,
     /// docs/spec/learning.md §10.3: day of the last successful full rewrite; `None` after open and after a clear, so the first
     /// write then, and the first write of each day, is a full rewrite.
     pub(in crate::engine) last_full: Option<i64>,
@@ -469,6 +506,7 @@ pub struct Engine {
     /// column order and a tone key that makes a syllable the lexicon lacks: `set_english_key_order`). Both default on. The
     /// out-of-order trigger (b) fires only while `english_key_order` is on and `english_reversal_guard` is off.
     pub(in crate::engine) english_overwrite: bool,
+    pub(in crate::engine) english_lower_first: bool,
     pub(in crate::engine) english_key_order: bool,
     /// docs/spec/english-mixed.md §1.1, §3.2: while on (default), a key in a column before a filled one is never English (trigger (b) does not fire,
     /// whatever `english_key_order` says): `set_english_reversal_guard`.
@@ -529,6 +567,8 @@ pub struct Engine {
     /// Backspace reopened from a token whose text the table did not write (the user picked it, or typed it in the ASCII state).
     /// False whenever there is no run.
     pub(in crate::engine) run_ascii: bool,
+    /// Where the Shift+letter that opened `run` sits, when `english_lower_first` was on then (`run_as_shown`).
+    pub(in crate::engine) run_lower: Option<usize>,
     /// docs/spec/english-mixed.md §3.3, §4.5, §5.3: the run was opened by a revert ((a), (b), (c)), or reopened from a token that has a
     /// Chinese item. Esc replays such a run as Zhuyin and its token carries the Chinese item of its characters. False whenever there
     /// is no run.

@@ -1,5 +1,6 @@
-use crate::engine::english::english_writing;
+use crate::engine::english::{english_writing, run_as_shown};
 use crate::engine::{Engine, Layout, Output, ResetMode};
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -122,6 +123,8 @@ pub(in crate::engine) struct FlypyState {
     pub(in crate::engine) rerank_readings: Vec<Vec<(String, usize, Vec<String>, bool)>>,
     pub(in crate::engine) en_run: String,
     pub(in crate::engine) en_run_ascii: bool,
+    /// `Engine::run_lower` of `en_run`.
+    pub(in crate::engine) en_run_lower: Option<usize>,
 }
 
 impl FlypyState {
@@ -139,6 +142,16 @@ impl FlypyState {
         self.rerank_readings.clear();
         self.en_run.clear();
         self.en_run_ascii = false;
+        self.en_run_lower = None;
+    }
+    pub(in crate::engine) fn en_run_shown(&self) -> Cow<'_, str> {
+        run_as_shown(&self.en_run, self.en_run_lower)
+    }
+    pub(in crate::engine) fn take_en_run_shown(&mut self) -> String {
+        let shown = self.en_run_shown().into_owned();
+        self.en_run.clear();
+        self.en_run_lower = None;
+        shown
     }
     pub(in crate::engine) fn confirmed_text(&self) -> String {
         let mut s = String::new();
@@ -300,7 +313,11 @@ impl Engine {
     }
     pub(in crate::engine) fn reset_flypy(&mut self, mode: ResetMode) -> Output {
         let en_run = if !self.flypy.en_run.is_empty() {
-            if self.flypy.en_run_ascii { self.flypy.en_run.clone() } else { english_writing(&self.flypy.en_run) }
+            if self.flypy.en_run_ascii {
+                self.flypy.en_run.clone()
+            } else {
+                english_writing(&self.flypy.en_run_shown())
+            }
         } else {
             String::new()
         };

@@ -177,11 +177,12 @@ const HALF_PUNCT_SHIFT: [(char, u8); 21] = [
 ///   - `key_scheme == 1` (MS, Zhuyin): passes through `MS_PLAIN_PUNCT` (`[ ] \ ' =`) when not Zhuyin/tone on the layout (ETen keeps `'` `=` as Zhuyin; ETen `5` `6` still pass through); plain `` ` `` enters the rule 2b backtick leader and is eaten on both Zhuyin layouts;
 /// - `MOD_SHIFT`:
 ///   - `Shift+A..Z` when `shift_en_run_on` (`cfg.english && cfg.ascii_on()`) is true (both schemes);
-///   - `key_scheme == 1`: all shifted symbols pass through to the app as half-width ASCII (regardless of `half_punct_mask` / `punct_layout`);
+///   - `key_scheme == 1`: all shifted symbols pass through to the app as half-width ASCII (regardless of `half_punct_mask` / `punct_layout`), except
+///     on the Zhuyin layouts with `cfg.shift_punct_full` those that have a full-width mark (`SHIFT_PUNCT`, and `'2'..='8'` when `cfg.punct_layout == 1`);
 ///   - `key_scheme == 0`: any keycap whose bit is set in `cfg.half_punct_mask`, else `SHIFT_PUNCT`, plus `'2'..='8'` when `cfg.punct_layout == 1` (McBopomofo),
 ///     or all 21 `HALF_PUNCT_SHIFT` keys when `cfg.punct_layout == 3` and `cfg.layout ∈ {2, 3}` (on Zhuyin layouts `0`/`1`, `punct_layout == 3` falls back to `SHIFT_PUNCT`);
-/// - `MOD_CONTROL`: `\` in scheme 0 (plus `,` `.` `;` `'` `[` `]` when `cfg.ctrl_punct` is true); `,` `.` `;` `'` `[` `]` in scheme 1 (`Ctrl+\` passes through in scheme 1).
-/// - `MOD_CONTROL | MOD_SHIFT`: `1` `/` `;` `[` `]` in scheme 1 (and in scheme 0 when `cfg.ctrl_punct` is true; passes through otherwise).
+/// - `MOD_CONTROL`: `,` `.` `;` `'` `[` `]` where `ctrl_punct_on`, and `\` in scheme 0.
+/// - `MOD_CONTROL | MOD_SHIFT`: `1` `/` `;` `[` `]` where `ctrl_punct_on`.
 ///
 /// Everything else the core passes through (rules 1 and 22): Space, Shift+letter when `!shift_en_run_on`, Caps Lock on, other modifiers. Those must be
 /// refused here: in an IMM32 host a key `OnTestKeyDown` claims is lost when `OnKeyDown` then lets it go (docs/spec/windows-tip.md §5.4).
@@ -205,6 +206,7 @@ pub fn may_eat(cfg: &ClientConfig, composing: bool, window: bool, k: Key) -> boo
     let eten = cfg.layout == 1;
     let flypy_or_pinyin = matches!(cfg.layout, 2 | 3);
     let shift_en_run_on = cfg.english && cfg.ascii_on();
+    let ctrl_punct_on = cfg.ctrl_punct == 1 || (ms && cfg.ctrl_punct == 0);
     match k.modifiers {
         0 => {
             if flypy_or_pinyin {
@@ -224,24 +226,19 @@ pub fn may_eat(cfg: &ClientConfig, composing: bool, window: bool, k: Key) -> boo
             if shift_en_run_on && ch.is_ascii_lowercase() {
                 return true;
             }
+            let has_mark = SHIFT_PUNCT.contains(&ch) || (cfg.punct_layout == 1 && ('2'..='8').contains(&ch));
             if ms {
-                return false;
+                return cfg.shift_punct_full && !flypy_or_pinyin && has_mark;
             }
             if let Some(&(_, bit)) = HALF_PUNCT_SHIFT.iter().find(|(c, _)| *c == ch)
                 && ((cfg.half_punct_mask >> u32::from(bit)) & 1 == 1 || (flypy_or_pinyin && cfg.punct_layout == 3))
             {
                 return true;
             }
-            SHIFT_PUNCT.contains(&ch) || (cfg.punct_layout == 1 && ('2'..='8').contains(&ch))
+            has_mark
         }
-        MOD_CONTROL => {
-            if ms {
-                MS_CTRL_PUNCT.contains(&ch)
-            } else {
-                ch == '\\' || (cfg.ctrl_punct && MS_CTRL_PUNCT.contains(&ch))
-            }
-        }
-        m if m == (MOD_CONTROL | MOD_SHIFT) => (ms || cfg.ctrl_punct) && MS_CTRL_SHIFT_PUNCT.contains(&ch),
+        MOD_CONTROL => (!ms && ch == '\\') || (ctrl_punct_on && MS_CTRL_PUNCT.contains(&ch)),
+        m if m == (MOD_CONTROL | MOD_SHIFT) => ctrl_punct_on && MS_CTRL_SHIFT_PUNCT.contains(&ch),
         _ => false,
     }
 }
@@ -269,7 +266,8 @@ const fn max_eat_cfg(key_scheme: u8) -> ClientConfig {
         loaded_packs_mask: 0,
         app_chat_state: 0,
         candidate_size: 0,
-        ctrl_punct: true,
+        ctrl_punct: 1,
+        shift_punct_full: true,
         space_behavior: 0,
         simplified_output: false,
         mode_hint: true,
@@ -277,7 +275,7 @@ const fn max_eat_cfg(key_scheme: u8) -> ClientConfig {
 }
 
 /// `may_eat` with an empty composition for a thread that has no connection yet, so no `Welcome` and no config: only a key that NO valid
-/// `(key_scheme, layout, punct_layout, half_punct_mask, english, abbreviation, ctrl_punct)` eats is refused without connecting (the caller then connects
+/// `(key_scheme, layout, punct_layout, half_punct_mask, english, abbreviation, ctrl_punct, shift_punct_full)` eats is refused without connecting (the caller then connects
 /// for any other key, including `Shift+A..Z`, and decides again with the live `ClientConfig` it learns).
 pub fn may_eat_either(k: Key) -> bool {
     const MAX_0: ClientConfig = max_eat_cfg(0);
@@ -357,6 +355,44 @@ pub fn passthrough_ascii(vk: u32, m: Mods) -> Option<char> {
         return Some(' ');
     }
     None
+}
+
+/// Whether the full-width state exists: the Microsoft key habits on the Zhuyin layouts.
+pub fn has_full_width(cfg: &ClientConfig) -> bool {
+    cfg.key_scheme == 1 && matches!(cfg.layout, 0 | 1)
+}
+
+pub const fn is_width_toggle(vk: u32, m: Mods) -> bool {
+    vk == 0x20 && m.shift && !(m.ctrl || m.alt || m.win)
+}
+
+/// The full-width form of a printable ASCII character or Space.
+pub fn full_width(c: char) -> char {
+    match c {
+        ' ' => '\u{3000}',
+        '!'..='~' => char::from_u32(u32::from(c) + 0xFEE0).unwrap_or(c),
+        _ => c,
+    }
+}
+
+/// With nothing composed, whether the shell answers the key without the core: `Shift+Space` switches the width, and in the full-width
+/// state it types the keys the core would leave to the app (all of them in English mode). The keypad always stays the app's.
+pub fn shell_types(cfg: &ClientConfig, vk: u32, m: Mods, full_width: bool, ascii_mode: impl FnOnce() -> bool) -> bool {
+    if !has_full_width(cfg) {
+        return false;
+    }
+    is_width_toggle(vk, m)
+        || (full_width
+            && !KEYPAD.iter().any(|(v, _)| *v == vk)
+            && passthrough_ascii(vk, m).is_some()
+            && (ascii_mode()
+                || map_key(vk, Mods { caps: false, ..m }, false).is_none_or(|k| !may_eat(cfg, false, false, k))))
+}
+
+/// The modifiers the core sees. Chinese mode ignores Caps Lock except where it turns the letter Shift types into a composition to lower case.
+pub fn core_mods(vk: u32, m: Mods, ascii_mode: bool, composing: bool, cfg: Option<&ClientConfig>) -> Mods {
+    let letter = composing && m.shift && !m.ctrl && (0x41..=0x5A).contains(&vk) && cfg.is_some_and(has_full_width);
+    Mods { caps: m.caps && (ascii_mode || letter), ..m }
 }
 
 /// Returns `true` for typing keys (printable ASCII letters/digits/symbols without Ctrl/Alt/Win/Caps,

@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Gdi::{HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorF
 use windows::Win32::UI::Accessibility::NotifyWinEvent;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, EVENT_OBJECT_IME_HIDE, IsWindowVisible, MA_NOACTIVATE,
+    CS_IME, CreateWindowExW, DefWindowProcW, DestroyWindow, EVENT_OBJECT_IME_HIDE, IsWindowVisible, MA_NOACTIVATE,
     OBJID_CLIENT, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE, SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
     ShowWindow, WM_CANCELMODE, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_NCDESTROY, WM_SETTINGCHANGE, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
@@ -32,6 +32,7 @@ pub(super) struct HoverSnap {
     pub(super) items: Vec<Vec<u16>>,
     pub(super) mode: Mode,
     pub(super) selected: Option<usize>,
+    pub(super) letters: bool,
     pub(super) footer: FooterSpec,
     pub(super) metrics: Metrics,
     pub(super) light: bool,
@@ -125,6 +126,7 @@ impl Drop for DispatchGuard {
 
 fn dispatch_action(cb: ActionCb, action: CandAction) {
     let Some(_guard) = DispatchGuard::enter() else { return };
+    let _dpi = state().map(|(_, owner, _)| DpiScope::of_app(owner));
     cb(action);
 }
 
@@ -207,6 +209,7 @@ fn register_class() -> bool {
     CLASS.call_once(|| {
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_IME,
             lpfnWndProc: Some(wnd_proc),
             hInstance: dll::module().into(),
             lpszClassName: class_name(),
@@ -243,6 +246,7 @@ fn redraw_hover() {
             snap.items.clone(),
             snap.mode,
             snap.selected,
+            snap.letters,
             snap.footer,
             snap.metrics,
             snap.light,
@@ -253,12 +257,13 @@ fn redraw_hover() {
             st.hover,
         ))
     });
-    let Some((hwnd, mut items, mode, selected, footer, m, light, work_w, work_h, x, y, hover)) = snap_data else {
+    let Some((hwnd, mut items, mode, selected, letters, footer, m, light, work_w, work_h, x, y, hover)) = snap_data
+    else {
         return;
     };
     let _dpi = DpiScope::enter();
     if let Some((d2d, dw)) = gfx::factories() {
-        let req = DrawRequest { mode, items: &items, selected, hover, footer, light, work_w, work_h };
+        let req = DrawRequest { mode, items: &items, selected, letters, hover, footer, light, work_w, work_h };
         if let Some((frame, _)) = draw_mode(&d2d, &dw, &m, &req) {
             let _ = gfx::present(hwnd, &frame, x, y);
         }

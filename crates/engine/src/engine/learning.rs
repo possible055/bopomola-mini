@@ -1,10 +1,10 @@
 use crate::engine::Engine;
-use crate::engine::jobs::{SinitStats, next_generation};
+use crate::engine::jobs::SinitStats;
 use crate::learn::{
     EN_PREFIX, Learner, NEWWORD_BREAK, NEWWORD_DIGITS, NEWWORD_MAX, NEWWORD_MIN, NEWWORD_SHADOW, NEXT_PREFIX, Record,
     context_key, english_of, fine_key, is_han, is_single, local_day, mid_key, record_key,
 };
-use crate::learn_store::{JOURNAL_MAX, LearnStore, Opened, StoreError};
+use crate::learn_store::{JOURNAL_MAX, LearnStore, Opened, PREV_MIN, StoreError};
 use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -50,12 +50,7 @@ impl Engine {
             return;
         }
         self.learning_read = on;
-        self.clear_decode_caches();
-        self.invalidate();
-        self.pred_owed = false;
-        self.pred_job = None;
-        self.pred_gen = next_generation();
-        self.pred_live.store(self.pred_gen, std::sync::atomic::Ordering::Relaxed);
+        self.drop_derived();
     }
 
     pub(in crate::engine) fn read_learner(&self) -> Option<&Learner> {
@@ -80,7 +75,8 @@ impl Engine {
         self.invalidate();
         let (store, records, opened) = LearnStore::open(dir)?;
         self.learner = Learner::from_records(records);
-        self.learner.prune(self.today());
+        self.faded = 0;
+        self.prune_learner();
         self.clear_decode_caches();
         self.store = Some(store);
         self.last_full = None;
@@ -96,6 +92,7 @@ impl Engine {
         self.invalidate();
         if self.store.is_some() {
             self.must_rewrite = true;
+            self.forget_owed = true;
         }
         self.learner.clear();
         self.fixed.iter_mut().for_each(|f| {
@@ -116,6 +113,8 @@ impl Engine {
         // The next write starts a new file from the header by the day rule, not by finding none.
         self.last_full = None;
         self.appended = 0;
+        self.faded = 0;
+        self.forget_owed = false;
         self.must_rewrite = false;
         self.write_failed = false;
         Ok(())
@@ -181,16 +180,36 @@ impl Engine {
         self.rewrite(false);
     }
 
+    fn prune_learner(&mut self) {
+        let before = self.learner.records().len();
+        self.learner.prune(self.today());
+        self.faded += before - self.learner.records().len();
+    }
+
     /// docs/spec/learning.md §10.3 full rewrite: prune, then replace the file. Success clears `must_rewrite` and bit0; a
-    /// failure leaves `must_rewrite` set and sets bit0. No-op without a store.
+    /// failure leaves `must_rewrite` set and sets bit0. No-op without a store. When much has faded, the file is kept as
+    /// `learning.tsv.prev` first; if that fails, the file stays as it is.
     pub(in crate::engine) fn rewrite(&mut self, forgetting: bool) {
         let today = self.today();
-        let Some(store) = &self.store else { return };
+        if self.store.is_none() {
+            return;
+        }
         self.must_rewrite = true;
-        self.learner.prune(today);
-        let r =
-            if forgetting { store.save_forgetting(self.learner.records()) } else { store.save(self.learner.records()) };
+        self.forget_owed |= forgetting;
+        self.prune_learner();
+        let Some(store) = &self.store else { return };
+        let records = self.learner.records();
+        let r = if self.forget_owed {
+            let copy = store.delete_previous();
+            store.save_forgetting(records).and(copy)
+        } else if self.faded >= PREV_MIN && self.faded >= records.len() {
+            store.keep_previous().and_then(|()| store.save(records))
+        } else {
+            store.save(records)
+        };
         if r.is_ok() {
+            self.faded = 0;
+            self.forget_owed = false;
             self.must_rewrite = false;
             self.write_failed = false;
             self.last_full = Some(today);
@@ -413,7 +432,7 @@ impl Engine {
         flush(&mut run);
         // One commit learns a (reading, word) once, however many runs or sub-spans spell it (e.g. 板空板空 → 板空 twice).
         let mut seen = HashSet::new();
-        out.retain(|x| seen.insert(x.clone()));
+        out.retain(|x| !self.is_user_word(&x.0, &x.1) && seen.insert(x.clone()));
         out
     }
 
@@ -430,7 +449,7 @@ impl Engine {
             .collect()
     }
 
-    /// The path's tokens that are new words: (start, end, reading, word), with a record and not in the lexicon.
+    /// The path's tokens that are new words: (start, end, reading, word), with a record and neither in the lexicon nor the user's.
     pub(in crate::engine) fn path_new_words(&self) -> Vec<(usize, usize, Vec<String>, String)> {
         if !self.learner.has_new_words() {
             return Vec::new();
@@ -442,7 +461,10 @@ impl Engine {
                 continue;
             }
             let reading = &self.syls[s..s + n];
-            if self.learner.new_word_day(reading, w).is_some() && !self.in_lexicon(reading, w) {
+            if self.learner.new_word_day(reading, w).is_some()
+                && !self.in_lexicon(reading, w)
+                && !self.is_user_word(reading, w)
+            {
                 out.push((s, s + n, reading.to_vec(), w.clone()));
             }
         }

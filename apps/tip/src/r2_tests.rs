@@ -5,15 +5,17 @@
 use crate::guard;
 use crate::ui::candidate::layout::Mode;
 use crate::ui::candidate::{self as cand, uielem};
-use crate::ui::modehint;
+use crate::ui::{keypad, modehint};
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
+use std::rc::Rc;
 use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_NOTIMPL, FALSE, HWND, RECT};
+use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 use windows::Win32::UI::TextServices::{
     IEnumTfUIElements, ITfCandidateListUIElement, ITfUIElement, ITfUIElementMgr, ITfUIElementMgr_Impl,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_STYLE, GetWindowLongW, GetWindowTextLengthW, GetWindowTextW, WS_VISIBLE,
+    DestroyWindow, GWL_STYLE, GetWindowLongW, GetWindowTextLengthW, GetWindowTextW, IsWindow, WS_VISIBLE,
 };
 use windows_core::{BOOL, ComObject, Error, Interface, Ref, Result, implement};
 
@@ -120,6 +122,7 @@ fn r2_popups_and_uielem_keep_empty_title_and_zero_on_clear_and_panic() {
             columns: cols,
             candidate_first: 0,
             candidate_total: 20,
+            letters: false,
             key_scheme: 1,
             candidate_size: 0,
             show_settings: false,
@@ -133,6 +136,18 @@ fn r2_popups_and_uielem_keep_empty_title_and_zero_on_clear_and_panic() {
             (style_visible(hwnd), GetWindowTextLengthW(hwnd), GetWindowTextW(hwnd, &mut buf))
         };
         assert!(shown && visible && title_len == 0 && title == 0, "candidate window visible with empty title");
+        cand::hold();
+        // SAFETY: plain query on a window of this thread.
+        assert!(!unsafe { style_visible(hwnd) }, "the open keypad takes the place of the candidates");
+        cand::release();
+        // SAFETY: as above.
+        assert!(unsafe { style_visible(hwnd) }, "the candidates return when the keypad closes");
+        cand::hold();
+        assert!(keypad::show(None, Rc::new(|_| {})));
+        // SAFETY: a window of this thread, destroyed as its owner would.
+        unsafe { DestroyWindow(keypad::window_for_test().unwrap()) }.unwrap();
+        // SAFETY: as above.
+        assert!(!keypad::is_open() && unsafe { style_visible(hwnd) }, "and when the app takes the keypad with it");
         cand::hide();
         // SAFETY: plain query on a window of this thread.
         assert!(!unsafe { style_visible(hwnd) }, "candidate window hidden after hide");
@@ -151,6 +166,17 @@ fn r2_popups_and_uielem_keep_empty_title_and_zero_on_clear_and_panic() {
     modehint::show(modehint::HintTarget { rect, owner: HWND::default() }, false);
     modehint::destroy();
 
+    // The symbol keypad keeps an empty title, never takes the keyboard and leaves no window behind.
+    assert!(keypad::show(None, Rc::new(|_| {})));
+    let khwnd = keypad::window_for_test().expect("keypad window created");
+    // SAFETY: plain queries on a window of this thread.
+    let (kvisible, ktitle_len, kactive) =
+        unsafe { (style_visible(khwnd), GetWindowTextLengthW(khwnd), GetActiveWindow() == khwnd) };
+    assert!(kvisible && ktitle_len == 0 && !kactive, "keypad visible with empty title and not active");
+    keypad::close();
+    // SAFETY: plain query.
+    assert!(!unsafe { IsWindow(Some(khwnd)) }.as_bool(), "keypad window gone after close");
+
     // 3. Retained ITfCandidateListUIElement COM ref clears synchronously on hide, hide_later, destroy, and panic.
     let mgr_obj = R2MockMgr::new();
     let mgr: ITfUIElementMgr = mgr_obj.to_interface();
@@ -164,6 +190,7 @@ fn r2_popups_and_uielem_keep_empty_title_and_zero_on_clear_and_panic() {
         columns: 0,
         candidate_first: 0,
         candidate_total: 20,
+        letters: false,
         key_scheme: 1,
         candidate_size: 0,
         show_settings: false,

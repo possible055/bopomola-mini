@@ -33,13 +33,13 @@ impl Engine {
             let raw: String = self.flypy.raw_buf.drain(..key_len).collect();
             self.flypy.confirmed.push(FlypyConfirmed::english(word, raw, en_verbatim));
         } else {
-            // Top unpicked word over `span_len` on screen before this pick (only for real lexicon words when learning is on).
+            // Top unpicked word over `span_len` on screen before this pick (only for words of the lexicon or the user when learning is on).
             let displaced = if !self.learning || is_whole_sentence || is_single_key || is_new || reading.is_empty() {
                 None
             } else if is_completion {
                 let first_zh_idx = self.flypy.cand_meta.iter().position(|m| !m.is_english).unwrap_or(0);
                 (index != first_zh_idx).then(String::new)
-            } else if self.in_lexicon(&reading, &word) {
+            } else if self.in_lexicon(&reading, &word) || self.is_user_word(&reading, &word) {
                 let shown_prefix: String = self.flypy.decoded_text().chars().take(span_len).collect();
                 (shown_prefix.chars().count() == span_len && shown_prefix != word).then_some(shown_prefix)
             } else {
@@ -56,6 +56,7 @@ impl Engine {
                         && !d.reading.is_empty()
                         && self.learner.new_word_day(&d.reading, &d.word).is_some()
                         && !self.in_lexicon(&d.reading, &d.word)
+                        && !self.is_user_word(&d.reading, &d.word)
                     {
                         let entry = (d.reading.clone(), d.word.clone());
                         if !displaced_new.contains(&entry) {
@@ -178,7 +179,7 @@ impl Engine {
         }
         flush(&mut run);
         let mut seen = HashSet::new();
-        out.retain(|x| seen.insert(x.clone()));
+        out.retain(|x| !self.is_user_word(&x.0, &x.1) && seen.insert(x.clone()));
         out
     }
 
@@ -195,6 +196,7 @@ impl Engine {
                 && !r.iter().any(|s| s.starts_with(PUNCT_PREFIX))
                 && self.learner.new_word_day(r, w).is_some_and(|d| d != today)
                 && !self.in_lexicon(r, w)
+                && !self.is_user_word(r, w)
                 && seen.insert((r.to_vec(), w.to_string()))
             {
                 out.push((r.to_vec(), w.to_string()));

@@ -19,7 +19,9 @@
 //!   room under 16 MB; one write, no fsync; a short write is a failure.
 //!
 //! Loads open with O_NOFOLLOW|O_NONBLOCK, require a regular file by fstat and cap it at 16 MB. A
-//! bad header or an oversized file is renamed to `learning.tsv.corrupt` (0600, one copy). Nothing
+//! bad header or an oversized file is renamed to `learning.tsv.corrupt` (0600, one copy). A last line
+//! without a newline was cut short: it never replaces a complete record. `keep_previous` copies the file
+//! to `learning.tsv.prev` (one copy) before a rewrite that drops much of it. Nothing
 //! here logs: no path and no record ever leaves this module except as data.
 //!
 //! Windows (docs/spec/windows-tip.md §2.5): protected DACL (`TokenUser` + `SYSTEM`), Mandatory
@@ -31,7 +33,7 @@ mod format;
 mod io;
 mod security;
 
-pub use format::{CORRUPT, FILE, HEADER, JOURNAL_MAX, MAX_BYTES, Opened, StoreError, TMP};
+pub use format::{CORRUPT, FILE, HEADER, JOURNAL_MAX, MAX_BYTES, Opened, PREV, PREV_MIN, StoreError, TMP};
 
 use security::OwnedHandle;
 use std::path::{Path, PathBuf};

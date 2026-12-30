@@ -5,9 +5,10 @@ import { GeneralPage, HalfPunctItem } from "general.slint";
 import { CandidatesPage, AppProfileEntry } from "candidates.slint";
 import { AppearancePage } from "appearance.slint";
 import { LearningPage } from "learning.slint";
+import { UserWordsPage, UserWordRow, UserWordCheck } from "user_words.slint";
 import { AboutPage } from "about.slint";
 
-export { AppProfileEntry, HalfPunctItem }
+export { AppProfileEntry, HalfPunctItem, UserWordRow, UserWordCheck }
 
 export component SettingsWindow inherits Window {
     in property <string> window-title: "善解 Mini 設定";
@@ -66,6 +67,10 @@ export component SettingsWindow inherits Window {
         if (page == 0 || page == 3) {
             root.refresh-memory-status();
         }
+        if (page == 5) {
+            root.user-words-filter = "";
+            root.refresh-user-words();
+        }
         root-fs.focus();
     }
 
@@ -74,11 +79,16 @@ export component SettingsWindow inherits Window {
     in-out property <int> key-scheme-idx: 1;
     in-out property <int> punct-layout-idx: 0;
     in-out property <int> space-behavior-idx: 0;
-    in-out property <bool> ctrl-punct: false;
+    in-out property <int> ctrl-punct-idx: 0;
+    in-out property <int> shift-punct-idx: 0;
+    in-out property <int> backtick-key-idx: 0;
+    in property <bool> backtick-leads: false;
+    in-out property <int> shift-letter-idx: 0;
     in-out property <bool> half-punct: false;
     in property <[HalfPunctItem]> half-punct-items: [];
     in-out property <bool> english: true;
     in-out property <bool> english-raw-preedit: false;
+    in-out property <bool> english-lower-first: false;
     in-out property <bool> english-reversal-guard: true;
     in-out property <bool> english-key-order: true;
     in-out property <bool> english-overwrite: false;
@@ -124,12 +134,19 @@ export component SettingsWindow inherits Window {
     in-out property <bool> candidate-vertical: true;
     in-out property <bool> candidate-forward: false;
     in-out property <int> candidate-size-idx: 0;
+    in-out property <int> selection-keys-idx: 0;
     in-out property <bool> mode-hint: true;
 
     in property <string> memory-status: "檢查中…";
     in property <bool> memory-status-ok: false;
     in property <string> action-feedback: "";
     in property <bool> learning-busy: false;
+
+    in property <[UserWordRow]> user-words: [];
+    in property <int> user-words-total: 0;
+    in property <string> user-words-problem: "";
+    in property <bool> user-words-can-clear: true;
+    in-out property <string> user-words-filter: "";
 
     in-out property <string> update-status: "按下後會連線到 GitHub 查詢最新版本。";
     in property <bool> update-busy: false;
@@ -146,6 +163,13 @@ export component SettingsWindow inherits Window {
     callback refresh-memory-status();
     callback clear-learning();
     callback check-update();
+    callback refresh-user-words();
+    callback type-user-word-key(string, string) -> string;
+    callback paste-user-word-reading(string, string) -> string;
+    pure callback check-user-word(string, string) -> UserWordCheck;
+    callback add-user-word(string, string) -> bool;
+    callback remove-user-word(string, string);
+    callback clear-user-words();
 
     root-fs := FocusScope {
         width: 100%;
@@ -204,11 +228,16 @@ export component SettingsWindow inherits Window {
                     key-scheme-idx <=> root.key-scheme-idx;
                     punct-layout-idx <=> root.punct-layout-idx;
                     space-behavior-idx <=> root.space-behavior-idx;
-                    ctrl-punct <=> root.ctrl-punct;
+                    ctrl-punct-idx <=> root.ctrl-punct-idx;
+                    shift-punct-idx <=> root.shift-punct-idx;
+                    backtick-key-idx <=> root.backtick-key-idx;
+                    backtick-leads: root.backtick-leads;
+                    shift-letter-idx <=> root.shift-letter-idx;
                     half-punct <=> root.half-punct;
                     half-punct-items: root.half-punct-items;
                     english <=> root.english;
                     english-raw-preedit <=> root.english-raw-preedit;
+                    english-lower-first <=> root.english-lower-first;
                     english-reversal-guard <=> root.english-reversal-guard;
                     english-key-order <=> root.english-key-order;
                     english-overwrite <=> root.english-overwrite;
@@ -278,6 +307,7 @@ export component SettingsWindow inherits Window {
                     candidate-vertical <=> root.candidate-vertical;
                     candidate-forward <=> root.candidate-forward;
                     candidate-size-idx <=> root.candidate-size-idx;
+                    selection-keys-idx <=> root.selection-keys-idx;
                     mode-hint <=> root.mode-hint;
                     set-int(k, v) => { root.set-int(k, v); }
                     set-bool(k, v) => { root.set-bool(k, v); }
@@ -292,6 +322,24 @@ export component SettingsWindow inherits Window {
                     busy: root.learning-busy;
                     refresh-status => { root.refresh-memory-status(); }
                     clear-learning => { root.clear-learning(); }
+                }
+
+                if root.active-page == 5: UserWordsPage {
+                    width: 100%;
+                    height: 100%;
+                    layout-idx: root.layout-idx;
+                    words: root.user-words;
+                    total: root.user-words-total;
+                    problem: root.user-words-problem;
+                    can-clear: root.user-words-can-clear;
+                    filter <=> root.user-words-filter;
+                    typed(t, k) => { root.type-user-word-key(t, k) }
+                    pasted(t, p) => { root.paste-user-word-reading(t, p) }
+                    check(w, r) => { root.check-user-word(w, r) }
+                    add(w, r) => { root.add-user-word(w, r) }
+                    remove(w, r) => { root.remove-user-word(w, r); }
+                    clear => { root.clear-user-words(); }
+                    search => { root.refresh-user-words(); }
                 }
 
                 if root.active-page == 4: AboutPage {

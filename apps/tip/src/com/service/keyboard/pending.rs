@@ -1,6 +1,6 @@
 use super::rules::ascii_on_last_config;
 use crate::com::service::candidates::capture_action;
-use crate::com::service::{TextService, ctx_id};
+use crate::com::service::{TextService, TextService_Impl, ctx_id};
 use crate::document::doc;
 use crate::input::appinfo;
 use crate::input::cjk_spacing::{self, LastCharKind};
@@ -29,7 +29,7 @@ pub(crate) fn passthrough_commit_char(composing_before: bool, out: &Out, vk: u32
 }
 
 /// Single in-flight key metadata held while `PendingKey` recovery waits for `Out(N)` (R2: zeroed on drop; never copied or stored as history).
-#[derive(PartialEq, Eq)]
+#[derive(Default, PartialEq, Eq)]
 pub(crate) struct PendingKeyMeta {
     pub vk: u32,
     pub mods: u32,
@@ -83,6 +83,8 @@ pub(crate) fn empty_out() -> Out {
         candidate_total: 0,
         candidate_vertical: 0,
         candidate_columns: 0,
+        candidate_letters: false,
+        full_width: false,
         english_run_utf16_start: 0,
         english_run_utf16_len: 0,
         active_span_utf16_start: 0,
@@ -119,8 +121,20 @@ pub(crate) trait PendingKeySessionPort<S> {
     fn note_unhandled_passthrough(&mut self, vk: u32, mods: Mods);
     fn update_last_preedit(&mut self, out: &Out);
     fn capture_ui_action(&mut self, out: &Out) -> RowAction<S>;
+    fn adopt_full_width(&mut self, vk: u32, mods: Mods, out: &Out);
     fn reap_pending_key(&mut self, wait_ms: Option<u64>) -> ReapResult;
     fn escape_pending_key(&mut self);
+    fn limit_pending_key(&mut self, deadline_ms: u64);
+    fn now_ms(&self) -> u64;
+    fn queue_len(&self) -> usize;
+    fn push_queued(&mut self, key: QueuedKey);
+    fn pop_queued(&mut self) -> Option<QueuedKey>;
+    fn clear_queue(&mut self);
+    /// Whether the field stopped taking text since the owed key was pressed.
+    fn field_refuses_text(&mut self) -> bool;
+    fn spells(&self) -> bool;
+    /// `leaves_text` for the composition shown and the keys owed and held back.
+    fn leaves_text(&self) -> bool;
     fn ascii_on_cfg(&self) -> bool;
     fn allows_left_context_for(&self, k: Key) -> bool;
     fn sample_allow_learning(&mut self) -> bool;
@@ -155,6 +169,7 @@ pub(crate) fn apply_key_out_port<S, P: PendingKeySessionPort<S>>(
         }
         out.handled
     };
+    port.adopt_full_width(meta.vk, mods, out);
     port.update_last_preedit(out);
     let page_keys_open = keys::page_keys_open(out);
     let sel_open = out.candidate_selected >= 0;
@@ -170,39 +185,142 @@ pub(crate) fn apply_key_out_port<S, P: PendingKeySessionPort<S>>(
     })
 }
 
-pub(crate) enum TimerReapOutcome<S> {
-    Applied(KeyApplied<S>),
-    StillPending,
-    Failed,
-    ApplyFailed,
-    NoPending,
+/// A key held back while the host owes the answer to an earlier one.
+#[derive(Default)]
+pub(crate) struct QueuedKey {
+    pub meta: PendingKeyMeta,
+    pub ascii_mode: bool,
+    pub pressed_ms: u64,
 }
 
-pub(crate) fn process_pending_timer_reap<S, P: PendingKeySessionPort<S>>(port: &mut P) -> TimerReapOutcome<S> {
-    match port.reap_pending_key(None) {
+pub(crate) const QUEUE_MAX: usize = 128;
+/// How long after its press a held-back key may still be typed: as long as a key that was sent at once.
+pub(crate) const QUEUE_KEEP_MS: u64 = client::REPLY_MS + client::PENDING_KEY_TIMEOUT_MS;
+
+/// Whether a key may be held back: not when what it does depends on a screen the user has not seen yet.
+/// `spells`: the layout keeps the candidate window open while composing, and letters never pick from it.
+pub(crate) fn queueable(vk: u32, mods: Mods, spells: bool, window: bool) -> bool {
+    if vk == VK_BACKSPACE {
+        return !(mods.shift || mods.ctrl || mods.alt || mods.win) && (spells || !window);
+    }
+    keys::passthrough_ascii(vk, mods).is_some() && if spells { is_letter(vk) } else { !window }
+}
+
+/// Whether the composition, `shown` characters long, still has text once the keys in front of a Backspace are answered.
+/// `stays`: the engine keeps this key in the composition, though it may leave a single character of all that was there, as a tone does.
+/// Without that certainty the Backspace may be the app's.
+pub(crate) fn leaves_text(
+    shown: usize,
+    front: impl IntoIterator<Item = (u32, u32)>,
+    stays: impl Fn(u32) -> bool,
+) -> bool {
+    let mut left = shown;
+    for (vk, mods) in front {
+        match (vk, mods) {
+            (VK_BACKSPACE, 0) => left = left.saturating_sub(1),
+            (_, 0) if stays(vk) => left = left.min(1),
+            _ => return false,
+        }
+    }
+    left > 0
+}
+
+const VK_BACKSPACE: u32 = 0x08;
+
+const fn is_letter(vk: u32) -> bool {
+    matches!(vk, 0x41..=0x5A)
+}
+
+enum CatchUp<S> {
+    /// Nothing is owed or held back any more.
+    Done(Option<KeyApplied<S>>),
+    /// An answer is still owed.
+    Waiting(Option<KeyApplied<S>>),
+    /// A key failed or its field is gone: the keys behind it must be dropped, never sent again.
+    Lost,
+}
+
+/// Applies the owed answer, then sends the held-back keys one by one, each after the one before it was answered.
+fn catch_up<S, P: PendingKeySessionPort<S>>(port: &mut P, wait_ms: Option<u64>) -> CatchUp<S> {
+    let out_n = match port.reap_pending_key(wait_ms) {
+        ReapResult::StillPending => return CatchUp::Waiting(None),
         ReapResult::NoPending => {
             let _ = port.take_pending_meta();
-            TimerReapOutcome::NoPending
+            port.clear_queue();
+            return CatchUp::Done(None);
         }
-        ReapResult::StillPending => TimerReapOutcome::StillPending,
         ReapResult::Failed { .. } => {
             let _ = port.take_pending_meta();
             port.reset_last_char_kind();
             port.end_stale_comp();
-            TimerReapOutcome::Failed
+            return CatchUp::Lost;
         }
-        ReapResult::Out(out_n) => {
-            let meta = port.take_pending_meta().unwrap_or(PendingKeyMeta { vk: 0, mods: 0, composing_before: true });
-            match apply_key_out_port(port, meta, &out_n) {
-                Ok(applied) => TimerReapOutcome::Applied(applied),
-                Err(()) => TimerReapOutcome::ApplyFailed,
+        ReapResult::Out(out_n) => out_n,
+    };
+    let meta_n = port.take_pending_meta().unwrap_or(PendingKeyMeta { vk: 0, mods: 0, composing_before: true });
+    if port.field_refuses_text() {
+        return void_keys(port);
+    }
+    let mut behind = port.queue_len();
+    let Ok(mut last) = apply_key_out_port(port, meta_n, &out_n) else { return CatchUp::Lost };
+    while behind > 0 {
+        // The app may end the composition while an answer is written; the queue is empty then.
+        let Some(key) = port.pop_queued() else { return CatchUp::Lost };
+        behind = port.queue_len();
+        if port.field_refuses_text() {
+            return void_keys(port);
+        }
+        match send_after_answers(port, key.meta.vk, bits_to_mods(key.meta.mods), key.ascii_mode, Some(last)) {
+            NextKeyOutcome::Applied(applied) if applied.eaten || key.meta.vk == VK_BACKSPACE => last = applied,
+            NextKeyOutcome::EnteredPendingWithUi(applied) => {
+                port.limit_pending_key(key.pressed_ms.saturating_add(QUEUE_KEEP_MS));
+                return CatchUp::Waiting(Some(applied));
             }
+            _ => return CatchUp::Lost,
+        }
+    }
+    CatchUp::Done(Some(last))
+}
+
+/// The field takes no text any more: what is composed is cleared, not left behind.
+fn void_keys<S, P: PendingKeySessionPort<S>>(port: &mut P) -> CatchUp<S> {
+    port.release_host();
+    if port.has_comp() {
+        let _ = port.doc_apply_empty_escape();
+    }
+    port.reset_last_char_kind();
+    CatchUp::Lost
+}
+
+pub(crate) enum TimerReapOutcome<S> {
+    Applied(KeyApplied<S>),
+    /// An answer was applied and a key behind it is now waiting for its own.
+    AppliedThenPending(KeyApplied<S>),
+    StillPending,
+    Failed,
+    NoPending,
+}
+
+/// `wait_ms`: how long to wait for the owed answer; `None` takes only one that is there.
+pub(crate) fn process_pending_timer_reap<S, P: PendingKeySessionPort<S>>(
+    port: &mut P,
+    wait_ms: Option<u64>,
+) -> TimerReapOutcome<S> {
+    match catch_up(port, wait_ms) {
+        CatchUp::Done(Some(applied)) => TimerReapOutcome::Applied(applied),
+        CatchUp::Done(None) => TimerReapOutcome::NoPending,
+        CatchUp::Waiting(Some(applied)) => TimerReapOutcome::AppliedThenPending(applied),
+        CatchUp::Waiting(None) => TimerReapOutcome::StillPending,
+        CatchUp::Lost => {
+            port.clear_queue();
+            TimerReapOutcome::Failed
         }
     }
 }
 
 pub(crate) fn process_pending_escape<S, P: PendingKeySessionPort<S>>(port: &mut P) -> bool {
     port.escape_pending_key();
+    port.clear_queue();
     let _ = port.take_pending_meta();
     let ok = port.doc_apply_empty_escape();
     port.reset_last_char_kind();
@@ -218,33 +336,50 @@ pub(crate) enum NextKeyOutcome<S> {
     Passthrough,
 }
 
+/// A key arrives while the answer to an earlier one is owed. A key that may be held back does not wait; any other
+/// waits for the answers in front of it and is dropped when they do not come.
 pub(crate) fn process_next_key_during_pending<S, P: PendingKeySessionPort<S>>(
     port: &mut P,
     vk: u32,
     mods: Mods,
     ascii_mode: bool,
 ) -> NextKeyOutcome<S> {
-    let outcome_n = match port.reap_pending_key(Some(client::REPLY_MS)) {
-        ReapResult::Failed { .. } => {
-            let _ = port.take_pending_meta();
-            port.reset_last_char_kind();
-            port.end_stale_comp();
-            return NextKeyOutcome::Aborted { eaten: true };
-        }
-        ReapResult::StillPending => return NextKeyOutcome::KeepStillPending,
-        ReapResult::NoPending => {
-            let _ = port.take_pending_meta();
-            None
-        }
-        ReapResult::Out(out_n) => {
-            let meta_n = port.take_pending_meta().unwrap_or(PendingKeyMeta { vk: 0, mods: 0, composing_before: true });
-            match apply_key_out_port(port, meta_n, &out_n) {
-                Ok(applied_n) => Some(applied_n),
-                Err(()) => return NextKeyOutcome::Aborted { eaten: true },
+    let mut last = None;
+    let mut wait_ms = None;
+    loop {
+        match catch_up(port, wait_ms) {
+            CatchUp::Lost => {
+                port.clear_queue();
+                return NextKeyOutcome::Aborted { eaten: true };
             }
+            CatchUp::Done(applied) => return send_after_answers(port, vk, mods, ascii_mode, applied.or(last)),
+            CatchUp::Waiting(applied) => last = applied.or(last),
         }
-    };
+        let window = last.as_ref().map_or_else(|| port.live_sel_open(), |a| a.sel_open);
+        let holds = queueable(vk, mods, port.spells(), window) && port.queue_len() < QUEUE_MAX;
+        if wait_ms.is_none() && !(holds && (vk != VK_BACKSPACE || port.leaves_text())) {
+            wait_ms = Some(client::REPLY_MS);
+            continue;
+        }
+        if holds {
+            port.push_queued(QueuedKey {
+                meta: PendingKeyMeta { vk, mods: mods_to_bits(mods), composing_before: true },
+                ascii_mode,
+                pressed_ms: port.now_ms(),
+            });
+        }
+        return last.map_or(NextKeyOutcome::KeepStillPending, NextKeyOutcome::EnteredPendingWithUi);
+    }
+}
 
+/// Sends a key with nothing owed any more. `outcome_n`: the last answer applied.
+fn send_after_answers<S, P: PendingKeySessionPort<S>>(
+    port: &mut P,
+    vk: u32,
+    mods: Mods,
+    ascii_mode: bool,
+    outcome_n: Option<KeyApplied<S>>,
+) -> NextKeyOutcome<S> {
     let composing_after = port.has_comp();
     let (page_keys_after, sel_after) = match &outcome_n {
         Some(a) => (a.page_keys_open, a.sel_open),
@@ -268,7 +403,7 @@ pub(crate) fn process_next_key_during_pending<S, P: PendingKeySessionPort<S>>(
         };
     }
 
-    let key_mods = if ascii_mode { mods } else { Mods { caps: false, ..mods } };
+    let key_mods = keys::core_mods(vk, mods, ascii_mode, composing_or_sel_after, client::last_config().as_ref());
     let Some(raw_k2) = keys::map_key(vk, key_mods, page_keys_after) else {
         return match outcome_n {
             Some(mut a) => {
@@ -342,6 +477,7 @@ pub(in crate::com::service) struct Outcome {
     pub(in crate::com::service) sel_open: bool,
     pub(in crate::com::service) action: RowAction<cand::Show>,
     pub(in crate::com::service) mode_hint: Option<modehint::HintTarget>,
+    pub(in crate::com::service) width_hint: Option<(modehint::HintTarget, bool)>,
     pub(in crate::com::service) pass: bool,
     pub(in crate::com::service) pending: bool,
     pub(in crate::com::service) pred_pending: bool,
@@ -359,6 +495,7 @@ impl Default for Outcome {
             sel_open: false,
             action: RowAction::Hide,
             mode_hint: None,
+            width_hint: None,
             pass: false,
             pending: false,
             pred_pending: false,
@@ -391,6 +528,7 @@ impl<'a> RealPendingKeyPort<'a> {
         sink: &'a ITfCompositionSink,
         spacing_on: bool,
     ) -> Self {
+        svc.catching_up.set(true);
         Self {
             svc,
             ec,
@@ -420,6 +558,12 @@ impl<'a> RealPendingKeyPort<'a> {
         self.suppress_cand.set(privacy.suppress_cand);
         self.privacy_sampled.set(true);
         privacy
+    }
+}
+
+impl Drop for RealPendingKeyPort<'_> {
+    fn drop(&mut self) {
+        self.svc.catching_up.set(false);
     }
 }
 
@@ -477,23 +621,9 @@ impl PendingKeySessionPort<cand::Show> for RealPendingKeyPort<'_> {
     }
     fn insert_passthrough_ascii(&mut self, ch: char, vk: u32, mods: Mods) -> bool {
         let mut kind = self.svc.last_char_kind.get();
-        let res = if self.spacing_on && kind == LastCharKind::Han && cjk_spacing::strict_ascii_alnum(vk, mods).is_some()
-        {
-            doc::insert_spaced_ascii(self.ec, self.ctx, ch, &mut kind)
-        } else {
-            let r = doc::insert_plain_ascii(self.ec, self.ctx, ch);
-            if r.is_ok() {
-                kind = cjk_spacing::passthrough_next_kind(vk, mods);
-            }
-            r
-        };
-        if res.is_ok() {
-            self.svc.last_char_kind.set(kind);
-            true
-        } else {
-            self.svc.last_char_kind.set(LastCharKind::Unknown);
-            false
-        }
+        let typed = self.svc.type_passed_char(self.ec, self.ctx, (ch, vk, mods), self.spacing_on, &mut kind).is_ok();
+        self.svc.last_char_kind.set(if typed { kind } else { LastCharKind::Unknown });
+        typed
     }
     fn note_unhandled_passthrough(&mut self, vk: u32, mods: Mods) {
         self.svc.last_char_kind.set(cjk_spacing::passthrough_next_kind(vk, mods));
@@ -507,11 +637,66 @@ impl PendingKeySessionPort<cand::Show> for RealPendingKeyPort<'_> {
         }
         capture_action(self.ec, self.ctx, &self.svc.comp, &self.svc.last_anchor, out, self.suppress_cand.get())
     }
+    fn adopt_full_width(&mut self, vk: u32, mods: Mods, out: &Out) {
+        self.svc.adopt_full_width(self.ec, self.ctx, vk, mods, out);
+    }
     fn reap_pending_key(&mut self, wait_ms: Option<u64>) -> ReapResult {
         client::reap_pending_key(wait_ms.map(Duration::from_millis))
     }
     fn escape_pending_key(&mut self) {
         client::escape_pending_key();
+    }
+    fn limit_pending_key(&mut self, deadline_ms: u64) {
+        client::limit_pending_key(deadline_ms);
+    }
+    fn now_ms(&self) -> u64 {
+        client::now_ms()
+    }
+    fn queue_len(&self) -> usize {
+        self.svc.key_queue.try_borrow().map_or(0, |q| q.len())
+    }
+    fn push_queued(&mut self, key: QueuedKey) {
+        if let Ok(mut q) = self.svc.key_queue.try_borrow_mut() {
+            // Room for all at once, so that growing leaves no copy behind.
+            let room = QUEUE_MAX - q.len();
+            q.reserve_exact(room);
+            q.push_back(key);
+        }
+    }
+    fn pop_queued(&mut self) -> Option<QueuedKey> {
+        let mut q = self.svc.key_queue.try_borrow_mut().ok()?;
+        let key = std::mem::take(q.front_mut()?);
+        q.pop_front();
+        Some(key)
+    }
+    fn clear_queue(&mut self) {
+        self.svc.clear_key_queue();
+    }
+    fn field_refuses_text(&mut self) -> bool {
+        !self.svc.active.get()
+            || !TextService_Impl::context_usable(self.ctx)
+            || (self.sample_privacy_once().suppress_cand && !self.svc.sent_from_secure_field.get())
+    }
+    fn spells(&self) -> bool {
+        client::last_config().is_some_and(|c| matches!(c.layout, 2 | 3))
+    }
+    fn leaves_text(&self) -> bool {
+        let Some(cfg) = client::last_config() else { return false };
+        let stays = |vk| {
+            keys::map_key(vk, Mods::default(), false).is_some_and(|k| {
+                k.kind == keys::KIND_CHAR
+                    && if self.spells() { is_letter(vk) } else { keys::may_eat(&cfg, false, false, k) }
+            })
+        };
+        // One Backspace takes a whole mark, also one written as two characters (`……`).
+        let mut before = None;
+        let shown = char::decode_utf16(self.svc.last_preedit.borrow().0.iter().copied())
+            .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .filter(|c| !c.is_whitespace() && before.replace(*c) != Some(*c))
+            .count();
+        let owed = self.svc.pending_key_meta.borrow();
+        let queue = self.svc.key_queue.borrow();
+        leaves_text(shown, owed.iter().chain(queue.iter().map(|k| &k.meta)).map(|m| (m.vk, m.mods)), stays)
     }
     fn ascii_on_cfg(&self) -> bool {
         ascii_on_last_config()
@@ -533,6 +718,8 @@ impl PendingKeySessionPort<cand::Show> for RealPendingKeyPort<'_> {
         }
     }
     fn send_key(&mut self, k: Key, composing: bool, allow_learning: bool, left_context: Vec<u16>) -> Reply {
-        client::key(self.me, k, composing, allow_learning, left_context)
+        let full_width = self.svc.types_full_width(self.ec, self.ctx);
+        self.svc.sent_from_secure_field.set(self.suppress_cand.get());
+        client::key(self.me, k, composing, allow_learning, full_width, left_context)
     }
 }

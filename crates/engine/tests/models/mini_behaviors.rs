@@ -1,5 +1,7 @@
 use super::{Engine, Key, KeyKind, Layout, ResetMode, lex_dir, lm_dir};
-use bopomola_engine::engine::{MOD_CONTROL, MOD_SHIFT};
+use bopomola_engine::engine::{MOD_CONTROL, MOD_SHIFT, Output};
+use bopomola_engine::learn::{Record, context_key};
+use bopomola_engine::learn_store::LearnStore;
 use std::sync::OnceLock;
 
 pub(super) fn shared_standard_lm() -> &'static bopomola_engine::engine::Shared {
@@ -43,6 +45,20 @@ fn symbol_preserves_pending_keys_across_display_modes() {
 
         let (c, p) = press_keys(&mut e, &[Key::ch('5', 0), Key::ch('0', 0), Key::ch('5', MOD_SHIFT)]);
         assert_eq!((c.as_str(), p.as_str()), ("", "50%"), "50% (raw={raw})");
+        e.reset(ResetMode::Discard);
+
+        e.set_full_width(true);
+        let (c, p) = press_keys(&mut e, &[Key::ch('5', 0), Key::ch('0', 0), Key::ch('5', MOD_SHIFT)]);
+        assert_eq!((c.as_str(), p.as_str()), ("", "５０％"), "full-width 50% (raw={raw})");
+        e.set_full_width(false);
+
+        let mut in_window = |modifiers| {
+            e.reset(ResetMode::Discard);
+            press_keys(&mut e, &[Key::ch('u', 0), Key::ch('4', 0), Key::new(KeyKind::Down)]);
+            e.key(Key { modifiers, ..Key::new(KeyKind::Space) }).expect("Space in the window")
+        };
+        let paged = in_window(0);
+        assert!(paged.first > 0 && in_window(MOD_SHIFT) == paged, "Shift+Space turns the page too (raw={raw})");
         e.reset(ResetMode::Discard);
 
         let (c, p) = press_keys(&mut e, &[Key::ch('1', 0), Key::ch('8', 0), Key::ch(';', MOD_SHIFT)]);
@@ -171,19 +187,17 @@ fn backspace_after_symbol_restores_pending_and_digit_run() {
     for raw in [false, true] {
         let mut e = engine_ms_lm(true, raw);
 
-        for len in [30, 31] {
-            let prefix = Key::ch(',', MOD_CONTROL);
-            press_keys(&mut e, &vec![prefix; len]);
-            let (sent, _) = press_keys(&mut e, &[Key::ch('5', 0), Key::ch('5', MOD_SHIFT)]);
-            assert_eq!(sent, "，".repeat(len - 29));
-            let (sent, text) = press_keys(
-                &mut e,
-                &[Key::new(KeyKind::Backspace), Key::ch('j', 0), Key::ch('/', 0), Key::new(KeyKind::Space)],
-            );
-            assert!(sent.is_empty());
-            assert_eq!(text, format!("{}中", "，".repeat(29)));
-            e.reset(ResetMode::Discard);
-        }
+        let prefix = "，".repeat(31);
+        press_keys(&mut e, &[Key::ch(',', MOD_CONTROL); 31]);
+        let (sent, _) = press_keys(&mut e, &[Key::ch('5', 0), Key::ch('5', MOD_SHIFT)]);
+        assert!(sent.is_empty());
+        let (sent, text) = press_keys(
+            &mut e,
+            &[Key::new(KeyKind::Backspace), Key::ch('j', 0), Key::ch('/', 0), Key::new(KeyKind::Space)],
+        );
+        assert!(sent.is_empty());
+        assert_eq!(text, format!("{prefix}中"));
+        e.reset(ResetMode::Discard);
 
         for sym in [Key::ch('5', MOD_SHIFT), Key::keypad('+', 0), Key::ch(',', MOD_CONTROL)] {
             let (c, p) = press_keys(
@@ -285,6 +299,13 @@ fn tab_previews_zhuyin_prediction_keeps_menu_and_chains_on_enter() {
     assert_eq!(next.selected, None);
     assert_eq!(next.preedit, format!("{first}ㄑ"));
 
+    e.set_candidate_vertical(true).unwrap();
+    e.reset(ResetMode::Discard);
+    press_keys(&mut e, &[Key::ch('y', 0), Key::new(KeyKind::Down)]);
+    let symbol = e.insert_symbol('☎', false).expect("a symbol of the shell's keypad");
+    assert_eq!((symbol.preedit.as_str(), symbol.selected), ("", None));
+    e.set_candidate_vertical(false).unwrap();
+
     e.reset(ResetMode::Discard);
     e.key(Key::ch('c', 0)).unwrap();
     let with_english = e.key(Key::ch('j', 0)).unwrap().candidates;
@@ -307,4 +328,133 @@ fn tab_previews_zhuyin_prediction_keeps_menu_and_chains_on_enter() {
     let space = e.key(Key::new(KeyKind::Space)).unwrap();
     assert!(space == confirmed, "Space on a preview should pick and chain, not send a trailing space");
     assert_eq!(e.key(Key::new(KeyKind::Enter)).unwrap().commit, c0);
+
+    // Words learned from a pack that is off now: picking one would type other characters.
+    let dir = super::temp_dir("untypable");
+    let (store, _, _) = LearnStore::open(&dir).expect("open the learning directory");
+    let gone: Vec<Record> = ["你毫", "你壕", "你嚎", "你豪", "你濠", "你蠔", "你毫你", "你壕你", "你嚎你", "你豪你"]
+        .iter()
+        .map(|word| Record {
+            context: context_key(&c0),
+            reading: word.chars().map(|c| if c == '你' { "ㄋㄧˇ" } else { "ㄏㄠˊ" }.to_owned()).collect(),
+            word: (*word).to_owned(),
+            weight: 9.0,
+            day: 20_000,
+        })
+        .collect();
+    store.save(&gone).expect("save the records");
+    drop(store);
+    e.set_today(Some(20_000));
+    e.learning_open(&dir).expect("load the records");
+    press_keys(&mut e, &[Key::ch('y', 0), Key::new(KeyKind::Tab)]);
+    assert_eq!(e.key(Key::new(KeyKind::Enter)).expect("Enter").candidates, confirmed.candidates);
+    drop(e);
+    std::fs::remove_dir_all(&dir).expect("remove the learning directory");
+}
+
+#[test]
+fn horizontal_pinyin_candidates_expand_into_a_grid_that_picks_what_it_shows() {
+    let mut e = Engine::new_shared(shared_standard_lm(), Layout::Pinyin, None).unwrap();
+    let key = |e: &mut Engine, kind| e.key(Key::new(kind)).unwrap();
+    let typed = |e: &mut Engine| press_keys(e, &"changxuan".chars().map(|c| Key::ch(c, 0)).collect::<Vec<_>>());
+    let place = |o: &Output| (o.columns, o.first, o.selected.unwrap());
+
+    typed(&mut e);
+    let row = key(&mut e, KeyKind::Right);
+    assert_eq!(place(&row), (0, 0, 1));
+    let grid = key(&mut e, KeyKind::Down);
+    assert_eq!((place(&grid), grid.candidates.len()), ((9, 0, 1), 45));
+    assert_eq!(grid.candidates[..9], row.candidates);
+    assert!((46..=54).contains(&grid.total), "the grid needs a second page with one row");
+
+    for _ in 0..4 {
+        key(&mut e, KeyKind::Down);
+    }
+    assert_eq!(place(&key(&mut e, KeyKind::Left)), (9, 0, 36));
+    for _ in 0..2 {
+        assert_eq!(place(&key(&mut e, KeyKind::Down)), (9, 9, 36));
+    }
+    e.key(Key::ch('-', 0)).unwrap();
+    for next in ['=', ']'] {
+        assert_eq!(place(&e.key(Key::ch(next, 0)).unwrap()), (9, 45, 0));
+        assert_eq!(place(&e.page(-1).unwrap().unwrap()), (9, 0, 0));
+    }
+    key(&mut e, KeyKind::Up);
+    for close in [Key::new(KeyKind::Up), Key::ch('[', 0), Key::new(KeyKind::Esc)] {
+        assert_eq!(place(&e.key(Key::ch(']', 0)).unwrap()), (9, 0, 0));
+        let closed = e.key(close).unwrap();
+        assert_eq!((place(&closed), closed.preedit.as_str()), ((0, 0, 0), "changxuan"));
+    }
+    e.reset(ResetMode::Discard);
+
+    for i in 0..45 {
+        typed(&mut e);
+        let shown = key(&mut e, KeyKind::Down).candidates[i].clone();
+        let picked =
+            if i < 9 { e.key(Key::ch((b'1' + i as u8) as char, 0)).unwrap() } else { e.pick(i).unwrap().unwrap() };
+        assert!(picked.commit == shown || picked.preedit.starts_with(&shown), "candidate {i}");
+        assert_eq!(picked.columns, 0);
+        e.reset(ResetMode::Discard);
+    }
+
+    e.set_candidate_vertical(true).unwrap();
+    typed(&mut e);
+    assert_eq!(place(&key(&mut e, KeyKind::Down)), (0, 0, 1));
+    assert!(!e.key(Key::ch(']', 0)).unwrap().commit.is_empty());
+}
+
+#[test]
+fn selection_letters_do_what_the_digits_they_label_do() {
+    let zhuyin = |keys: &str| keys.chars().map(|c| Key::ch(c, 0)).collect::<Vec<_>>();
+    let mark = vec![Key::ch(',', MOD_CONTROL), Key::new(KeyKind::Down)];
+    for (layout, word, unfinished) in [(Layout::Standard, "su3cl3", "y"), (Layout::Eten, "ne3hz3", "n")] {
+        let mut e = Engine::new_shared(shared_standard_lm(), layout, None).unwrap();
+        e.set_key_scheme(1).unwrap();
+        e.set_prediction(true).unwrap();
+        let mut after = |letters: bool, open: &[Key], key: char| {
+            e.set_selection_letters(letters).unwrap();
+            press_keys(&mut e, open);
+            let shown = e.current_output();
+            assert_eq!(shown.letters, letters && shown.selected.is_some());
+            let mut out = e.key(Key::ch(key, 0)).unwrap();
+            assert_eq!(out.letters, letters && out.selected.is_some());
+            out.letters = false;
+            e.reset(ResetMode::Discard);
+            (shown.selected, out)
+        };
+        let row = [zhuyin(unfinished), vec![Key::new(KeyKind::Tab)]].concat();
+        let window = [zhuyin(word), vec![Key::new(KeyKind::Down)]].concat();
+        for open in [&row, &window, &mark] {
+            for (digit, letter) in ('1'..='9').zip("asdfghjkl".chars()) {
+                let expected = after(false, open, digit);
+                assert_eq!(expected.0, Some(0));
+                assert!(after(true, open, letter) == expected && after(true, open, digit) == expected, "{letter}");
+            }
+        }
+        for typing in [zhuyin(unfinished), zhuyin(word)] {
+            assert!(after(true, &typing, 'j') == after(false, &typing, 'j'));
+        }
+    }
+}
+
+#[test]
+fn mixed_words_keep_their_capital_when_english_starts_in_lower_case() {
+    let k = Key::ch('k', MOD_SHIFT);
+    let closed = [k, Key::ch('g', 0), Key::ch('j', 0), Key::new(KeyKind::Space)];
+    let from_row = [k, Key::new(KeyKind::Tab), Key::ch('1', 0)];
+    let from_window = [k, Key::new(KeyKind::Down), Key::ch('1', 0)];
+    let mut e = engine_ms_lm(true, true);
+    e.set_prediction(true).unwrap();
+    for (name, keys) in [("closed", &closed[..]), ("row", &from_row), ("window", &from_window)] {
+        let [as_typed, lowered] = [false, true].map(|on| {
+            e.set_english_lower_first(on).unwrap();
+            e.reset(ResetMode::Discard);
+            let first = e.key(keys[0]).unwrap();
+            assert_eq!(first.preedit, if on { "k" } else { "K" });
+            (first.candidates, press_keys(&mut e, &keys[1..]).1)
+        });
+        assert!(as_typed.1.starts_with('K') && !as_typed.1.is_ascii(), "{name}: {}", as_typed.1);
+        assert_eq!(lowered.1, as_typed.1, "{name}");
+        assert_eq!(lowered.0[0], as_typed.0[0], "{name}");
+    }
 }

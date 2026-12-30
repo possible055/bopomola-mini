@@ -483,8 +483,15 @@ fn word_boost_adds_to_a_learned_word() {
         !learner.teach(&context_key(before), &reading, "乙", "甲", today).is_empty(),
         "premise: a context record for 乙"
     );
-    let learn =
-        Learn { learner: &learner, before, after: None, today, eps_global: LEARN_EPS_GLOBAL, sinit: Sinit::Off };
+    let learn = Learn {
+        learner: &learner,
+        before,
+        after: None,
+        today,
+        eps_global: LEARN_EPS_GLOBAL,
+        sinit: Sinit::Off,
+        user: None,
+    };
     let (plain, on) = (build(None), build(Some(1.0)));
     let run = |c: &CappedLexicon| {
         let nb = decode_segment_learned(c, &reading, &lm, 0.5, "<s>", End::Eos, 64, Some(&learn), true).unwrap();

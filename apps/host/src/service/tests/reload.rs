@@ -1,7 +1,8 @@
 use super::*;
 use crate::service::worker::WorkerOutcome;
-use crate::service::{ShuangpinLoader, run_job_cancellable};
+use crate::service::{UserFiles, run_job_cancellable};
 use bopomola_config::{AppProfiles, StoreError, WatchHandle};
+use bopomola_engine::user_words::{Entry, UserWords};
 use std::sync::atomic::AtomicUsize;
 
 #[test]
@@ -18,7 +19,14 @@ fn debug_trace_records_timeline_jobs_without_input_or_application_names() {
     for k in [ch('s'), ch('u'), ch('3'), ch('c'), ch('l'), ch('3')] {
         let _ = svc.handle(
             1,
-            ClientMsg::Key { ctx: 1, shown_snap: 0, key: k, allow_learning: true, left_context: Vec::new() },
+            ClientMsg::Key {
+                ctx: 1,
+                shown_snap: 0,
+                key: k,
+                allow_learning: true,
+                full_width: false,
+                left_context: Vec::new(),
+            },
             &auth,
         );
     }
@@ -28,18 +36,39 @@ fn debug_trace_records_timeline_jobs_without_input_or_application_names() {
     let _ = svc.handle(1, ClientMsg::Poll { ctx: 1, snap: 0 }, &auth);
     let _ = svc.handle(
         1,
-        ClientMsg::Key { ctx: 1, shown_snap: 0, key: key_enter(), allow_learning: true, left_context: Vec::new() },
+        ClientMsg::Key {
+            ctx: 1,
+            shown_snap: 0,
+            key: key_enter(),
+            allow_learning: true,
+            full_width: false,
+            left_context: Vec::new(),
+        },
         &auth,
     );
 
     let _ = svc.handle(
         1,
-        ClientMsg::Key { ctx: 2, shown_snap: 0, key: ch('j'), allow_learning: false, left_context: Vec::new() },
+        ClientMsg::Key {
+            ctx: 2,
+            shown_snap: 0,
+            key: ch('j'),
+            allow_learning: false,
+            full_width: false,
+            left_context: Vec::new(),
+        },
         &auth,
     );
     let _ = svc.handle(
         1,
-        ClientMsg::Key { ctx: 2, shown_snap: 0, key: key_enter(), allow_learning: false, left_context: Vec::new() },
+        ClientMsg::Key {
+            ctx: 2,
+            shown_snap: 0,
+            key: key_enter(),
+            allow_learning: false,
+            full_width: false,
+            left_context: Vec::new(),
+        },
         &auth,
     );
     let (started, ready) = mpsc::channel();
@@ -134,19 +163,31 @@ fn cancellable_worker_flips_live_token_on_put_and_drop() {
 }
 
 #[test]
-fn unrelated_settings_reload_does_not_reload_custom_shuangpin_or_clear_composition() {
+fn user_files_are_read_again_only_when_they_changed() {
     let loads = Arc::new(AtomicUsize::new(0));
     let loads_bg = Arc::clone(&loads);
     let custom_ini = b"[schema]\nname=Custom\n[initial]\nzh=v\nch=i\nsh=u\n[final]\na=a\no=o\ne=e\ni=i\nu=u\nv=y\nai=l\nei=z\nui=v\nao=k\nou=b\niu=q\nie=x\nve=v\nue=t\ner=r\nan=j\nen=f\nin=n\nun=p\nvn=p\nang=h\neng=g\ning=;\nong=s\nia=w\nua=w\nuo=o\nian=m\nuan=r\nvan=r\niang=d\nuang=d\niong=s\niao=c\nuai=y\n[zero]\no=o\n".to_vec();
-    let loader: ShuangpinLoader = Arc::new(move || {
-        loads_bg.fetch_add(1, Ordering::SeqCst);
-        Some(custom_ini.clone())
-    });
+    let word_reads = Arc::new(AtomicUsize::new(0));
+    let word_reads_bg = Arc::clone(&word_reads);
+    let files = UserFiles {
+        shuangpin: Box::new(move || {
+            loads_bg.fetch_add(1, Ordering::SeqCst);
+            Some(custom_ini.clone())
+        }),
+        user_words: Box::new(move || match word_reads_bg.fetch_add(1, Ordering::SeqCst) {
+            0 => Ok(UserWords::default()),
+            1 => {
+                let mut words = UserWords::default();
+                words.insert(Entry::new("ㄋㄧˇ ㄋㄧˋ", "妳匿").unwrap()).unwrap();
+                Ok(words)
+            }
+            _ => Err("FileRefused"),
+        }),
+    };
     let s = Settings { layout: 2, shuangpin_scheme: 2, shuangpin_custom_gen: 1, ..Settings::default() };
     let store = Arc::new(MemoryStore::new(s));
-    let svc =
-        InputService::new(shared_assets(), Arc::clone(&store) as Arc<dyn SettingsStore>, None, None, Some(loader))
-            .unwrap();
+    let svc = InputService::new(shared_assets(), Arc::clone(&store) as Arc<dyn SettingsStore>, None, None, Some(files))
+        .unwrap();
     assert_eq!(loads.load(Ordering::SeqCst), 1);
 
     let auth = ConnAuth::default();
@@ -158,6 +199,24 @@ fn unrelated_settings_reload_does_not_reload_custom_shuangpin_or_clear_compositi
     assert_eq!(loads.load(Ordering::SeqCst), 1, "unrelated reload must reuse cached custom scheme");
     let after = send_key(&svc, 1, 1, ch('i'), &auth);
     assert!(!after.took_over && !after.preedit.is_empty(), "active composition must stay intact");
+
+    // A program without access to the learned words has the user's own.
+    let sandboxed = ConnAuth { may_learn_read: false, may_learn_write: false, ..ConnAuth::default() };
+    let offered = |generation: u32| {
+        store.write(SettingKey::UserWordsGen, generation).unwrap();
+        svc.on_settings_changed();
+        let mut shown = Vec::new();
+        for c in "nini".chars() {
+            shown = send_key(&svc, 2, 1, ch(c), &sandboxed).candidates;
+        }
+        send_key(&svc, 2, 1, Key { kind: 6, ch: 0, modifiers: 0 }, &sandboxed);
+        shown.iter().any(|c| utf16_to_string(c) == "妳匿")
+    };
+    assert!(!offered(0));
+    assert_eq!(word_reads.load(Ordering::SeqCst), 1, "unrelated reload must reuse the words");
+    assert!(offered(1));
+    assert!(offered(2), "words must stay when the file cannot be read");
+    assert_eq!(word_reads.load(Ordering::SeqCst), 3);
 
     store.write(SettingKey::ShuangpinCustomGen, 2).unwrap();
     svc.on_settings_changed();

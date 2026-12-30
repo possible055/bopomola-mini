@@ -1,14 +1,98 @@
 # Rerank-protect table of the medical pack (docs/spec/lexicon-and-packs.md §2.12, §10); loaded only while the pack is on, same columns as
 # data/lexicon/rerank-protect.tsv: the pack's pinned words, which the semantic rerank may not take out of the n-gram's first choice.
-苯二氮平	ㄅㄣˇ ㄦˋ ㄉㄢˋ ㄆㄧㄥˊ	pin
-迪維舒	ㄉㄧˊ ㄨㄟˊ ㄕㄨ	pin; X=迪為書
-樂比克	ㄌㄜˋ ㄅㄧˇ ㄎㄜˋ	pin
-利福全	ㄌㄧˋ ㄈㄨˊ ㄑㄩㄢˊ	pin
-心超	ㄒㄧㄣ ㄔㄠ	pin; X=新鈔
-心測	ㄒㄧㄣ ㄘㄜˋ	pin; X=新側
-瘦瘦筆	ㄕㄡˋ ㄕㄡˋ ㄅㄧˇ	pin
-瘦瘦針	ㄕㄡˋ ㄕㄡˋ ㄓㄣ	pin
-贊安諾	ㄗㄢˋ ㄢ ㄋㄨㄛˋ	pin
-蘇拉通	ㄙㄨ ㄌㄚ ㄊㄨㄥ	pin
-安得卡	ㄢ ㄉㄜˊ ㄎㄚˇ	pin; X=安德卡
-益斯得	ㄧˋ ㄙ ㄉㄜˊ	pin; X=意思得
+# Fourth column `whole`: protected only when the word is typed alone; inside a sentence the rerank may change it.
+倍克脂	ㄅㄟˋ ㄎㄜˋ ㄓ	auto-rerank; chat/aggressive: X=貝克氏	whole
+半乳寡糖	ㄅㄢˋ ㄖㄨˇ ㄍㄨㄚˇ ㄊㄤˊ	pin; X=半乳寡醣	whole
+皮角	ㄆㄧˊ ㄐㄧㄠˇ	pin; X=埤腳	whole
+木香	ㄇㄨˋ ㄒㄧㄤ	auto-rerank; chat/standard: X=木箱	whole
+福樂	ㄈㄨˊ ㄌㄜˋ	auto-rerank; chat/aggressive: X=福勒	whole
+副睪	ㄈㄨˋ ㄍㄠ	auto-rerank; chat/standard: X=附睪	whole
+得安	ㄉㄜˊ ㄢ	auto-rerank; chat/standard: X=德安	whole
+帶狀疱疹疫苗	ㄉㄞˋ ㄓㄨㄤˋ ㄆㄠˋ ㄓㄣˇ ㄧˋ ㄇㄧㄠˊ	pin; X=帶狀皰疹疫苗	whole
+單純疱疹	ㄉㄢ ㄔㄨㄣˊ ㄆㄠˋ ㄓㄣˇ	pin; X=單純皰疹	whole
+迪維舒	ㄉㄧˊ ㄨㄟˊ ㄕㄨ	pin; X=迪維書	whole
+地黃	ㄉㄧˋ ㄏㄨㄤˊ	auto-rerank; chat/standard: X=帝皇	whole
+第三劑	ㄉㄧˋ ㄙㄢ ㄐㄧˋ	auto-rerank; chat/standard: X=第三季	whole
+電子菸	ㄉㄧㄢˋ ㄗˇ ㄧㄢ	pin; X=電子煙	whole
+頭癬	ㄊㄡˊ ㄒㄧㄢˇ	pin; X=頭顯	whole
+痰音	ㄊㄢˊ ㄧㄣ	pin; X=彈音	whole
+醣化血紅素	ㄊㄤˊ ㄏㄨㄚˋ ㄒㄧㄝˇ ㄏㄨㄥˊ ㄙㄨˋ	pin; X=糖化血紅素	whole
+鐵劑	ㄊㄧㄝˇ ㄐㄧˋ	auto-rerank; chat/standard: X=鐵騎	whole
+內痔	ㄋㄟˋ ㄓˋ	pin; X=內置	whole
+黏多醣	ㄋㄧㄢˊ ㄉㄨㄛ ㄊㄤˊ	pin; X=黏多糖	whole
+樂比克	ㄌㄜˋ ㄅㄧˇ ㄎㄜˋ	pin	whole
+闌尾	ㄌㄢˊ ㄨㄟˇ	auto-rerank; chat/standard: X=藍委	whole
+鋰鹽	ㄌㄧˇ ㄧㄢˊ	auto-rerank; chat/standard: X=李嚴	whole
+利福全	ㄌㄧˋ ㄈㄨˊ ㄑㄩㄢˊ	pin	whole
+利得	ㄌㄧˋ ㄉㄜˊ	auto-rerank; chat/standard: X=立德	whole
+立攝適	ㄌㄧˋ ㄕㄜˋ ㄕˋ	auto-rerank; chat/aggressive: X=例攝氏	whole
+臨得隆	ㄌㄧㄣˊ ㄉㄜˊ ㄌㄨㄥˊ	auto-rerank; chat/standard: X=林德龍	whole
+氯化	ㄌㄩˋ ㄏㄨㄚˋ	auto-rerank; chat/standard: X=綠化	whole
+割膽	ㄍㄜ ㄉㄢˇ	pin; X=疙疸	whole
+肝素	ㄍㄢ ㄙㄨˋ	auto-rerank; chat/standard: X=甘肅	whole
+肛漏	ㄍㄤ ㄌㄡˋ	pin; X=剛漏	whole
+股骨	ㄍㄨˇ ㄍㄨˇ	pin; X=鼓鼓	whole
+穀胱甘肽	ㄍㄨˇ ㄍㄨㄤ ㄍㄢ ㄊㄞˋ	auto-rerank; chat/standard: X=谷胱甘肽	whole
+骨炎	ㄍㄨˇ ㄧㄢˊ	pin; X=股癌	whole
+固倍捷	ㄍㄨˋ ㄅㄟˋ ㄐㄧㄝˊ	auto-rerank; chat/standard: X=故被劫	whole
+卡鉑	ㄎㄚˇ ㄅㄛˊ	auto-rerank; chat/standard: X=卡博	whole
+科部	ㄎㄜ ㄅㄨˋ	auto-rerank; chat/standard: X=柯布	whole
+合谷	ㄏㄜˊ ㄍㄨˇ	auto-rerank; chat/standard: X=河谷	whole
+褐抑定	ㄏㄜˊ ㄧˋ ㄉㄧㄥˋ	auto-rerank; chat/standard: X=和議定	whole
+寒證	ㄏㄢˊ ㄓㄥˋ	auto-rerank; chat/standard: X=韓正	whole
+化生	ㄏㄨㄚˋ ㄕㄥ	auto-rerank; chat/standard: X=華生	whole
+混合痔	ㄏㄨㄣˋ ㄏㄜˊ ㄓˋ	auto-rerank; chat/standard: X=混合制	whole
+磺胺	ㄏㄨㄤˊ ㄢ	auto-rerank; chat/standard: X=黃安	whole
+積聚	ㄐㄧ ㄐㄩˋ	auto-rerank; chat/standard: X=機具	whole
+畸形	ㄐㄧ ㄒㄧㄥˊ	pin; X=機型	whole
+肌鬆	ㄐㄧ ㄙㄨㄥ	pin; X=幾松	whole
+佳糖維	ㄐㄧㄚ ㄊㄤˊ ㄨㄟˊ	auto-rerank; chat/standard: X=加糖為	whole
+兼診	ㄐㄧㄢ ㄓㄣˇ	pin; X=間診	whole
+氣滯	ㄑㄧˋ ㄓˋ	auto-rerank; chat/standard: X=迄至	whole
+鉛丹	ㄑㄧㄢ ㄉㄢ	auto-rerank; chat/standard: X=簽單	whole
+青盲	ㄑㄧㄥ ㄇㄤˊ	pin; X=青芒	whole
+青黛膏	ㄑㄧㄥ ㄉㄞˋ ㄍㄠ	auto-rerank; chat/aggressive: X=清代高	whole
+血證	ㄒㄧㄝˇ ㄓㄥˋ	auto-rerank; chat/standard: X=血症	whole
+腺瘤性瘜肉	ㄒㄧㄢˋ ㄌㄧㄡˊ ㄒㄧㄥˋ ㄒㄧˊ ㄖㄡˋ	auto-rerank; chat/aggressive: X=腺瘤性息肉	whole
+心肌	ㄒㄧㄣ ㄐㄧ	auto-rerank; chat/standard: X=新機	whole
+心超	ㄒㄧㄣ ㄔㄠ	pin; X=新鈔	whole
+心測	ㄒㄧㄣ ㄘㄜˋ	pin; X=新測	whole
+行血	ㄒㄧㄥˊ ㄒㄧㄝˇ	auto-rerank; chat/aggressive: X=型血	whole
+植髮	ㄓˊ ㄈㄚˇ	pin; X=執法	whole
+正子斷層掃描	ㄓㄥˋ ㄗˇ ㄉㄨㄢˋ ㄘㄥˊ ㄙㄠˇ ㄇㄧㄠˊ	pin; X=正子斷層掃瞄	whole
+豬瘟	ㄓㄨ ㄨㄣ	pin; X=朱溫	whole
+常樂	ㄔㄤˊ ㄌㄜˋ	auto-rerank; chat/standard: X=長樂	whole
+腸化生	ㄔㄤˊ ㄏㄨㄚˋ ㄕㄥ	auto-rerank; chat/standard: X=常化生	whole
+腸脹氣	ㄔㄤˊ ㄓㄤˋ ㄑㄧˋ	pin; X=常脹氣	whole
+腸絨毛	ㄔㄤˊ ㄖㄨㄥˊ ㄇㄠˊ	auto-rerank; chat/aggressive: X=長絨毛	whole
+腸溶衣	ㄔㄤˊ ㄖㄨㄥˊ ㄧ	auto-rerank; chat/standard: X=長榮一	whole
+腸溶微粒	ㄔㄤˊ ㄖㄨㄥˊ ㄨㄟˊ ㄌㄧˋ	auto-rerank; chat/standard: X=長榮為例	whole
+唇炎	ㄔㄨㄣˊ ㄧㄢˊ	auto-rerank; chat/standard: X=醇鹽	whole
+瘦瘦筆	ㄕㄡˋ ㄕㄡˋ ㄅㄧˇ	pin	whole
+瘦瘦針	ㄕㄡˋ ㄕㄡˋ ㄓㄣ	pin	whole
+腎盂	ㄕㄣˋ ㄩˊ	auto-rerank; chat/standard: X=甚於	whole
+生殖器疱疹	ㄕㄥ ㄓˊ ㄑㄧˋ ㄆㄠˋ ㄓㄣˇ	pin; X=生殖器皰疹	whole
+若元錠	ㄖㄨㄛˋ ㄩㄢˊ ㄉㄧㄥˋ	auto-rerank; chat/standard: X=若原定	whole
+紫癜	ㄗˇ ㄉㄧㄢˋ	auto-rerank; chat/standard: X=紫電	whole
+蘇拉通	ㄙㄨ ㄌㄚ ㄊㄨㄥ	pin	whole
+阿斯匹林	ㄚ ㄙ ㄆㄧ ㄌㄧㄣˊ	pin; X=阿司匹林	whole
+阿斯匹林	ㄚ ㄙ ㄆㄧˇ ㄌㄧㄣˊ	pin; X=阿司匹林	whole
+安得卡	ㄢ ㄉㄜˊ ㄎㄚˇ	pin; X=安德卡	whole
+益可膚	ㄧˋ ㄎㄜˇ ㄈㄨ	auto-rerank; chat/standard: X=亦可夫	whole
+液劑	ㄧˋ ㄐㄧˋ	auto-rerank; chat/standard: X=藝妓	whole
+易週糖	ㄧˋ ㄓㄡ ㄊㄤˊ	auto-rerank; chat/standard: X=益州堂	whole
+益斯得	ㄧˋ ㄙ ㄉㄜˊ	pin; X=亦思德	whole
+薏苡	ㄧˋ ㄧˇ	auto-rerank; chat/standard: X=意乙	whole
+液劑	ㄧㄝˋ ㄐㄧˋ	auto-rerank; chat/standard: X=夜祭	whole
+腰肌	ㄧㄠ ㄐㄧ	auto-rerank; chat/standard: X=妖姬	whole
+驗痰	ㄧㄢˋ ㄊㄢˊ	pin; X=燕潭	whole
+陰虛	ㄧㄣ ㄒㄩ	auto-rerank; chat/standard: X=殷墟	whole
+屋塵	ㄨ ㄔㄣˊ	pin; X=巫臣	whole
+五臟	ㄨˇ ㄗㄤˋ	auto-rerank; chat/standard: X=武藏	whole
+維骨力	ㄨㄟˊ ㄍㄨˇ ㄌㄧˋ	auto-rerank; chat/standard: X=為鼓勵	whole
+維生	ㄨㄟˊ ㄕㄥ	auto-rerank; chat/standard: X=為生	whole
+偽膜	ㄨㄟˋ ㄇㄛˊ	pin; X=為模	whole
+胃達樂	ㄨㄟˋ ㄉㄚˊ ㄌㄜˋ	auto-rerank; chat/aggressive: X=未達勒	whole
+胃淋巴癌	ㄨㄟˋ ㄌㄧㄣˊ ㄅㄚ˙ ㄞˊ	pin; X=為淋巴癌	whole
+胃造廔	ㄨㄟˋ ㄗㄠˋ ㄌㄡˊ	auto-rerank; chat/aggressive: X=偽造樓	whole
+腕骨	ㄨㄢˋ ㄍㄨˇ	auto-rerank; chat/standard: X=萬股	whole

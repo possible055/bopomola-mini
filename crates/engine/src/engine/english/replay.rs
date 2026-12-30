@@ -156,7 +156,7 @@ impl Engine {
         let by_table = word == english_writing(typed) || self.fixed.iter().any(|f| f.start == at && f.own.is_some());
         let mut letters = if by_table { typed.to_string() } else { word.to_string() };
         letters.pop();
-        self.run = letters;
+        self.open_run(letters);
         self.run_ascii = (self.ascii || !by_table) && !self.run.is_empty();
         // docs/spec/english-mixed.md §5.3: a token with a Chinese item reopens as a run a revert opened.
         self.run_rev = !self.run.is_empty() && self.fixed.iter().any(|f| f.start == at && f.zh.is_some());
@@ -183,12 +183,12 @@ impl Engine {
         point: Option<([Option<char>; 3], [Option<Shadow>; 3], String)>,
     ) -> Result<Output, EngineError> {
         self.clear_pend();
-        self.run = text;
+        self.open_run(text);
         self.run_rev = true;
         self.revert_point = point;
         self.reverted = Some(kind);
         self.pred_dirty = true;
-        if self.cursor < self.syls.len() {
+        if self.run_divides() {
             self.refresh()?; // the run opened in front of units: they decode apart from it (docs/spec/english-mixed.md §4.7)
         }
         Ok(self.view(true, String::new()))
@@ -212,7 +212,7 @@ impl Engine {
         let point = (self.pend, self.shadow_key, text.clone());
         if tone == 0 {
             self.clear_pend();
-            self.run = text;
+            self.open_run(text);
             self.run_rev = true;
             self.reverted = Some(Revert::Missing);
             let commit = self.end_run()?;

@@ -1,6 +1,6 @@
 # BopoMola Mini Security and Privacy
 
-The TIP runs inside the application receiving input. The resident host runs separately, owns the engine, and controls access to user learning. Settings writes user preferences directly and queries status or requests learning operations from the host. See [Architecture](architecture.md) for the process diagram and wire format.
+The TIP runs inside the application receiving input. The resident host runs separately, owns the engine, and controls access to user learning. Settings writes user preferences and custom words directly and queries status or requests learning operations from the host. See [Architecture](architecture.md) for the process diagram and wire format.
 
 What the caller may do and what the current input field permits are checked separately. A successful connection does not grant permission to learn, and an ordinary field does not lift the limits on a restricted caller.
 
@@ -34,6 +34,7 @@ The host allows up to 64 pipe instances and four admitted connections per client
 |---|---|---|---|
 | Type and select candidates | Yes | Yes | Yes |
 | Use learned entries for scoring | Yes | Yes | No |
+| Use custom words | Yes | Yes | Yes |
 | Record learning or supply left context | Conditional | No | No |
 | Clear learning through the host | Yes | Yes | No |
 | Query active inference backend (`GetBackend`) | Yes | Yes | No |
@@ -43,6 +44,7 @@ The host allows up to 64 pipe instances and four admitted connections per client
 Plain Medium means exactly Medium integrity, non-elevated, unrestricted, and outside AppContainer. A package identity alone does not imply AppContainer. These permissions do not bypass the TIP's own connection checks or the field rules below.
 
 - **Learning:** On a key, the host combines write permission with the request's `allow_learning` flag. Both a candidate pick and an active-composition mode switch (`SetAscii`) additionally require permission from the owning context's last key.
+- **Custom words:** Every admitted caller can type custom words. A sandboxed program can send its own keys to the host and infer listed words from the returned candidates. It still cannot use learned entries.
 - **Menu actions:** The host checks [action prerequisites](../apps/host/src/startup.rs) against current settings. Settings launches and preference writes are rate-limited separately. A configuration reply alone does not prove a requested toggle took effect.
 - **Per-app Chat:** The language-bar menu no longer offers this toggle; users set per-application rules in Settings. The host still accepts `ToggleThisAppChat` from earlier TIP versions that remain loaded after an upgrade. The action additionally requires automatic profile selection and an eligible executable basename obtained by the host from the client process. A missing or blocked name cannot be replaced by a client-supplied name for this action.
 
@@ -56,12 +58,13 @@ During normal operation the [TIP privacy gate](../apps/tip/src/input/privacy_gat
 
 | Field verdict | Learning writes, left-context reads, automatic CJK spacing | Candidate UI | Mode hints |
 |---|---|---|---|
-| Ordinary field | Eligible | Eligible | Eligible |
+| Ordinary field, or one whose kind cannot be read | Eligible | Eligible | Eligible |
 | Email, login name, or private scope | Blocked | Eligible | Eligible |
 | Password, PIN, or password-style control | Blocked | Hidden | Hidden |
-| Unusable scope data or unexpected sampling failure | Blocked | Not suppressed by this verdict alone | Hidden |
 
-An unsupported scope property is distinct from a failed sample. A missing property interface or `E_NOTIMPL` can mean no scope is provided. The initial value query also tolerates `E_FAIL` on a verified non-password RichEdit control. Invalid values and excessive scope counts take the restrictive failure path.
+The symbol keypad, full-width input, and the `Ctrl+Alt+G` Simplified Chinese toggle follow the mode-hint column. The symbol keypad additionally requires a text selection or an active composition.
+
+Many applications provide no usable input scope for ordinary text fields. A missing property, a query error, an invalid value, or a list of more than 256 scopes therefore does not restrict the field. If an application does not identify a password field through either an input scope or `ES_PASSWORD`, the TIP treats it as an ordinary field, and a word selected there can be recorded in the local learning file.
 
 When the host identifies a known password manager (`PASSWORD_MANAGERS` in [`ids.rs`](../crates/protocol/src/ids.rs)) from the client process, it denies learning writes and left context. The TIP independently blocks learning on key requests for known password managers or an unavailable executable name. The TIP also skips surrounding-text reads when process information is missing or privacy-blocked.
 
@@ -91,6 +94,14 @@ The [Windows store](../crates/engine/src/learn/store/io.rs) pins the directory, 
 2. **Opening the pipe returned `ERROR_FILE_NOT_FOUND`:** [Offline clear](../apps/settings/src/clear_offline.rs) may run. Missing application or learning directories require no deletion. Otherwise it pins the directories, acquires the exclusive lock, and deletes only the three files named above after validating their handles.
 3. **Verification, protocol, timeout, or other I/O failure:** Report the failure. Do not use offline deletion as a retry for these errors or a host refusal.
 
+## Custom word storage
+
+Custom words are stored in `%LOCALAPPDATA%\BopoMolaMini\user-words.tsv`, a local text file that is not encrypted. It records readings and words, up to 5,000 words and 1 MiB. The file is outside `learning\`: `host.lock` does not cover it, and clearing learning does not remove it.
+
+- **Writing:** Only [Settings](../apps/settings/src/user_words/mod.rs) writes the file. It pins the directory, checks ownership, and creates `user-words.tsv.tmp` for exclusive use with a protected user/SYSTEM DACL and a Medium mandatory label with no-read-up and no-write-up. While holding the temporary file, it reads the current list, applies the edit, and replaces the file by handle. If Settings in another logon session is saving at that moment, the later edit fails and changes nothing.
+- **Invalid content:** Settings reports the problem, with the line number for an invalid line, and blocks adding and deleting until the file is corrected or cleared, so an edit cannot drop the user's words. A file from a later format version can be neither edited nor cleared.
+- **Reading:** The [host reader](../apps/host/src/config/user_words.rs) verifies the directory, ownership, link count, and size, and skips invalid lines. A missing file is an empty list. If the file is refused, unreadable, or in an unsupported format, the host keeps the list already loaded, or starts with an empty one, and writes event 6 with only the stage and error category.
+
 ## Settings and imported files
 
 - The [registry store](../crates/config/src/registry.rs) opens key paths one component at a time without following registry links, treats only absent keys/values as defaults, and reports access, link, or type errors so read-modify-write paths do not overwrite user preferences. Settings values are sanitized by the schema.
@@ -108,7 +119,7 @@ The [update check](../apps/settings/src/update.rs) is the only code in the proje
 
 ## Memory and diagnostics
 
-Do not log keystrokes, composition text, candidates, surrounding text, learning records, or raw application identifiers. Keep input-bearing protocol messages free of `Debug` and keep panic payloads out of diagnostics.
+Do not log keystrokes, composition text, candidates, surrounding text, learning records, custom words, or raw application identifiers. Keep input-bearing protocol messages free of `Debug` and keep panic payloads out of diagnostics.
 
 Opt-in host tracing writes JSONL files under `%LOCALAPPDATA%\BopoMolaMini\debug\`. Events carry processing times, sizes, counts, model statistics and resource usage, not input or application names. Rotation targets 16 MiB per file and ten files. Older traces may contain plaintext; the analyzer filters legacy input fields before reporting or exporting. Upgrading does not sanitize existing files.
 

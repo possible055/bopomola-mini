@@ -27,7 +27,8 @@ fn cfg() -> ClientConfig {
         loaded_packs_mask: 0x1D,
         app_chat_state: APP_CHAT_CHAT,
         candidate_size: 1,
-        ctrl_punct: true,
+        ctrl_punct: 1,
+        shift_punct_full: true,
         space_behavior: 1,
         simplified_output: true,
         mode_hint: true,
@@ -51,6 +52,8 @@ fn out() -> Out {
         candidate_total: 0,
         candidate_vertical: 0,
         candidate_columns: 0,
+        candidate_letters: false,
+        full_width: false,
         english_run_utf16_start: 0,
         english_run_utf16_len: 0,
         active_span_utf16_start: 0,
@@ -80,6 +83,7 @@ fn clients() -> Vec<ClientMsg> {
             shown_snap: 42,
             key: Key { kind: 1, ch: 's' as u32, modifiers: 1 | 2 | 16 },
             allow_learning: true,
+            full_width: false,
             left_context: w("前面文字"),
         },
         ClientMsg::Release { ctx: 7 },
@@ -98,6 +102,8 @@ fn clients() -> Vec<ClientMsg> {
         ClientMsg::MenuAction { action: MenuAction::SetLayoutStandard },
         ClientMsg::MenuAction { action: MenuAction::ToggleThisAppChat },
         ClientMsg::MenuAction { action: MenuAction::ToggleSimplifiedOutput },
+        ClientMsg::InsertSymbol { ctx: 9, symbol: '…', allow_learning: true },
+        ClientMsg::InsertSymbol { ctx: u64::MAX, symbol: '😀', allow_learning: false },
     ]
 }
 
@@ -251,13 +257,13 @@ fn types_are_white_listed_per_direction() {
 
 #[test]
 fn proto_version_and_refuse_and_reserved_type() {
-    assert_eq!(PROTO, 21);
+    assert_eq!(PROTO, 25);
     let f = encode_server(7, &ServerMsg::Refuse { reason: REFUSE_PROTO }).unwrap();
-    let mut want = vec![20, 0, 0, 0, 21, 0, 0x82, 0];
+    let mut want = vec![20, 0, 0, 0, 25, 0, 0x82, 0];
     want.extend_from_slice(&7u64.to_le_bytes());
     want.extend_from_slice(&1u32.to_le_bytes());
     assert!(f == want);
-    for old_proto in (4u16..=20u16).chain([22u16]) {
+    for old_proto in (4u16..=24u16).chain([26u16]) {
         let mut hello = encode_client(9, &ClientMsg::Hello { pid: 2, tid: 3, app_id: vec![] }).unwrap();
         set_proto(&mut hello, old_proto);
         assert!(matches!(HostSession::default().accept(&hello), Accept::VersionMismatch(9)));
@@ -299,11 +305,11 @@ fn client_config_rejects_every_out_of_range_field() {
         let mut sz_cfg = base;
         sz_cfg.candidate_size = sz;
         let frame = encode_server(1, &ServerMsg::Config(sz_cfg)).unwrap();
-        assert_eq!(frame.len(), HEADER_LEN + 38, "ClientConfig body length is 38 bytes");
+        assert_eq!(frame.len(), HEADER_LEN + 39, "ClientConfig body length is 39 bytes");
         assert_eq!(frame[HEADER_LEN + 33], sz, "candidate_size sits at body offset 33");
         assert!(decode_server(&frame) == Some((1, ServerMsg::Config(sz_cfg))));
     }
-    for cp in [false, true] {
+    for cp in 0u8..=CTRL_PUNCT_MAX {
         for sb in 0u8..=SPACE_BEHAVIOR_MAX {
             for so in [false, true] {
                 let mut c = base;
@@ -311,10 +317,10 @@ fn client_config_rejects_every_out_of_range_field() {
                 c.space_behavior = sb;
                 c.simplified_output = so;
                 let frame = encode_server(1, &ServerMsg::Config(c)).unwrap();
-                assert_eq!(frame.len(), HEADER_LEN + 38, "ClientConfig body length is 38 bytes");
-                assert_eq!(frame[HEADER_LEN + 34], u8::from(cp), "ctrl_punct sits at body offset 34");
-                assert_eq!(frame[HEADER_LEN + 35], sb, "space_behavior sits at body offset 35");
-                assert_eq!(frame[HEADER_LEN + 36], u8::from(so), "simplified_output sits at body offset 36");
+                assert_eq!(frame.len(), HEADER_LEN + 39, "ClientConfig body length is 39 bytes");
+                assert_eq!(frame[HEADER_LEN + 34], cp, "ctrl_punct sits at body offset 34");
+                assert_eq!(frame[HEADER_LEN + 36], sb, "space_behavior sits at body offset 36");
+                assert_eq!(frame[HEADER_LEN + 37], u8::from(so), "simplified_output sits at body offset 37");
                 assert!(decode_server(&frame) == Some((1, ServerMsg::Config(c))));
             }
         }
@@ -328,7 +334,7 @@ fn client_config_rejects_every_out_of_range_field() {
         let fw = encode_server(1, &ServerMsg::Welcome { config: m_cfg }).unwrap();
         assert!(decode_server(&fw) == Some((1, ServerMsg::Welcome { config: m_cfg })));
     }
-    let bad: [fn(&mut ClientConfig); 21] = [
+    let bad: [fn(&mut ClientConfig); 23] = [
         |c| c.key_scheme = 2,
         |c| c.layout = 4,
         |c| c.punct_layout = 2,
@@ -344,6 +350,8 @@ fn client_config_rejects_every_out_of_range_field() {
         |c| c.app_chat_state = 0xFF,
         |c| c.candidate_size = 3,
         |c| c.candidate_size = 0xFF,
+        |c| c.ctrl_punct = 3,
+        |c| c.ctrl_punct = 0xFF,
         |c| c.space_behavior = 3,
         |c| c.space_behavior = 0xFF,
         |c| c.loaded_packs_mask = 0x200,
@@ -359,8 +367,8 @@ fn client_config_rejects_every_out_of_range_field() {
         let fw = encode_server(1, &ServerMsg::Welcome { config: c }).unwrap();
         assert!(decode_server(&fw).is_none(), "bad Welcome ClientConfig {i}");
     }
-    // Invalid bool bytes in ClientConfig (english, shift_toggle, cjk_spacing, prediction, browser_first_syllable, abbreviation, candidate_vertical, demote_sensitive, rerank, ctrl_punct, simplified_output, mode_hint).
-    for offset in [15usize, 16, 18, 19, 20, 21, 22, 26, 27, 34, 36, 37] {
+    // Invalid bool bytes in ClientConfig (english, shift_toggle, cjk_spacing, prediction, browser_first_syllable, abbreviation, candidate_vertical, demote_sensitive, rerank, shift_punct_full, simplified_output, mode_hint).
+    for offset in [15usize, 16, 18, 19, 20, 21, 22, 26, 27, 35, 37, 38] {
         let mut f = encode_server(1, &ServerMsg::Config(base)).unwrap();
         f[HEADER_LEN + offset] = 2;
         assert!(decode_server(&f).is_none(), "invalid bool at body offset {offset} in ClientConfig");
@@ -384,6 +392,7 @@ fn bounded_strings_and_page_delta_checks() {
                 shown_snap: 0,
                 key: Key { kind: 1, ch: 'a' as u32, modifiers: 0 },
                 allow_learning: false,
+                full_width: false,
                 left_context: bad,
             },
         )
@@ -397,6 +406,7 @@ fn bounded_strings_and_page_delta_checks() {
             shown_snap: 0,
             key: Key { kind: 1, ch: 'a' as u32, modifiers: 0 },
             allow_learning: false,
+            full_width: false,
             left_context: vec![0x4e00; LEFT_MAX_UTF16 + 1],
         },
     )
@@ -406,6 +416,12 @@ fn bounded_strings_and_page_delta_checks() {
     for bad_delta in [0i8, 2, -2, 127, -128] {
         let f = encode_client(1, &ClientMsg::Page { ctx: 1, shown_snap: 0, delta: bad_delta }).unwrap();
         assert!(decode_client(&f).is_none(), "bad page delta {bad_delta}");
+    }
+    // A keypad symbol is one character that shows as itself.
+    for bad_symbol in [0u32, 0x0A, 0x7F, 0x2028, 0x202E, 0x2066, 0xD800, 0x11_0000] {
+        let mut f = encode_client(1, &ClientMsg::InsertSymbol { ctx: 1, symbol: 'x', allow_learning: false }).unwrap();
+        f[HEADER_LEN + 8..HEADER_LEN + 12].copy_from_slice(&bad_symbol.to_le_bytes());
+        assert!(decode_client(&f).is_none(), "bad symbol {bad_symbol:#x}");
     }
 }
 
@@ -467,6 +483,19 @@ fn cand_max_45_and_out_ok_strict_checks() {
     assert!(out_ok(&o));
     o.candidate_columns = 9;
     assert!(out_ok(&o));
+
+    // Letters label numbered cells only.
+    let lettered = Out { candidate_letters: true, ..open_out(3, 0, 3) };
+    assert!(out_ok(&lettered));
+    assert!(!out_ok(&Out { candidate_letters: true, ..out() }));
+    let passive = Out { candidate_selected: -1, candidate_vertical: 0, ..lettered.clone() };
+    assert!(!out_ok(&passive) && out_ok(&Out { candidate_letters: false, ..passive }));
+    let mut frame = encode_server(1, &ServerMsg::Out(lettered.clone())).unwrap();
+    assert!(decode_server(&frame) == Some((1, ServerMsg::Out(lettered))));
+    let letters_at = HEADER_LEN + 8 + 6 + 4 * 4 + 2;
+    assert_eq!(frame[letters_at], 1);
+    frame[letters_at] = 2;
+    assert!(decode_server(&frame).is_none());
 
     // Passive prediction row checks (candidate_selected == -1 && !candidates.is_empty()).
     let mut pred = out();

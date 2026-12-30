@@ -5,7 +5,7 @@ use bopomola_engine::api::{CandidateConfig, EnglishConfig, KeyConfig, LiveConfig
 use bopomola_engine::engine::{Engine, Key, KeyKind, Layout, MOD_CONTROL, MOD_SHIFT, Output, PACK_ALL, ResetMode};
 use bopomola_engine::flypy::ShuangpinScheme;
 use bopomola_engine::learn::{Learner, NEWWORD, Record};
-use bopomola_engine::learn_store::{FILE, HEADER, LearnStore, MAX_BYTES, Opened, StoreError, TMP};
+use bopomola_engine::learn_store::{FILE, HEADER, LearnStore, MAX_BYTES, Opened, PREV, StoreError, TMP};
 use bopomola_engine::lm::Profile;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -39,18 +39,26 @@ fn type_str(e: &mut Engine, keys: &str) -> Output {
 
 fn default_live() -> LiveConfig {
     LiveConfig {
-        keys: KeyConfig { key_scheme: 0, space_behavior: 0, ctrl_punct: false },
+        keys: KeyConfig { key_scheme: 0, ..KeyConfig::default() },
         punct: PunctConfig { punct_layout: 0, half_punct_mask: 0 },
-        candidates: CandidateConfig { vertical: false, forward: false, prediction: true, abbreviation: false },
+        candidates: CandidateConfig {
+            vertical: false,
+            forward: false,
+            letters: false,
+            prediction: true,
+            abbreviation: false,
+        },
         english: EnglishConfig {
             enabled: false,
             reversal_guard: true,
             key_order: true,
             overwrite: false,
             raw_preedit: false,
+            lower_first: false,
         },
         tolerance: ToleranceConfig { fuzzy: 0, tone3_sandhi: true },
         shuangpin: ShuangpinScheme::builtin(0).unwrap(),
+        user_words: Default::default(),
         rerank: None,
         demote_sensitive: true,
         profile: Profile::Chat,
@@ -290,12 +298,25 @@ fn learn_and_learn_store_windows_roundtrip_filter_and_recovery() {
     assert_eq!(opened, Opened::Loaded { skipped: 1 });
     assert_eq!(loaded.len(), 3);
 
+    // A line cut inside its date still parses; it must not replace the complete record of the same word.
+    let mut content = fs::read_to_string(dir.join(FILE)).unwrap();
+    content.push_str("^>$\tㄐㄧㄣ-ㄊㄧㄢ\t今天\t9\t20");
+    fs::write(dir.join(FILE), content).unwrap();
+    drop(store);
+    let (store, loaded, opened) = LearnStore::open(&dir).unwrap();
+    assert_eq!(opened, Opened::Loaded { skipped: 2 });
+    assert!(loaded.last() == Some(&extra));
+
+    store.keep_previous().unwrap();
+    assert!(dir.join(PREV).is_file());
+
     let alias = parent.join("alias");
     fs::hard_link(dir.join(FILE), &alias).unwrap();
     assert_eq!(store.clear(), Err(StoreError::Io));
     assert!(dir.join(FILE).is_file() && alias.is_file());
     fs::remove_file(alias).unwrap();
     store.clear().unwrap();
+    assert!(!dir.join(PREV).exists());
     drop(store);
     let (_, after_clear, opened) = LearnStore::open(&dir).unwrap();
     assert_eq!(opened, Opened::Fresh);

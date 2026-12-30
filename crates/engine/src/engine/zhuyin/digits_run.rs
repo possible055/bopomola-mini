@@ -404,7 +404,11 @@ impl Engine {
         }
         self.pred_dirty = false;
         self.recompute_pred();
-        let mut o = self.dispatch(k)?;
+        // docs/behavior.md: Shift+letter goes on from these keys as English, whatever `set_shift_letter_unit` says.
+        let unit = std::mem::take(&mut self.shift_letter_unit);
+        let o = self.dispatch(k);
+        self.shift_letter_unit = unit;
+        let mut o = o?;
         o.commit.insert_str(0, &commit);
         Ok(o)
     }

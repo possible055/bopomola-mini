@@ -11,7 +11,7 @@ impl Engine {
     }
 
     pub(in crate::engine) fn pending(&self) -> String {
-        if self.backtick_leader {
+        if self.backtick_leader || self.symbols_open() {
             return "`".to_string();
         }
         let mut s: String = self.pend_prev.iter().chain([&self.pend]).flatten().flatten().collect();
@@ -58,7 +58,7 @@ impl Engine {
     /// Zhuyin. `active_span` measures the unfinished part with this same string.
     pub(in crate::engine) fn unfinished(&self) -> String {
         if !self.run.is_empty() {
-            self.run.clone() // docs/spec/english-mixed.md §4.1: the English run sits at the cursor
+            self.run_shown().into_owned() // docs/spec/english-mixed.md §4.1: the English run sits at the cursor
         } else if self.raw_preedit_shown() {
             let mut raw = self.typed.clone();
             if let Some(tone) = self.pend_tone {
@@ -109,7 +109,7 @@ impl Engine {
             let mut text = self.flypy.confirmed_text();
             let run_start = text.encode_utf16().count() as u32;
             let run = if !self.flypy.en_run.is_empty() {
-                text.push_str(&self.flypy.en_run);
+                text.push_str(&self.flypy.en_run_shown());
                 let end_utf16 = text.encode_utf16().count() as u32;
                 (run_start, end_utf16 - run_start)
             } else {
@@ -194,7 +194,7 @@ impl Engine {
             let len = utf16_of(&chars[off_s..off_e]);
             (start, len)
         };
-        let res = if let Some(c) = &self.cands {
+        let res = if let Some(c) = self.cands.as_ref().filter(|c| c.symbols.is_none()) {
             // 2a. Prediction row item
             if c.sel < c.rows.len() {
                 let p = &c.rows[c.sel];
@@ -323,6 +323,8 @@ impl Engine {
             english_run_utf16_len,
             active_span_utf16_start,
             active_span_utf16_len,
+            letters: self.letters_pick(),
+            full_width: self.full_width,
         }
     }
 

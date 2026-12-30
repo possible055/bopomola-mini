@@ -1,5 +1,5 @@
 use super::layout::{HitTarget, MAX_FRAME_DIM, Mode};
-use super::render::{candidate_digit_label, visible_bounds};
+use super::render::{candidate_label, visible_bounds};
 use super::window::STATE;
 use super::*;
 use crate::ui::gfx::Frame;
@@ -65,6 +65,7 @@ fn sample_show(mode: Mode, count: usize, total: u32) -> Show {
             Mode::HorizontalCandExpand => 9,
             _ => 0,
         },
+        letters: false,
         candidate_first: 0,
         candidate_total: total,
         key_scheme: 1,
@@ -76,15 +77,15 @@ fn sample_show(mode: Mode, count: usize, total: u32) -> Show {
 }
 
 #[test]
-fn digit_label_is_bounded_to_1_through_9() {
-    for idx in 0..=8 {
-        let expected = [u16::from(b'1') + idx as u16];
-        assert_eq!(candidate_digit_label(idx), Some(expected));
+fn a_row_has_nine_labels_of_the_keys_that_pick() {
+    for (letters, labels) in [(false, "123456789"), (true, "ASDFGHJKL")] {
+        for (idx, label) in labels.encode_utf16().enumerate() {
+            assert_eq!(candidate_label(idx, letters), Some([label]));
+        }
+        for idx in (9..=30).chain([usize::MAX]) {
+            assert_eq!(candidate_label(idx, letters), None, "idx {idx}");
+        }
     }
-    for idx in 9..=30 {
-        assert_eq!(candidate_digit_label(idx), None, "idx {idx} must not overflow ASCII");
-    }
-    assert_eq!(candidate_digit_label(usize::MAX), None);
 }
 
 #[test]

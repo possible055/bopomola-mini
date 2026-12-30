@@ -36,6 +36,8 @@ pub(super) fn decode_segment_impl<'a>(
     // New words are 2..=NEWWORD_MAX syllables and their reading may be no lexicon reading at all.
     let fresh_on = learn.filter(|ln| ln.learner.has_new_words());
     let max_l = if fresh_on.is_some() { base.max_len.max(NEWWORD_MAX) } else { base.max_len };
+    let user = learn.and_then(Learn::user).filter(|_| pattern.is_none());
+    let max_l = user.map_or(max_l, |u| max_l.max(u.words.max_len()));
     let cfg: Scoring = scoring.into();
     let lam = cfg.lam;
     let tri_on = lm.tri_table(cfg).is_some();
@@ -92,6 +94,7 @@ pub(super) fn decode_segment_impl<'a>(
             learn_today: learn.map_or(0, |l| l.today),
             learn_eps_bits: learn.map_or(0, |l| l.eps_global.to_bits()),
             learn_gen: learn.map_or(0, |l| l.learner.generation()),
+            user_gen: user.map_or(0, |u| u.words.generation()),
             sinit: learn.map_or(Sinit::Off, |l| l.sinit),
         };
         let cur_after = learn.and_then(|l| l.after);
@@ -155,7 +158,9 @@ pub(super) fn decode_segment_impl<'a>(
                                         let list = fresh_cache
                                             .entry((*start, *l))
                                             .or_insert_with(|| ln.learner.new_words(span, ln.today));
-                                        let Some(&(w, _)) = list.iter().find(|&&(w, _)| w == word.as_str()) else {
+                                        let new = list.iter().map(|&(w, _)| w).find(|w| w == word);
+                                        let added = || user?.words.words(span).find(|w| w == word);
+                                        let Some(w) = new.or_else(added) else {
                                             all_resolved = false;
                                             break 'restore;
                                         };
@@ -250,6 +255,16 @@ pub(super) fn decode_segment_impl<'a>(
                 continue;
             }
             let t3 = tone3.and_then(|(t, d)| Some((t.get(i - l..i)?, d)));
+            // The words of the user under the typed reading: those the lexicon has are lifted there (with whether that raises them), the others
+            // are tried after its entries.
+            let (mut lifted, mut added, mut user_best) = (Vec::new(), Vec::new(), None::<f64>);
+            for (w, lp) in user.map_or_else(Vec::new, |u| u.of_reading(&syls[i - l..i])) {
+                match lex.best_lp_with(&syls[i - l..i], w, tone3.is_some()) {
+                    Some(own) => lifted.push((w, lp, lp > own)),
+                    None => added.push((w, lp)),
+                }
+                user_best = Some(user_best.map_or(lp, |b| b.max(lp)));
+            }
             let sources = match pattern {
                 Some((index, units)) => lex.pattern_sources(index, &units[i - l..i], learn, demote),
                 None => lex.sources(&ids[i - l..i], &syls[i - l..i], fuzzy, delta_sound, t3),
@@ -269,17 +284,27 @@ pub(super) fn decode_segment_impl<'a>(
                         .new_words(span, ln.today)
                         .into_iter()
                         .filter(|(w, _)| found.is_none() || !base.has(span, w))
+                        .filter(|(w, _)| !added.iter().any(|a| a.0 == *w))
                         .map(|(w, wt)| (w, newword_score(wt)))
                         .collect(),
                     _ => Vec::new(),
                 };
-                if found.is_none() && fresh.is_empty() {
+                let typed = src.names.is_none();
+                let added: &[(&'a str, f64)] = if typed && !src.colloq { &added } else { &[] };
+                let lifted: &[(&'a str, f64, bool)] = if typed { &lifted } else { &[] };
+                if found.is_none() && fresh.is_empty() && added.is_empty() {
                     continue;
                 }
-                let learned = learn.filter(|ln| found.is_some() && ln.learner.has_reading(span));
+                let learned = learn.filter(|ln| (found.is_some() || !added.is_empty()) && ln.learner.has_reading(span));
                 let range = found.clone().unwrap_or(0..0);
                 let reading_best = if range.is_empty() { 0.0 } else { lex.cent(range.start).score };
                 let best = src.span_best.map_or(reading_best, |sb| sb.max(reading_best));
+                // A pick in some context goes above every word of the reading, so also above those of the user.
+                let best = match user_best.filter(|_| typed) {
+                    Some(u) if range.is_empty() => u,
+                    Some(u) => best.max(u),
+                    None => best,
+                };
                 let dl = if demote { lex.deltas_in(&range) } else { &[] };
                 // Entries to try: the top entries, plus learned words ranked below it (`extra`: only
                 // usable on a path whose context has a learned record for them). A tolerant source has its chosen words and no
@@ -295,6 +320,13 @@ pub(super) fn decode_segment_impl<'a>(
                         .chain(src.extra_picked.iter().map(|&p| (p, true)))
                         .collect(),
                 };
+                if !lifted.is_empty() {
+                    let below = range
+                        .clone()
+                        .skip(per_key)
+                        .filter(|&p| lifted.iter().any(|x| lex.word_of(&lex.cent(p)) == x.0));
+                    entries.extend(below.map(|p| (p, false)));
+                }
                 if let (Some(ln), None) = (learned, &src.names) {
                     let words = ln.learner.words_of(span);
                     let mut seen: HashSet<crate::WordBuf<'_>> =
@@ -352,20 +384,25 @@ pub(super) fn decode_segment_impl<'a>(
                 } else {
                     hits_of = Vec::new();
                 }
-                // Lexicon entries (`Some(position)`), then the new words (`None`: no learned boost, no demotion).
+                // Lexicon entries (`Some(position)`), then the words of the user it lacks (`own`), then the new words (`None`: no demotion, and
+                // no learned boost for the new words).
                 let items = entries
                     .into_iter()
                     .map(|(p, extra)| (p, extra, lex.cent(p)))
-                    .map(|(p, extra, e)| (Some(p), extra, lex.word_of(&e), e.score));
-                for (p, extra, word, lp0) in
-                    items.chain(fresh.iter().map(|&(w, lp)| (None, false, crate::WordBuf::Borrowed(w), lp)))
-                {
+                    .map(|(p, extra, e)| (Some(p), extra, lex.word_of(&e), e.score, false));
+                let added = added.iter().map(|&(w, lp)| (None, false, crate::WordBuf::Borrowed(w), lp, true));
+                let fresh = fresh.iter().map(|&(w, lp)| (None, false, crate::WordBuf::Borrowed(w), lp, false));
+                for (p, extra, word, lp0, own) in items.chain(added).chain(fresh) {
+                    let lift = p.and_then(|_| lifted.iter().find(|x| word == x.0));
+                    let raised = lift.is_some_and(|x| x.2);
+                    let lp0 = lift.filter(|x| x.2).map_or(lp0, |x| x.1);
                     let (wid, pb0) = (lex.model_id_at(lm, p, &word), pow10(lp0));
                     // Context recurrence (docs/spec/decoder.md §4.6): the pairs inside the word, once per word.
                     let (in_word, first) = recur.map_or((0, None), |r| (r.hits(&word), word.chars().next()));
                     // The tolerance penalty rides in the delta (subtracted from the word's term, kept in the path), so that
                     // `Engine::total_score` and the rerank job see the score the decoder used.
-                    let delta = p.and_then(|p| dl.iter().find(|&&(q, _)| q == p)).map_or(0.0, |x| x.1) + src.pen;
+                    let demoted = p.and_then(|p| dl.iter().find(|&&(q, _)| q == p)).map_or(0.0, |x| x.1);
+                    let delta = if lift.is_some() { demoted.min(0.0) } else { demoted } + src.pen;
                     // The word boost (docs/spec/decoder.md §4.8) rides in the delta as a negative part too, once per use of the entry: the entry is the one
                     // under its lexicon reading (`p`, the typed reading's or a tolerant source's), so a path that reaches a table row through a fuzzy,
                     // adjacent-key or sandhi reading gains it as well. A new word (`p` is `None`) and a colloquial row (another position) never do.
@@ -381,8 +418,9 @@ pub(super) fn decode_segment_impl<'a>(
                         _ => 0.0,
                     };
                     for (hi, h) in hyps[i - l].iter().enumerate() {
-                        let (mut lp, mut pb, mut was_boosted, mut sinit_mark) = (lp0, pb0, false, None);
-                        if let Some(ln) = learned.filter(|_| p.is_some()) {
+                        // A raised entry is scored as a learned one: `Engine::total_score` tells both by a score above the entry's own.
+                        let (mut lp, mut pb, mut was_boosted, mut sinit_mark) = (lp0, pb0, raised, None);
+                        if let Some(ln) = learned.filter(|_| p.is_some() || own) {
                             let (lv, ws, sentence_start, fine) = &hits[hits_of[hi]];
                             // Rule 10 (SINIT): a single character under a sentence-start key, the coarse or the fine one.
                             let rule10 = *sentence_start && is_single(&word);

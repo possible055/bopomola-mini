@@ -61,7 +61,7 @@ mod pool_recur_tests {
         g: Option<&RecurGrams>,
     ) -> Stretch {
         let (masked, bonus, order) =
-            pool_lists(texts, ng, || used.iter().map(|s| s.to_string()).collect(), manual, g, None);
+            pool_lists(texts, ng, || used.iter().map(|s| s.to_string()).collect(), (manual, true), g, None);
         Stretch {
             at: 0,
             paths: texts.iter().map(|t| vec![(t.to_string(), 0.0, 0.0, t.chars().count(), false, false)]).collect(),
@@ -82,8 +82,8 @@ mod pool_recur_tests {
     #[test]
     fn the_mixed_word_masks_for_its_job_only() {
         let (cands, ng, manual) = (["恤是", "敘事", "續恤", "恤事"], [0.0, -1.0, -2.0, -3.0], ManualSet::default());
-        assert_eq!(pool_lists(&cands, &ng, Vec::new, &manual, None, Some("恤")).0, [false, true, true, false]);
-        assert_eq!(pool_lists(&cands, &ng, Vec::new, &manual, None, None).0, [false; 4]);
+        assert_eq!(pool_lists(&cands, &ng, Vec::new, (&manual, true), None, Some("恤")).0, [false, true, true, false]);
+        assert_eq!(pool_lists(&cands, &ng, Vec::new, (&manual, true), None, None).0, [false; 4]);
     }
     fn job(s: Stretch, params: (f64, f64, f64)) -> RerankJob {
         let model = toy();
@@ -402,7 +402,7 @@ mod pool_recur_tests {
         let manual = ManualSet::from_pairs([("我們", "ㄨㄛˇ-ㄇㄣ˙"), ("你好", "ㄋㄧˇ-ㄏㄠˇ")]);
         let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(
-            manual_mask(&strs(&used), &[r, d], &manual),
+            manual_mask(&strs(&used), &[r, d], &manual, true),
             [false, true],
             "premise: with R as the base D is masked"
         );
@@ -478,7 +478,7 @@ mod pool_recur_tests {
         let (ll_split, ll_cur) = (l[0].max(l[1]), l[0].min(l[1]));
         let ng = [-1.0, -2.0];
         let g = grams(cur_surf);
-        let (_, bonus, order) = pool_lists(&[split_surf, cur_surf], &ng, Vec::new, &none(), Some(&g), None);
+        let (_, bonus, order) = pool_lists(&[split_surf, cur_surf], &ng, Vec::new, (&none(), true), Some(&g), None);
         assert_eq!(order, vec![1, 0], "premise: {cur_surf} (paths[1]) leads after pool_order");
 
         let word_paths = vec![split_words.to_vec(), vec![cur_words]];
@@ -579,20 +579,12 @@ mod async_rerank_tests {
     }
 
     #[test]
-    fn rerank_excludes_auto_commits_as_the_document_prefix_shrinks() {
+    fn zhuyin_rerank_normalizes_only_document_text() {
         let model = TinyLm::parse(&random_file_v6(Store::Int8, 1, 2, 16, 64, 12, 4, 1)).unwrap();
         let mut e = context_engine(Layout::Standard, Arc::new(model));
         let vocabulary = e.rerank_vocabulary().unwrap();
         assert!(vocabulary.contains('\0') && vocabulary.contains('一') && !vocabulary.contains('好'));
-        e.set_key_scheme(1).unwrap().unwrap();
-        e.set_left_context("前𠀀好好");
-        type_keys(&mut e, &"cl3".repeat(MS_MAX_SYLLABLES));
         let map = HashMap::from([('𠀀', '一'), ('好', '丁')]);
-        for expected in ["一丁丁好", "丁丁好好"] {
-            assert_eq!(type_keys(&mut e, "su3").commit, "好");
-            check_context(&mut e, &map, expected);
-        }
-        e.reset(ResetMode::Discard);
         e.set_left_context("𠀀好");
         type_keys(&mut e, "su3su3");
         check_context(&mut e, &map, "一丁");
@@ -863,26 +855,28 @@ mod async_rerank_tests {
             .map(|pw| (pw.word.clone(), pw.lp, pw.delta, pw.syllables, false, false))
             .collect();
 
-        // Moved selection rejects apply_rerank cleanly.
-        e.key(Key::new(KeyKind::Down)).unwrap();
-        let moved_res = RerankResult {
-            generation,
-            choices: vec![Choice {
-                at: 0,
-                expect: expect.clone(),
-                pick: target_idx,
-                shown: 0,
-                words: target_words.clone(),
-                overturned: false,
-                sinit_diag: None,
-                key: String::new(),
-            }],
-            trace: None,
-        };
-        assert!(e.apply_rerank(moved_res).unwrap().is_none(), "moved selection must reject apply_rerank");
+        // Moved selection or an expanded list rejects apply_rerank cleanly.
+        for (used, undo) in [(KeyKind::Right, KeyKind::Left), (KeyKind::Down, KeyKind::Esc)] {
+            e.key(Key::new(used)).unwrap();
+            let moved_res = RerankResult {
+                generation,
+                choices: vec![Choice {
+                    at: 0,
+                    expect: expect.clone(),
+                    pick: target_idx,
+                    shown: 0,
+                    words: target_words.clone(),
+                    overturned: false,
+                    sinit_diag: None,
+                    key: String::new(),
+                }],
+                trace: None,
+            };
+            assert!(e.apply_rerank(moved_res).unwrap().is_none(), "a list in use must reject apply_rerank");
+            e.key(Key::new(undo)).unwrap();
+        }
 
         // Stale generation rejects apply_rerank cleanly.
-        e.key(Key::new(KeyKind::Up)).unwrap();
         let stale_res = RerankResult {
             generation: generation.wrapping_sub(1),
             choices: vec![Choice {
@@ -965,5 +959,17 @@ mod async_rerank_tests {
         e.key(Key::ch('q', 0)).unwrap();
         e.key(Key::ch('q', 0)).unwrap();
         assert!(e.take_rerank_job().is_none(), "key yielding < 2 sentences must invalidate prior RerankJob");
+
+        // However a composition ends, no piece of what was typed stays.
+        let pieces = |e: &Engine| e.pinyin.front.as_ref().unwrap().1.units_held();
+        for (end, times) in [(KeyKind::Backspace, 7), (KeyKind::Enter, 1)] {
+            assert!(pieces(&e) > 0);
+            for _ in 0..times {
+                e.key(Key::new(end)).unwrap();
+            }
+            assert!(e.composition_empty());
+            assert_eq!(pieces(&e), 0);
+            e.key(Key::ch('n', 0)).unwrap();
+        }
     }
 }

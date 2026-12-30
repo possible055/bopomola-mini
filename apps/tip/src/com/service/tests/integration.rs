@@ -11,6 +11,7 @@ use crate::document::doc::Comp;
 use crate::document::layout_retry::CompAnchorCache;
 use crate::input::cjk_spacing::LastCharKind;
 use crate::input::keys::Mods;
+use crate::input::privacy_gate::{ScopeVerdict, sample_context};
 use crate::input::shift_tap;
 use crate::link::poll::{self, RowAction};
 use crate::tsf::{com_identity_key, same_com_identity};
@@ -23,9 +24,9 @@ use std::rc::Rc;
 use windows::Win32::Foundation::{FALSE, HWND, LPARAM, POINT, RECT, TRUE, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::TextServices::{
-    IS_PASSWORD, ITfComposition, ITfContext, ITfDocumentMgr, ITfFnConfigure, ITfFunction, ITfInputScope,
-    ITfKeyEventSink_Impl, ITfLangBarItemButton, ITfLangBarItemSink, ITfRange, ITfReadOnlyProperty, ITfSource,
-    ITfThreadMgrEventSink_Impl, TF_LBI_CLK_LEFT, TF_LBI_ICON, TF_LBI_STATUS, TF_LBI_TOOLTIP, TF_LC_CHANGE,
+    IS_EMAIL_USERNAME, IS_PASSWORD, ITfComposition, ITfContext, ITfDocumentMgr, ITfFnConfigure, ITfFunction,
+    ITfInputScope, ITfKeyEventSink_Impl, ITfLangBarItemButton, ITfLangBarItemSink, ITfRange, ITfReadOnlyProperty,
+    ITfSource, ITfThreadMgrEventSink_Impl, TF_LBI_CLK_LEFT, TF_LBI_ICON, TF_LBI_STATUS, TF_LBI_TOOLTIP, TF_LC_CHANGE,
     TF_LC_DESTROY,
 };
 use windows::Win32::UI::WindowsAndMessaging::GUITHREADINFO;
@@ -246,6 +247,27 @@ fn langbar_onclick_toggles_ascii_mode_and_notifies_sink() {
     let _ = unsafe { src.UnadviseSink(cookie) };
     btn.detach();
     *svc.langbar.borrow_mut() = None;
+}
+
+#[test]
+fn a_field_that_does_not_say_what_it_takes_is_an_ordinary_one() {
+    let ctx_obj = ComObject::new(MockContext::new(ComObject::new(MockDocMgr).to_interface()));
+    let ctx: ITfContext = ctx_obj.to_interface();
+    let range: ITfRange = ComObject::new(MockRange { ctx: ctx.clone() }).to_interface();
+    let says = |code| ComObject::new(MockInputScope { code }).to_interface::<IUnknown>();
+    for (answer, verdict) in [
+        (ComObject::new(MockDocMgr).to_interface::<IUnknown>(), ScopeVerdict::NORMAL),
+        (says(IS_EMAIL_USERNAME), ScopeVerdict::PRIVATE_ONLY),
+        (says(IS_PASSWORD), ScopeVerdict::PASSWORD_OR_PIN),
+    ] {
+        let prop = MockReadOnlyProp { ctx: ctx.clone(), scope: answer };
+        *ctx_obj.input_scope_prop.borrow_mut() = Some(ComObject::new(prop).to_interface());
+        // SAFETY: a mock context and its range; the mocks ignore the edit cookie.
+        assert_eq!(unsafe { sample_context(1, &ctx, Some(&range)) }, verdict);
+    }
+    // SAFETY: as above; the mock has no selection.
+    assert_eq!(unsafe { sample_context(1, &ctx, None) }, ScopeVerdict::NORMAL, "nor does one without a caret");
+    *ctx_obj.input_scope_prop.borrow_mut() = None;
 }
 
 #[test]

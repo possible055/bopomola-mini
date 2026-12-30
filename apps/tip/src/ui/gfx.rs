@@ -3,7 +3,7 @@ use super::candidate::layout::{MAX_FRAME_DIM, Rect};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicI8, Ordering};
 use std::sync::{Mutex, PoisonError};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, SIZE};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
@@ -21,11 +21,12 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetWindowDpiAwarenessContext,
+    SetThreadDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GA_ROOT, GetAncestor, GetWindowThreadProcessId, IsWindow, ULW_ALPHA, UpdateLayeredWindow,
+    GA_ROOT, GetAncestor, GetWindowRect, GetWindowThreadProcessId, IsWindow, ULW_ALPHA, UpdateLayeredWindow,
 };
 use windows::core::{PCWSTR, w};
 
@@ -146,6 +147,25 @@ pub fn pick_owner(hint: HWND) -> HWND {
     root(unsafe { GetFocus() })
 }
 
+/// Where a text rectangle of `owner`'s app is on the screen: an app that ignores the display scaling gives it unscaled.
+/// Called as the app is, outside a `DpiScope`, so that the two outlines of its window tell the scale.
+pub fn on_screen(owner: HWND, text: RECT) -> RECT {
+    let outline = || {
+        let mut r = RECT::default();
+        // SAFETY: plain query with a live local; fails without a window.
+        unsafe { GetWindowRect(owner, &mut r) }.is_ok().then_some(r).filter(|r| r.right > r.left && r.bottom > r.top)
+    };
+    let app = outline();
+    let _dpi = DpiScope::enter();
+    let (Some(app), Some(screen)) = (app, outline()) else { return text };
+    let map = |v: i32, (from, from_end): (i32, i32), (to, to_end): (i32, i32)| {
+        to + ((i64::from(v) - i64::from(from)) * i64::from(to_end - to) / i64::from(from_end - from)) as i32
+    };
+    let x = |v| map(v, (app.left, app.right), (screen.left, screen.right));
+    let y = |v| map(v, (app.top, app.bottom), (screen.top, screen.bottom));
+    RECT { left: x(text.left), top: y(text.top), right: x(text.right), bottom: y(text.bottom) }
+}
+
 /// Per-Monitor V2 awareness for this thread while it lives, restoring the previous context on drop.
 pub struct DpiScope(DPI_AWARENESS_CONTEXT);
 
@@ -153,6 +173,12 @@ impl DpiScope {
     pub fn enter() -> Self {
         // SAFETY: no preconditions; returns previous context (null on failure).
         Self(unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) })
+    }
+
+    /// The awareness of `owner`'s app, for what a message of our own window makes the app answer: such messages run in the window's.
+    pub fn of_app(owner: HWND) -> Self {
+        // SAFETY: plain query and switch; without a window the context is null and nothing changes.
+        Self(unsafe { SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(owner)) })
     }
 }
 

@@ -8,7 +8,7 @@ pub(in crate::engine) const SPACE_ORIGINAL: u8 = 0;
 pub(in crate::engine) const SPACE_COMMIT: u8 = 1;
 pub(in crate::engine) const SPACE_COMPOSE: u8 = 2;
 
-/// A space unit this preference types: half-width, or U+3000 in key scheme 2's full-width state.
+/// A space unit this preference types: half-width, or U+3000 in the full-width state.
 pub(in crate::engine) fn is_pref_space_unit(reading: &str) -> bool {
     matches!(reading.strip_prefix(PUNCT_PREFIX), Some(" " | "\u{3000}"))
 }
@@ -32,7 +32,7 @@ impl Engine {
     }
 
     pub(in crate::engine) fn pref_space(&self) -> char {
-        ' '
+        self.width_of(' ')
     }
 
     /// Whether a plain Space at the cursor commits (commit mode and the cursor at the end of the composition).

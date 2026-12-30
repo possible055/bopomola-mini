@@ -5,7 +5,8 @@ use super::pred_job::{
 use super::rerank::next_generation;
 use crate::engine::composition::{EN_WORD_KEY, EnWords, Fixed, MixedMark, Pred, PredPreview};
 use crate::engine::{
-    ABBR_MAX_UNITS, ENGLISH_RECORD_MAX, Engine, EngineError, Layout, Output, PREDICT_BACK, PREDICT_MAX, PREDICT_SCAN,
+    ABBR_MAX_UNITS, ENGLISH_RECORD_MAX, Engine, EngineError, Layout, MAX_SYLLABLES, Output, PREDICT_BACK, PREDICT_MAX,
+    PREDICT_SCAN,
 };
 use crate::learn::{EN_PREFIX, Level, NEWWORD, context_key, is_han, record_key};
 use crate::lm::history;
@@ -147,6 +148,13 @@ impl Engine {
         self.recompute_pred();
     }
 
+    /// Whether fixing `word` under `reading` shows it. A word learned from a pack that is off now would show other characters.
+    fn can_type(&self, reading: &[String], word: &str) -> bool {
+        self.in_lexicon(reading, word)
+            || self.is_user_word(reading, word)
+            || self.learner.new_word_day(reading, word).is_some()
+    }
+
     /// O(bucket) learned next-word weights under `key` via `Learner::context_records` (`PRED-CHAIN-2`).
     /// Preserves 2-char `Level::LastChar` matching, deduplicates by `word` keeping max weight, and caps at `PREDICT_MAX`.
     pub(in crate::engine) fn chain_learned_weights(&self, key: &str, today: i64) -> Vec<(Vec<String>, String, f64)> {
@@ -157,7 +165,7 @@ impl Engine {
             if r.word.is_empty() || !r.word.chars().all(is_han) || r.reading.is_empty() {
                 continue;
             }
-            if !seen_pairs.insert((r.reading.as_slice(), r.word.as_str())) {
+            if !seen_pairs.insert((r.reading.as_slice(), r.word.as_str())) || !self.can_type(&r.reading, &r.word) {
                 continue;
             }
             let w = self.learned_weight(key, None, &r.reading, &r.word, today);
@@ -447,8 +455,7 @@ impl Engine {
                 qs.extend(query(n, PGroup::Cursor));
             } else {
                 let symbols: Vec<char> = pending.iter().flatten().copied().collect();
-                let (cuts, _) =
-                    abbr_cuts(&symbols, n, ABBR_MAX_UNITS, self.unit_cap(), |s| idx.has_toneless_syllable(s));
+                let (cuts, _) = abbr_cuts(&symbols, n, ABBR_MAX_UNITS, MAX_SYLLABLES, |s| idx.has_toneless_syllable(s));
                 if cuts.len() <= 1 {
                     qs.extend(query(n, PGroup::Cursor));
                 } else {

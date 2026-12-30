@@ -368,6 +368,8 @@ mod tests {
             candidate_total: 0,
             candidate_vertical: 0,
             candidate_columns: 0,
+            candidate_letters: false,
+            full_width: false,
             english_run_utf16_start: 0,
             english_run_utf16_len: 0,
             active_span_utf16_start: 0,

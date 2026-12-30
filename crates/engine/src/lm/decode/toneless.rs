@@ -8,10 +8,18 @@ use crate::trigram::{TriCtx, TriMemo};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+/// Where a cached word can be read again, by its position there.
+#[derive(Clone, Copy)]
+enum WordAt {
+    Lexicon(usize),
+    User(usize),
+}
+
 struct TonelessHyp<'a> {
     score: f64,
     surface: String,
-    words: Vec<(DecodedWord<'a>, Option<usize>, Arc<[String]>)>,
+    /// `None`: a learned new word or a mixed word, which is not cached.
+    words: Vec<(DecodedWord<'a>, Option<WordAt>, Arc<[String]>)>,
     prev: Option<u32>,
     last: Option<u32>,
     ctx: Ctx,
@@ -42,11 +50,13 @@ struct TonelessCacheTag {
     learn_today: i64,
     learn_eps_bits: u64,
     learn_gen: u64,
+    /// 0 without words of the user.
+    user_gen: u64,
     sinit: Sinit,
 }
 
-/// `(lex_pos, lp, delta, syllables, sound, sinit_mark, reading)`
-type CachedTonelessWord = (usize, f64, f64, usize, bool, Option<(f64, f64)>, Arc<[String]>);
+/// `(at, lp, delta, syllables, sound, sinit_mark, reading)`
+type CachedTonelessWord = (WordAt, f64, f64, usize, bool, Option<(f64, f64)>, Arc<[String]>);
 
 struct CachedTonelessHyp {
     score: f64,
@@ -184,10 +194,15 @@ fn decode_segment_toneless_impl<'a>(
     let base = &*lex.base;
     let tl = base.toneless();
     let fresh_on = learn.filter(|ln| ln.learner.has_new_words());
-    let fresh_entries: Vec<(&[String], &str, f64)> =
+    let mut fresh_entries: Vec<(&[String], &str, f64)> =
         fresh_on.map(|ln| ln.learner.new_word_entries(ln.today, true)).unwrap_or_default();
     let base_max = tl.max_len(colloq);
     let max_l = if fresh_on.is_some() { base_max.max(NEWWORD_MAX) } else { base_max };
+    let user = learn.and_then(Learn::user);
+    let max_l = user.map_or(max_l, |u| max_l.max(u.words.max_len()));
+    if let Some(u) = user {
+        fresh_entries.retain(|&(reading, word, _)| !u.words.has(reading, word));
+    }
     let cfg: Scoring = scoring.into();
     let lam = cfg.lam;
     let tri_on = lm.tri_table(cfg).is_some();
@@ -240,6 +255,7 @@ fn decode_segment_toneless_impl<'a>(
             learn_today: learn.map_or(0, |l| l.today),
             learn_eps_bits: learn.map_or(0, |l| l.eps_global.to_bits()),
             learn_gen: learn.map_or(0, |l| l.learner.generation()),
+            user_gen: user.map_or(0, |u| u.words.generation()),
             sinit: learn.map_or(Sinit::Off, |l| l.sinit),
         };
         let cur_after = learn.and_then(|l| l.after);
@@ -270,17 +286,21 @@ fn decode_segment_toneless_impl<'a>(
             if reuse_k > 0 {
                 let start_col = if reuse_k == n { n } else { (reuse_k + 1).saturating_sub(max_l) }.max(1);
                 if start_col <= reuse_k {
+                    let mine = user.map_or(&[][..], |u| u.words.entries());
                     for (dst_slot, src_col) in
                         hyps[start_col..=reuse_k].iter_mut().zip(&cache.cols[start_col - 1..reuse_k])
                     {
                         let mut dst = Vec::with_capacity(src_col.len());
                         for ch in src_col {
                             let mut words = Vec::with_capacity(ch.words.len());
-                            for (pos, lp, delta, l, sound, sinit_mark, r_arc) in &ch.words {
-                                let w = lex.word_of(&lex.cent(*pos));
+                            for (at, lp, delta, l, sound, sinit_mark, r_arc) in &ch.words {
+                                let w = match *at {
+                                    WordAt::Lexicon(pos) => lex.word_of(&lex.cent(pos)),
+                                    WordAt::User(i) => crate::WordBuf::Borrowed(&mine[i].word),
+                                };
                                 words.push((
                                     (w, *lp, *delta, *l, *sound, *sinit_mark, false),
-                                    Some(*pos),
+                                    Some(*at),
                                     Arc::clone(r_arc),
                                 ));
                             }
@@ -353,6 +373,7 @@ fn decode_segment_toneless_impl<'a>(
                 l,
                 learn.map(|ln| ln.learner),
                 &fresh_entries,
+                &user.map_or_else(Vec::new, |u| u.tried(span_segs)),
                 fuzzy,
                 delta_sound,
                 colloq,
@@ -366,7 +387,7 @@ fn decode_segment_toneless_impl<'a>(
                 let dl = if demote && p.is_some() { lex.deltas_in(&item.range) } else { &[] };
                 let (wid, pb0) = (lex.model_id_at(lm, p, &item.word), pow10(item.lp0));
                 let (in_word, first) = recur.map_or((0, None), |r| (r.hits(&item.word), item.word.chars().next()));
-                let delta = p.and_then(|q| dl.iter().find(|&&(x, _)| x == q)).map_or(0.0, |x| x.1) + item.pen;
+                let delta = item.demoted(dl) + item.pen;
                 let delta = match (boost, p) {
                     (Some((pos, v)), Some(q)) if pos.binary_search(&q).is_ok() => delta - v,
                     _ => delta,
@@ -375,13 +396,13 @@ fn decode_segment_toneless_impl<'a>(
                     (Some(rd), Some(p), 1) => lex.term_at(rd, p, &item.r_span[0], &item.word),
                     _ => 0.0,
                 };
-                let has_read_learn =
-                    learn.filter(|_| p.is_some() && learn.is_some_and(|ln| ln.learner.has_reading(&item.r_span)));
+                let at = p.map(WordAt::Lexicon).or(item.user.map(WordAt::User));
+                let has_read_learn = learn.filter(|ln| at.is_some() && ln.learner.has_reading(&item.r_span));
                 let segs_after = &segs[i..];
                 let mut r_arc: Option<Arc<[String]>> = None;
 
                 for h in &hyps[i - l] {
-                    let (mut lp, mut pb, mut was_boosted, mut sinit_mark) = (item.lp0, pb0, false, None);
+                    let (mut lp, mut pb, mut was_boosted, mut sinit_mark) = (item.lp0, pb0, item.raised, None);
                     if let Some(ln) = has_read_learn {
                         let ctx_key = context_key(&format!("{before_tail}{}", h.surface));
                         if ctx_key == crate::learn::SENTINEL {
@@ -503,7 +524,7 @@ fn decode_segment_toneless_impl<'a>(
                             let mut words = h.words.clone();
                             words.push((
                                 (item.word.clone(), lp, delta, l, item.sound, sinit_mark, false),
-                                p,
+                                at,
                                 Arc::clone(arc),
                             ));
                             let surface = scratch.clone();
@@ -577,8 +598,8 @@ fn decode_segment_toneless_impl<'a>(
             h.tri = lm.tri_of(cfg, h.prev, h.last, &mut memo);
         }
         if tcache_open && let Some((cache, _, _)) = toneless_cache.as_mut() {
-            let all_lex = cand.iter().all(|h| h.words.iter().all(|(_, pos, _)| pos.is_some()));
-            if all_lex {
+            let all_kept = cand.iter().all(|h| h.words.iter().all(|(_, at, _)| at.is_some()));
+            if all_kept {
                 let cached_col: Vec<CachedTonelessHyp> = cand
                     .iter()
                     .map(|h| CachedTonelessHyp {
@@ -587,8 +608,8 @@ fn decode_segment_toneless_impl<'a>(
                         words: h
                             .words
                             .iter()
-                            .map(|((_, lp, delta, l, sound, sinit_mark, _), pos, r_arc)| {
-                                (pos.unwrap(), *lp, *delta, *l, *sound, *sinit_mark, Arc::clone(r_arc))
+                            .map(|((_, lp, delta, l, sound, sinit_mark, _), at, r_arc)| {
+                                (at.unwrap(), *lp, *delta, *l, *sound, *sinit_mark, Arc::clone(r_arc))
                             })
                             .collect(),
                         prev: h.prev,

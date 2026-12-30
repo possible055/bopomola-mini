@@ -14,18 +14,26 @@ use std::collections::HashMap;
 pub fn engine(assets: &Assets, layout: Layout, profile: Profile, learning: bool) -> Result<Engine, &'static str> {
     let build = BuildConfig::new(layout, PACK_ACG | PACK_IT | PACK_MEME | PACK_BEAUTY);
     let live = LiveConfig {
-        keys: KeyConfig { key_scheme: 1, space_behavior: 0, ctrl_punct: false },
+        keys: KeyConfig { key_scheme: 1, ..KeyConfig::default() },
         punct: PunctConfig { punct_layout: 0, half_punct_mask: 0 },
-        candidates: CandidateConfig { vertical: true, forward: false, prediction: true, abbreviation: false },
+        candidates: CandidateConfig {
+            vertical: true,
+            forward: false,
+            letters: false,
+            prediction: true,
+            abbreviation: false,
+        },
         english: EnglishConfig {
             enabled: true,
             reversal_guard: true,
             key_order: true,
             overwrite: false,
             raw_preedit: false,
+            lower_first: false,
         },
         tolerance: ToleranceConfig { fuzzy: 0, tone3_sandhi: true },
         shuangpin: ShuangpinScheme::builtin_microsoft(),
+        user_words: Default::default(),
         rerank: Some(RerankLevel::Standard),
         demote_sensitive: true,
         profile,

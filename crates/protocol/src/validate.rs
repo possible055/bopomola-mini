@@ -40,6 +40,7 @@ impl HostSession {
 
 /// The client's own checks of an `Out`, beyond parsing (WIN-W1 §1.2):
 /// - caret within `preedit`, no control characters in `commit` or `preedit`;
+/// - `candidate_letters` only where cells are numbered (`candidate_selected >= 0`);
 /// - `candidate_vertical <= 2`, `candidate_columns` in `{0, 3, 9}`, `candidates.len() <= CAND_MAX`;
 /// - `english_run_utf16_*`, `active_span_utf16_*`, and `unfinished_span_utf16_*` fit within `preedit.len()` using `u64`
 ///   widened addition (and `unfinished_span_utf16_len == 0` requires `unfinished_span_utf16_start == 0`);
@@ -54,6 +55,9 @@ pub fn out_ok(o: &Out) -> bool {
         return false;
     }
     if o.candidate_vertical > 2 || !matches!(o.candidate_columns, 0 | 3 | 9) {
+        return false;
+    }
+    if o.candidate_letters && o.candidate_selected < 0 {
         return false;
     }
     let pre_len = o.preedit.len() as u64;
@@ -113,12 +117,12 @@ pub fn snapshot_ok(o: &Out) -> bool {
 fn cand_ok(c: &[u16]) -> bool {
     !c.is_empty()
         && c.len() <= CAND_MAX_UTF16
-        && char::decode_utf16(c.iter().copied()).all(|ch| {
-            ch.is_ok_and(|ch| {
-                !ch.is_control()
-                    && !matches!(ch, '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
-            })
-        })
+        && char::decode_utf16(c.iter().copied()).all(|ch| ch.is_ok_and(visible_char))
+}
+
+/// Neither a control character nor a line separator or bidi override.
+pub fn visible_char(c: char) -> bool {
+    !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
 /// Valid UTF-16 with no C0 or C1 control character (U+0000 to U+001F, U+007F to U+009F).

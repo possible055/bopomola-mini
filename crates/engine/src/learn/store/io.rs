@@ -1,5 +1,5 @@
 use super::LearnStore;
-use super::format::{CORRUPT, FILE, HEADER, MAX_BYTES, Opened, StoreError, TMP, lines, parse};
+use super::format::{CORRUPT, FILE, HEADER, MAX_BYTES, Opened, PREV, StoreError, TMP, lines, parse};
 use super::security::{
     OwnedHandle, SecurityDesc, TokenIdentity, absolute_path, ensure_dir_no_reparse, file_info, is_handle_owned_by_us,
     open_handle_raw, path_to_wide, same_file_id, set_not_content_indexed, verify_append_security,
@@ -275,12 +275,15 @@ impl LearnStore {
         }
         let (mut records, mut skipped) = (Vec::<Record>::new(), 0);
         let mut at = std::collections::HashMap::new();
-        for line in lines.filter(|l| !l.is_empty()) {
+        let cut = !bytes.ends_with(b"\n");
+        let mut lines = lines.filter(|l| !l.is_empty()).peekable();
+        while let Some(line) = lines.next() {
             let Some(r) = std::str::from_utf8(line).ok().and_then(parse) else {
                 skipped += 1;
                 continue;
             };
             match at.entry((r.context.clone(), r.reading.clone(), r.word.clone())) {
+                std::collections::hash_map::Entry::Occupied(_) if cut && lines.peek().is_none() => skipped += 1,
                 std::collections::hash_map::Entry::Occupied(e) => records[*e.get()] = r,
                 std::collections::hash_map::Entry::Vacant(e) => {
                     e.insert(records.len());
@@ -331,14 +334,24 @@ impl LearnStore {
     }
 
     pub fn save(&self, records: &[Record]) -> Result<(), StoreError> {
-        self.rewrite(records, false)
+        self.rewrite(FILE, records, false)
     }
 
     pub fn save_forgetting(&self, records: &[Record]) -> Result<(), StoreError> {
-        self.rewrite(records, true)
+        self.rewrite(FILE, records, true)
     }
 
-    fn rewrite(&self, records: &[Record], rename_unsynced: bool) -> Result<(), StoreError> {
+    /// Copies the records `FILE` holds to `PREV`, replacing an older copy. Without a readable `FILE` there is nothing to keep.
+    pub fn keep_previous(&self) -> Result<(), StoreError> {
+        let (records, _) = self.load(&TokenIdentity::current()?)?;
+        if records.is_empty() { Ok(()) } else { self.rewrite(PREV, &records, false) }
+    }
+
+    pub fn delete_previous(&self) -> Result<(), StoreError> {
+        delete_file_safe(&self.abs_dir.join(PREV), &TokenIdentity::current()?)
+    }
+
+    fn rewrite(&self, name: &str, records: &[Record], rename_unsynced: bool) -> Result<(), StoreError> {
         let mut buf = String::with_capacity(64 + records.len() * 40);
         buf.push_str(HEADER);
         buf.push('\n');
@@ -385,7 +398,7 @@ impl LearnStore {
             if unsafe { FlushFileBuffers(h.raw()) } == 0 && !rename_unsynced {
                 return Err(StoreError::Io);
             }
-            rename_by_handle(h.raw(), &self.abs_dir.join(FILE))
+            rename_by_handle(h.raw(), &self.abs_dir.join(name))
         })();
 
         if res.is_err() {
@@ -436,12 +449,12 @@ impl LearnStore {
         if ok != 0 && wrote == want { Ok(()) } else { Err(StoreError::Io) }
     }
 
-    /// Deletes `FILE`, `TMP`, and `CORRUPT` via `FILE_FLAG_OPEN_REPARSE_POINT` + `FileDispositionInfoEx`,
-    /// attempting all three while preserving the directory and its ACL.
+    /// Deletes `FILE`, `TMP`, `CORRUPT`, and `PREV` via `FILE_FLAG_OPEN_REPARSE_POINT` + `FileDispositionInfoEx`,
+    /// attempting all four while preserving the directory and its ACL.
     pub fn clear(&self) -> Result<(), StoreError> {
         let tok = TokenIdentity::current()?;
         let mut res = Ok(());
-        for name in [FILE, TMP, CORRUPT] {
+        for name in [FILE, TMP, CORRUPT, PREV] {
             if delete_file_safe(&self.abs_dir.join(name), &tok).is_err() {
                 res = Err(StoreError::Io);
             }

@@ -570,7 +570,8 @@ mod punct_layout_3_tests {
 #[cfg(test)]
 mod learn_unwind_tests {
     use super::*;
-    use crate::learn_store::LearnStore;
+    use crate::learn::Record;
+    use crate::learn_store::{LearnStore, PREV, PREV_MIN};
 
     fn is_low_integrity_process() -> bool {
         std::process::Command::new("whoami")
@@ -608,6 +609,27 @@ mod learn_unwind_tests {
         e.handle_learn_unwind(Err(Box::new("boom")));
         assert_eq!(e.learning_status(), 1);
         assert!(e.must_rewrite);
+
+        let words = ["你好", "你們", "你的", "你是", "你在", "你有", "你要", "你會", "你說", "你看"];
+        let faded = words.map(|w| Record {
+            context: String::new(),
+            reading: vec!["ㄋㄧˇ".into(), "ㄏㄠˇ".into()],
+            word: w.into(),
+            weight: 1.0,
+            day: 20_000,
+        });
+        let previous = dir.join(PREV);
+        e.set_today(Some(20_365));
+        for (count, kept) in [(PREV_MIN - 1, false), (PREV_MIN, true)] {
+            e.store.as_ref().unwrap().save(&faded[..count]).unwrap();
+            e.learning_open(&dir).unwrap();
+            assert!(e.learner().is_empty());
+            e.rewrite(false);
+            assert_eq!((e.learning_status(), previous.is_file()), (0, kept), "{count} records faded");
+        }
+        assert!(std::fs::read_to_string(&previous).unwrap().contains("你看"));
+        e.rewrite(true);
+        assert_eq!((e.learning_status(), previous.exists()), (0, false), "a forgotten word stays in no copy");
         drop(e);
         let _ = std::fs::remove_dir_all(&dir);
     }

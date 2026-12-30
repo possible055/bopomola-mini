@@ -31,7 +31,7 @@ fn decode_with_bytes(b: &[u8], bytes: CoreBytes) -> R<Core> {
     if manual_strs.len() % 2 != 0 {
         return Err(LexbinError::Manual);
     }
-    let mut manual = ManualSet { words: Vec::with_capacity(manual_strs.len() / 2) };
+    let mut manual = ManualSet { words: Vec::with_capacity(manual_strs.len() / 2), ..ManualSet::default() };
     for p in manual_strs.chunks_exact(2) {
         if p[0].chars().count() > MAX_KEY_LEN {
             return Err(LexbinError::Manual);

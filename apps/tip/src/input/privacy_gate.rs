@@ -1,4 +1,4 @@
-use windows::Win32::Foundation::{E_FAIL, E_NOTIMPL, HWND, S_OK};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::TextServices::{
     IS_ALPHANUMERIC_PIN, IS_ALPHANUMERIC_PIN_SET, IS_EMAIL_SMTPEMAILADDRESS, IS_EMAIL_USERNAME,
     IS_EMAILNAME_OR_ADDRESS, IS_LOGINNAME, IS_NUMERIC_PASSWORD, IS_NUMERIC_PIN, IS_PASSWORD, IS_PRIVATE, ITfContext,
@@ -6,7 +6,7 @@ use windows::Win32::UI::TextServices::{
 };
 use windows::Win32::UI::WindowsAndMessaging::ES_PASSWORD;
 
-/// Unified upper bound on `ITfInputScope::GetInputScopes` count: counts above 256 fail closed.
+/// Most codes `ITfInputScope::GetInputScopes` may answer; a longer list is not read.
 pub const MAX_INPUT_SCOPES: usize = 256;
 
 /// Five `PASSWORD_OR_PIN` codes (`allow_learning = false, suppress_cand = true`):
@@ -23,34 +23,12 @@ pub const IS_LOGINNAME_CODE: i32 = IS_LOGINNAME.0;
 pub const IS_EMAILNAME_OR_ADDRESS_CODE: i32 = IS_EMAILNAME_OR_ADDRESS.0;
 pub const IS_PRIVATE_CODE: i32 = IS_PRIVATE.0;
 
-/// `S_OK`, returned by `windows_core::Error::empty().code()` when COM returns `S_FALSE` with a null out-interface pointer.
-pub const HRESULT_S_OK: i32 = S_OK.0;
-/// `E_NOTIMPL`, treated as absent/unsupported property.
-pub const HRESULT_E_NOTIMPL: i32 = E_NOTIMPL.0;
-/// `E_FAIL`, returned by Win32 RichEdit (`RichEditD2DPT`) when no `InputScope` is registered;
-/// only allowed on verified non-password RichEdit windows (`allow_e_fail == true`).
-pub const HRESULT_E_FAIL: i32 = E_FAIL.0;
-
 /// Win32 `ES_PASSWORD` window style bit, valid on Edit / RichEdit controls.
 pub const ES_PASSWORD_STYLE: u32 = ES_PASSWORD as u32;
 
 /// Buffer length (in UTF-16 code units, including NUL) passed to `GetClassNameW`.
 /// Any return length `>= CLASS_NAME_BUF_LEN - 1` is treated as truncated and rejected.
 pub const CLASS_NAME_BUF_LEN: usize = 64;
-
-/// Win32 RichEdit class names (lowercase ASCII) whose initial `GetValue(&GUID_PROP_INPUTSCOPE)`
-/// `E_FAIL` may be treated as absent `InputScope` when `GWL_STYLE != 0` and `ES_PASSWORD` is
-/// clear (Narrowed Option 2; strict subset of `EDIT_PASSWORD_CLASSES`, excluding `"edit"`).
-pub const RICHEDIT_CLASSES: [&str; 8] = [
-    "richedit",
-    "richedit20a",
-    "richedit20w",
-    "richedit50a",
-    "richedit50w",
-    "richedit60w",
-    "richeditd2d",
-    "richeditd2dpt",
-];
 
 /// Win32 Edit / RichEdit class names (lowercase ASCII) whose `GWL_STYLE` carries `ES_PASSWORD`.
 pub const EDIT_PASSWORD_CLASSES: [&str; 9] = [
@@ -72,56 +50,40 @@ pub use bopomola_protocol::ids::PASSWORD_MANAGERS;
 pub enum HwndEditKind {
     /// Confirmed Win32 `Edit` or `RichEdit` control with `ES_PASSWORD` set -> block immediately.
     Password,
-    /// Confirmed Win32 `RichEdit` control (one of `RICHEDIT_CLASSES`) with a valid non-zero
-    /// `GWL_STYLE` (`style != 0`) and `ES_PASSWORD` clear -> initial `GetValue` `E_FAIL` may be
-    /// treated as absent `InputScope`.
-    RichEditNonPassword,
-    /// Any other window class, plain Win32 `Edit` without `ES_PASSWORD`, failed/truncated
-    /// `GetClassNameW`, failed `GetWindowLongW` (`style == 0`), or unavailable `HWND` ->
-    /// fail-closed on `GetValue` `E_FAIL`.
+    /// Any other window, also one whose class or style cannot be read.
     Other,
 }
 
-/// Outcome of sampling privacy signals on the current TSF context/range.
+/// What the field in the current TSF context/range allows. A field that does not say what it takes is an ordinary one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScopeVerdict {
     /// Whether this field allows learning, left-context reads, and `CjkSpacing` (`false` on all 10
-    /// sensitive `InputScope` values, `ES_PASSWORD`, or any sampling error / `n > MAX_INPUT_SCOPES`).
+    /// sensitive `InputScope` values and `ES_PASSWORD`).
     pub allow_learning: bool,
-    /// Whether the candidate window must be suppressed (`true` on the 5 password/PIN codes or
-    /// `ES_PASSWORD`; `false` on `PRIVATE_ONLY` and `FAIL_CLOSED`).
+    /// Whether the candidate window must be suppressed (`true` on the 5 password/PIN codes or `ES_PASSWORD`).
     pub suppress_cand: bool,
-    /// Whether sampling failed closed (unexpected COM error, invalid `VARIANT`, missing selection,
-    /// or `n > MAX_INPUT_SCOPES`), distinguishing errors from explicit `PRIVATE_ONLY` scopes.
-    pub fail_closed: bool,
 }
 
 impl ScopeVerdict {
-    pub const NORMAL: Self = Self { allow_learning: true, suppress_cand: false, fail_closed: false };
-    pub const PRIVATE_ONLY: Self = Self { allow_learning: false, suppress_cand: false, fail_closed: false };
-    pub const PASSWORD_OR_PIN: Self = Self { allow_learning: false, suppress_cand: true, fail_closed: false };
-    /// Sampling failure, invalid `VARIANT`, or `n > MAX_INPUT_SCOPES`: fail-closed on learning, left-context,
-    /// `CjkSpacing`, and non-essential hint popups (`modehint` / English break hint).
-    pub const FAIL_CLOSED: Self = Self { allow_learning: false, suppress_cand: false, fail_closed: true };
+    pub const NORMAL: Self = Self { allow_learning: true, suppress_cand: false };
+    pub const PRIVATE_ONLY: Self = Self { allow_learning: false, suppress_cand: false };
+    pub const PASSWORD_OR_PIN: Self = Self { allow_learning: false, suppress_cand: true };
 
     /// Returns `true` when `CjkSpacing` must be suppressed and `LastCharKind` reset to `Unknown`
-    /// (`PASSWORD_OR_PIN`, `PRIVATE_ONLY`, `ES_PASSWORD`, and `FAIL_CLOSED`).
+    /// (`PASSWORD_OR_PIN`, `PRIVATE_ONLY`, and `ES_PASSWORD`).
     pub const fn blocks_cjk_spacing(self) -> bool {
         !self.allow_learning
     }
 
     /// Returns `true` when hint popups (`modehint`) must be suppressed
-    /// (`PASSWORD_OR_PIN`, `ES_PASSWORD`, and `FAIL_CLOSED`; allows `NORMAL` and `PRIVATE_ONLY`).
+    /// (`PASSWORD_OR_PIN` and `ES_PASSWORD`; allows `NORMAL` and `PRIVATE_ONLY`).
     pub const fn blocks_hint(self) -> bool {
-        self.suppress_cand || self.fail_closed
+        self.suppress_cand
     }
 }
 
-/// Single source of truth for classifying a slice of `InputScope` integer codes (checked against `MAX_INPUT_SCOPES`).
+/// Single source of truth for classifying a slice of `InputScope` integer codes.
 pub fn classify_scopes(scopes: &[i32]) -> ScopeVerdict {
-    if scopes.len() > MAX_INPUT_SCOPES {
-        return ScopeVerdict::FAIL_CLOSED;
-    }
     let mut allow_learning = true;
     let mut suppress_cand = false;
     for &code in scopes {
@@ -144,32 +106,7 @@ pub fn classify_scopes(scopes: &[i32]) -> ScopeVerdict {
             _ => {}
         }
     }
-    ScopeVerdict { allow_learning, suppress_cand, fail_closed: false }
-}
-
-/// Classifies an `Err` HRESULT returned by `ITfContext::GetAppProperty(&GUID_PROP_INPUTSCOPE)`.
-///
-/// - `S_OK` (`0`, produced by `windows_core::Error::empty()` when COM returns `S_FALSE` with a `NULL` out-pointer)
-///   or `E_NOTIMPL` (`0x80004001`): app does not expose `GUID_PROP_INPUTSCOPE` -> treat InputScope as absent
-///   (`ScopeVerdict::NORMAL`; still protected by `TF_TMAE_SECUREMODE`, process image gate, host token gate, and `ES_PASSWORD`).
-/// - Any other HRESULT (`E_FAIL`, `TF_E_DISCONNECTED`, `TF_E_NOLOCK`, `E_OUTOFMEMORY`, etc.) -> `ScopeVerdict::FAIL_CLOSED`.
-pub fn classify_get_app_property_err(hresult: i32) -> ScopeVerdict {
-    if matches!(hresult, HRESULT_S_OK | HRESULT_E_NOTIMPL) { ScopeVerdict::NORMAL } else { ScopeVerdict::FAIL_CLOSED }
-}
-
-/// Classifies an `Err` HRESULT returned by the initial `ITfReadOnlyProperty::GetValue(ec, range)`.
-///
-/// - `E_NOTIMPL` (`0x80004001`): property value unsupported -> `ScopeVerdict::NORMAL`.
-/// - `E_FAIL` (`0x80004005`) ONLY when `allow_e_fail` is `true` (active view HWND classified as
-///   `HwndEditKind::RichEditNonPassword`, e.g., Win11 MSIX Notepad `RichEditD2DPT`) -> `ScopeVerdict::NORMAL`.
-/// - Any other HRESULT (including `E_FAIL` when `allow_e_fail == false`, `S_OK`, `S_FALSE`, `TF_E_*`,
-///   `E_OUTOFMEMORY`, `E_INVALIDARG`, `E_ACCESSDENIED`) -> `ScopeVerdict::FAIL_CLOSED`.
-pub fn classify_get_value_err(hresult: i32, allow_e_fail: bool) -> ScopeVerdict {
-    match hresult {
-        HRESULT_E_NOTIMPL => ScopeVerdict::NORMAL,
-        HRESULT_E_FAIL if allow_e_fail => ScopeVerdict::NORMAL,
-        _ => ScopeVerdict::FAIL_CLOSED,
-    }
+    ScopeVerdict { allow_learning, suppress_cand }
 }
 
 /// Returns `true` if `lower_exe` matches the unified 10-entry Windows password manager blocklist.
@@ -218,10 +155,6 @@ fn matches_ascii_ci(class_name: &[u16], expected: &str) -> bool {
         && class_name.iter().zip(expected.bytes()).all(|(&u, b)| u <= 0x7F && (u as u8).to_ascii_lowercase() == b)
 }
 
-pub fn is_richedit_class_utf16(class_name: &[u16]) -> bool {
-    RICHEDIT_CLASSES.iter().any(|&expected| matches_ascii_ci(class_name, expected))
-}
-
 pub fn is_edit_class_utf16(class_name: &[u16]) -> bool {
     EDIT_PASSWORD_CLASSES.iter().any(|&expected| matches_ascii_ci(class_name, expected))
 }
@@ -236,26 +169,10 @@ pub fn class_name_from_buf(buf: &[u16], n: i32) -> Option<&[u16]> {
     Some(&buf[..n as usize])
 }
 
-/// Pure classifier for a Win32 window class name and `GWL_STYLE`:
-/// - Any of the 8 `RICHEDIT_CLASSES`:
-///   - `ES_PASSWORD` set -> `HwndEditKind::Password`
-///   - `style != 0` and `ES_PASSWORD` clear -> `HwndEditKind::RichEditNonPassword`
-///   - `style == 0` (`GetWindowLongW` error sentinel / no styles) -> `HwndEditKind::Other`
-/// - Plain Win32 `"edit"`:
-///   - `ES_PASSWORD` set -> `HwndEditKind::Password`
-///   - otherwise -> `HwndEditKind::Other` (never relaxes `GetValue` `E_FAIL`)
-/// - Any other class, empty, non-ASCII, or truncated (`len >= CLASS_NAME_BUF_LEN - 1`) -> `HwndEditKind::Other`.
+/// Classifies a Win32 window by its class name and `GWL_STYLE`; `ES_PASSWORD` has that meaning only in `EDIT_PASSWORD_CLASSES`.
 pub fn classify_edit_kind(class_name: &[u16], style: u32) -> HwndEditKind {
-    if is_richedit_class_utf16(class_name) {
-        if (style & ES_PASSWORD_STYLE) != 0 {
-            HwndEditKind::Password
-        } else if style != 0 {
-            HwndEditKind::RichEditNonPassword
-        } else {
-            HwndEditKind::Other
-        }
-    } else if matches_ascii_ci(class_name, "edit") {
-        if (style & ES_PASSWORD_STYLE) != 0 { HwndEditKind::Password } else { HwndEditKind::Other }
+    if (style & ES_PASSWORD_STYLE) != 0 && is_edit_class_utf16(class_name) {
+        HwndEditKind::Password
     } else {
         HwndEditKind::Other
     }
@@ -284,8 +201,7 @@ pub fn classify_hwnd_edit(hwnd: HWND) -> HwndEditKind {
 }
 
 /// Classifies the active TSF view's `HWND` (`ctx.GetActiveView()?.GetWnd()`) once for privacy
-/// gating. Any failure to obtain the view or `HWND` returns `HwndEditKind::Other` (fail-closed:
-/// never relaxes `GetValue` `E_FAIL`).
+/// gating. Any failure to obtain the view or `HWND` returns `HwndEditKind::Other`.
 ///
 /// # Safety
 /// `ctx` must be a live `ITfContext`.
@@ -303,24 +219,24 @@ pub fn hwnd_is_edit_password(hwnd: HWND) -> bool {
     classify_hwnd_edit(hwnd) == HwndEditKind::Password
 }
 
-/// Samples `GUID_PROP_INPUTSCOPE` via `ITfContext::GetAppProperty` on `range` inside an active TSF edit session.
-/// Single shared implementation for both `sample_context` (WIN-W4 learning + candidate suppression)
-/// and `range_is_sensitive` (WIN-W5 left-context gating).
-///
-/// - `GetAppProperty` returning `S_OK` (`Error::empty()`, i.e. COM `S_FALSE` + `NULL` out-pointer) or `E_NOTIMPL`
-///   -> `ScopeVerdict::NORMAL` (InputScope absent; other privacy gates still apply). Any other error (including `E_FAIL`) -> `ScopeVerdict::FAIL_CLOSED`.
-/// - Initial `GetValue` returning `E_NOTIMPL`, or `E_FAIL` strictly when `allow_e_fail == true` (caller verified
-///   active view HWND as `HwndEditKind::RichEditNonPassword`) -> `ScopeVerdict::NORMAL`; any other error -> `ScopeVerdict::FAIL_CLOSED`.
-/// - `VT_EMPTY` on a non-empty `range` (`IsEmpty == FALSE`): clones and collapses to `TF_ANCHOR_START` and re-queries
-///   (collapsed re-query stays UNCONDITIONALLY `ScopeVerdict::FAIL_CLOSED` on any error); only if still empty -> `ScopeVerdict::NORMAL`.
-/// - Non-empty `VARIANT` with cast failure, `GetInputScopes` failure, null pointer with `n > 0`, or `n > 256` -> `ScopeVerdict::FAIL_CLOSED`.
+/// Samples `GUID_PROP_INPUTSCOPE` on `range` inside an active TSF edit session. Whatever keeps the answer from being read
+/// leaves an ordinary field.
 ///
 /// # Safety
 /// `ec` is the cookie of the running edit session and `range` belongs to `ctx`.
-pub unsafe fn sample_range(ec: u32, ctx: &ITfContext, range: &ITfRange, allow_e_fail: bool) -> ScopeVerdict {
+pub unsafe fn sample_range(ec: u32, ctx: &ITfContext, range: &ITfRange) -> ScopeVerdict {
+    // SAFETY: caller contract.
+    unsafe { read_scopes(ec, ctx, range) }.unwrap_or(ScopeVerdict::NORMAL)
+}
+
+/// `None`: the app does not say what `range` takes.
+///
+/// # Safety
+/// As `sample_range`.
+unsafe fn read_scopes(ec: u32, ctx: &ITfContext, range: &ITfRange) -> Option<ScopeVerdict> {
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::UI::TextServices::{GUID_PROP_INPUTSCOPE, ITfInputScope, InputScope, TF_ANCHOR_START};
-    use windows_core::Interface;
+    use windows_core::{IUnknown, Interface};
 
     struct CoTaskMemGuard<T>(*mut T);
     impl<T> Drop for CoTaskMemGuard<T> {
@@ -333,118 +249,70 @@ pub unsafe fn sample_range(ec: u32, ctx: &ITfContext, range: &ITfRange, allow_e_
     }
 
     // SAFETY: caller contract; `GUID_PROP_INPUTSCOPE` is a read-only app property.
-    let prop = match unsafe { ctx.GetAppProperty(&GUID_PROP_INPUTSCOPE) } {
-        Ok(p) => p,
-        Err(e) => return classify_get_app_property_err(e.code().0),
-    };
+    let prop = unsafe { ctx.GetAppProperty(&GUID_PROP_INPUTSCOPE) }.ok()?;
     // SAFETY: caller contract.
-    let value = match unsafe { prop.GetValue(ec, range) } {
-        Ok(v) => v,
-        Err(e) => return classify_get_value_err(e.code().0, allow_e_fail),
-    };
-    let value = if value.is_empty() {
-        // `VT_EMPTY` / `S_FALSE` on a non-empty range can indicate multiple property values
-        // across the selection; collapse to `TF_ANCHOR_START` and re-query before allowing.
-        // SAFETY: caller contract.
-        let is_empty_range = match unsafe { range.IsEmpty(ec) } {
-            Ok(b) => b.as_bool(),
-            Err(_) => return ScopeVerdict::FAIL_CLOSED,
+    let mut value = unsafe { prop.GetValue(ec, range) }.ok()?;
+    // SAFETY: caller contract.
+    if value.is_empty() && !unsafe { range.IsEmpty(ec) }.ok()?.as_bool() {
+        // A selection over several values answers with none: ask at its start.
+        // SAFETY: caller contract; `start` is a fresh range in `ctx`.
+        value = unsafe {
+            let start = range.Clone().ok()?;
+            start.Collapse(ec, TF_ANCHOR_START).ok()?;
+            prop.GetValue(ec, &start).ok()?
         };
-        if is_empty_range {
-            return ScopeVerdict::NORMAL;
-        }
-        // SAFETY: caller contract; clone and collapse to start anchor to read the point property value.
-        let Ok(collapsed) = (unsafe { range.Clone() }) else {
-            return ScopeVerdict::FAIL_CLOSED;
-        };
-        // SAFETY: `collapsed` is a fresh range in `ctx` under edit cookie `ec`.
-        if unsafe { collapsed.Collapse(ec, TF_ANCHOR_START) }.is_err() {
-            return ScopeVerdict::FAIL_CLOSED;
-        }
-        // SAFETY: `collapsed` is a valid empty range in `ctx` under edit cookie `ec`.
-        // Collapsed re-query stays unconditionally FAIL_CLOSED on ANY error (never relaxed by
-        // `allow_e_fail` or `E_NOTIMPL`, because the initial `GetValue` already succeeded).
-        let Ok(re_val) = (unsafe { prop.GetValue(ec, &collapsed) }) else {
-            return ScopeVerdict::FAIL_CLOSED;
-        };
-        if re_val.is_empty() {
-            return ScopeVerdict::NORMAL;
-        }
-        re_val
-    } else {
-        value
-    };
-
-    // A non-empty VARIANT was stored in `GUID_PROP_INPUTSCOPE`: strictly fail closed if it
-    // cannot be extracted as `IUnknown` or cast to `ITfInputScope`.
-    let Ok(unknown) = windows_core::IUnknown::try_from(&value) else {
-        return ScopeVerdict::FAIL_CLOSED;
-    };
-    let Ok(scope) = unknown.cast::<ITfInputScope>() else {
-        return ScopeVerdict::FAIL_CLOSED;
-    };
+    }
+    let scope = IUnknown::try_from(&value).ok()?.cast::<ITfInputScope>().ok()?;
     let mut scopes: *mut InputScope = std::ptr::null_mut();
     let mut n = 0u32;
     // SAFETY: `scope` is a live `ITfInputScope`; `_guard` frees `scopes` on every exit path including unwind.
     let res = unsafe { scope.GetInputScopes(&mut scopes, &mut n) };
     let _guard = CoTaskMemGuard(scopes);
-    if res.is_err() || (n as usize) > MAX_INPUT_SCOPES || (n > 0 && scopes.is_null()) {
-        return ScopeVerdict::FAIL_CLOSED;
-    }
-    if n == 0 {
-        return ScopeVerdict::NORMAL;
-    }
     let count = n as usize;
-    let mut codes = [0i32; MAX_INPUT_SCOPES];
-    // SAFETY: `GetInputScopes` succeeded with `1 <= count <= MAX_INPUT_SCOPES` and non-null `scopes`.
-    let slice = unsafe { std::slice::from_raw_parts(scopes, count) };
-    for (dst, src) in codes[..count].iter_mut().zip(slice.iter()) {
-        *dst = src.0;
+    if res.is_err() || scopes.is_null() || count > MAX_INPUT_SCOPES {
+        return None;
     }
-    classify_scopes(&codes[..count])
+    // SAFETY: `GetInputScopes` succeeded with `count` codes at non-null `scopes`; `InputScope` is a transparent `i32`.
+    Some(classify_scopes(unsafe { std::slice::from_raw_parts(scopes.cast::<i32>(), count) }))
 }
 
 /// Boolean sensitivity check for WIN-W5 left-context reads, derived directly from `sample_range`.
 ///
 /// # Safety
 /// `ec` is the cookie of the running edit session and `range` belongs to `ctx`.
-pub unsafe fn range_is_sensitive(ec: u32, ctx: &ITfContext, range: &ITfRange, allow_e_fail: bool) -> bool {
+pub unsafe fn range_is_sensitive(ec: u32, ctx: &ITfContext, range: &ITfRange) -> bool {
     // SAFETY: caller contract.
-    !unsafe { sample_range(ec, ctx, range, allow_e_fail) }.allow_learning
+    !unsafe { sample_range(ec, ctx, range) }.allow_learning
 }
 
-/// Samples privacy signals before sending a key: classifies the active view HWND once (`classify_context_edit`),
-/// immediately returning `PASSWORD_OR_PIN` on Edit/RichEdit `ES_PASSWORD` and setting `allow_e_fail` strictly for
-/// `HwndEditKind::RichEditNonPassword`, then samples `GUID_PROP_INPUTSCOPE` via `GetAppProperty` on `comp_range`
-/// (when composing in `ctx`) or the default selection range inside the active synchronous edit session.
-/// Fails closed on any unexpected error.
+/// Samples privacy signals before sending a key: `PASSWORD_OR_PIN` on an Edit/RichEdit `ES_PASSWORD` window, otherwise the
+/// `GUID_PROP_INPUTSCOPE` of `comp_range` (when composing in `ctx`) or of the default selection.
 ///
 /// # Safety
 /// `ec` is the cookie of the running edit session on `ctx`, and `comp_range` (if `Some`) belongs to `ctx`.
 pub unsafe fn sample_context(ec: u32, ctx: &ITfContext, comp_range: Option<&ITfRange>) -> ScopeVerdict {
+    // SAFETY: caller contract.
+    unsafe {
+        if classify_context_edit(ctx) == HwndEditKind::Password {
+            return ScopeVerdict::PASSWORD_OR_PIN;
+        }
+        match comp_range {
+            Some(range) => sample_range(ec, ctx, range),
+            None => selection(ec, ctx).map_or(ScopeVerdict::NORMAL, |range| sample_range(ec, ctx, &range)),
+        }
+    }
+}
+
+/// The range of the default selection: where typed text goes. `None`: nothing can be typed in `ctx` now.
+///
+/// # Safety
+/// `ec` is the cookie of the running edit session on `ctx`.
+pub unsafe fn selection(ec: u32, ctx: &ITfContext) -> Option<ITfRange> {
     use windows::Win32::UI::TextServices::TF_DEFAULT_SELECTION;
 
-    // SAFETY: caller contract.
-    let allow_e_fail = match unsafe { classify_context_edit(ctx) } {
-        HwndEditKind::Password => return ScopeVerdict::PASSWORD_OR_PIN,
-        HwndEditKind::RichEditNonPassword => true,
-        HwndEditKind::Other => false,
-    };
-    if let Some(range) = comp_range {
-        // SAFETY: caller contract.
-        return unsafe { sample_range(ec, ctx, range, allow_e_fail) };
-    }
     let mut sel = crate::tsf::SelGuard::new();
     let mut fetched = 0u32;
-    // SAFETY: `ec` is the running edit session cookie; `SelGuard` drops `sel.0[0].range` even on unwind.
-    let ok = unsafe { ctx.GetSelection(ec, TF_DEFAULT_SELECTION, &mut sel.0, &mut fetched) }.is_ok();
-    let range = if ok && fetched > 0 { sel.0[0].range.as_ref().cloned() } else { None };
-    drop(sel);
-    match range {
-        Some(r) => {
-            // SAFETY: `r` belongs to `ctx` in edit session `ec`.
-            unsafe { sample_range(ec, ctx, &r, allow_e_fail) }
-        }
-        None => ScopeVerdict::FAIL_CLOSED,
-    }
+    // SAFETY: caller contract; `SelGuard` drops the range even on unwind.
+    unsafe { ctx.GetSelection(ec, TF_DEFAULT_SELECTION, &mut sel.0, &mut fetched) }.ok()?;
+    if fetched > 0 { sel.0[0].range.as_ref().cloned() } else { None }
 }

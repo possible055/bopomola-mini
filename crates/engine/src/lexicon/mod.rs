@@ -371,6 +371,8 @@ pub(crate) fn read_word_buf_from_block_file(
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ManualSet {
     pub(crate) words: Vec<(Vec<char>, Vec<String>)>,
+    /// The protect rows marked `whole`: protected only when the word is typed alone.
+    whole: Vec<(Vec<char>, Vec<String>)>,
 }
 
 impl ManualSet {
@@ -381,23 +383,39 @@ impl ManualSet {
         set
     }
 
-    pub(crate) fn push(&mut self, word: &str, reading: &str) {
+    fn pair(word: &str, reading: &str) -> Option<(Vec<char>, Vec<String>)> {
         let chars: Vec<char> = word.chars().collect();
         let syls: Vec<String> = reading.split('-').map(String::from).collect();
-        if chars.len() == syls.len() {
-            self.words.push((chars, syls));
-        }
+        (chars.len() == syls.len()).then_some((chars, syls))
+    }
+
+    pub(crate) fn push(&mut self, word: &str, reading: &str) {
+        self.words.extend(Self::pair(word, reading));
+    }
+
+    pub(crate) fn push_whole(&mut self, word: &str, reading: &str) {
+        self.whole.extend(Self::pair(word, reading));
     }
 
     pub fn is_empty(&self) -> bool {
-        self.words.is_empty()
+        self.words.is_empty() && self.whole.is_empty()
     }
 
     pub fn len(&self) -> usize {
-        self.words.len()
+        self.words.len() + self.whole.len()
     }
 
-    /// The (word, syllables) pairs.
+    /// Whether `word` under `syls` is protected when it is typed alone.
+    pub(crate) fn has_whole(&self, word: &[char], syls: &[String]) -> bool {
+        self.whole.iter().any(|(w, r)| w == word && r == syls)
+    }
+
+    /// `has_whole` under any reading.
+    pub(crate) fn has_whole_word(&self, word: &str) -> bool {
+        self.whole.iter().any(|(w, _)| w.iter().copied().eq(word.chars()))
+    }
+
+    /// The (word, syllables) pairs protected wherever the first choice holds them.
     pub fn iter(&self) -> impl Iterator<Item = (&[char], &[String])> {
         self.words.iter().map(|(w, r)| (w.as_slice(), r.as_slice()))
     }

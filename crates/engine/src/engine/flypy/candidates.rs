@@ -26,11 +26,13 @@ impl Engine {
         let fuzzy = self.effective_fuzzy();
         let colloq = self.colloq_on();
         let today = if self.learning_read && !self.learner.is_empty() { self.today() } else { 0 };
-        let new_words = if self.learning_read && self.learner.has_new_words() {
+        let mut new_words = if self.learning_read && self.learner.has_new_words() {
             self.learner.new_word_entries(today, false)
         } else {
             Vec::new()
         };
+        new_words.retain(|&(reading, word, _)| !self.is_user_word(reading, word));
+        let user = self.user(today);
         // Completion paths only surface active new words (decayed weight >= ACTIVE),
         // while exact_cands retains decaying entries on full readings so Cmd+Backspace can still forget them.
         let active_new_words: Vec<(&[String], &str, f64)> =
@@ -48,6 +50,7 @@ impl Engine {
             && !top_is_mixed
             && !single_reading.is_empty()
             && !self.in_lexicon(&single_reading, decoded_text)
+            && !self.is_user_word(&single_reading, decoded_text)
             && self.learner.new_word_day(&single_reading, decoded_text).is_some();
 
         let valid_n = crate::flypy::valid_prefix_len(segs);
@@ -88,6 +91,7 @@ impl Engine {
                 crate::fuzzy::DELTA_SOUND,
                 colloq,
                 &new_words,
+                user,
             )
         } else {
             self.lex.toneless_candidates(&segs[..decoded_n], trailing_key, &fkb, colloq, fuzzy, &new_words)
@@ -108,6 +112,7 @@ impl Engine {
                     self.demote,
                     colloq,
                     &active_new_words,
+                    user,
                     pred_active,
                 )
             } else {
@@ -216,6 +221,7 @@ impl Engine {
                 self.demote,
                 colloq,
                 &active_new_words,
+                user,
                 true,
             );
             completions.sort_by(crate::flypy::FlypyCompletion::cmp_rank);

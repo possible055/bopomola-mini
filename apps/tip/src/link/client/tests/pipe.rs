@@ -140,6 +140,8 @@ fn composition(text: &str, pending: bool) -> super::super::Out {
         candidate_total: 0,
         candidate_vertical: 0,
         candidate_columns: 0,
+        candidate_letters: false,
+        full_width: false,
         english_run_utf16_start: 0,
         english_run_utf16_len: 0,
         active_span_utf16_start: 0,
@@ -423,6 +425,7 @@ fn enter_pending_key_on_link(l: &mut super::super::Link, seq_ctx: u64, ch: char)
         super::super::Key { kind: 1, ch: ch as u32, modifiers: 0 },
         true,
         true,
+        false,
         &[],
         false,
     );

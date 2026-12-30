@@ -1,5 +1,7 @@
+use crate::engine::candidates::SymbolLevel;
 use crate::engine::composition::{EN_WORD_KEY, Pred};
 use crate::engine::english::english_writing;
+use crate::engine::user_words::used;
 use crate::engine::zhuyin::{DigitAlt, full_width};
 use crate::engine::{Engine, GRID_ROWS, PAGE_SIZE, WIN_EXPAND_PAGE};
 use crate::learn::{EN_PREFIX, Learner, NEWWORD_MAX, NEWWORD_MIN, PUNCT_PREFIX, digit_of, english_of, is_space_unit};
@@ -46,6 +48,8 @@ pub(in crate::engine) struct Cands {
     pub(in crate::engine) dalt: Option<DigitAlt>,
     /// contract win-fix-e §3.1: locked starting syllable index for `key_scheme == 1` (`None` uses the legacy cursor-left range).
     pub(in crate::engine) anchor_start: Option<usize>,
+    /// The window lists the symbol table (`BacktickKey::Symbols`), not candidates of the composition.
+    pub(in crate::engine) symbols: Option<SymbolLevel>,
 }
 
 impl Cands {
@@ -66,6 +70,7 @@ impl Cands {
             rows: Vec::new(),
             dalt: None,
             anchor_start: None,
+            symbols: None,
         }
     }
 
@@ -247,7 +252,7 @@ impl Engine {
         }
     }
 
-    /// docs/spec/prediction.md §5: the window's list: the row's items in their order, then (without an unfinished
+    /// docs/spec/prediction.md §5: the window's list: the row's items in their order (the words of the user among them), then (without an unfinished
     /// syllable, which has no lexicon candidates) the lexicon's entries for the syllables before the cursor, longest
     /// first, minus the words already listed.
     pub(in crate::engine) fn window_list_for(
@@ -262,21 +267,31 @@ impl Engine {
         // docs/spec/english-mixed.md §4.3: the English word a split took apart follows it (or is first), told apart like the mixed word.
         let whole = self.whole_item();
         let mut rows = if mixed.is_some() || whole.is_some() { Vec::new() } else { rows };
+        let unfinished = self.pend.iter().any(Option::is_some);
+        let max_cap = max_l_cap.unwrap_or(usize::MAX).min(self.avail_for(anchor_start));
+        if !unfinished && anchor_start.is_none() {
+            self.user_words_into_row(&mut rows, max_cap);
+        }
         let mut seen: HashSet<String> = rows.iter().map(|p| p.word.clone()).collect();
         let mut list: Vec<(String, usize)> = rows.iter().map(|p| (p.word.clone(), p.reading.len())).collect();
         list.extend(mixed.clone());
         list.extend(whole);
-        if self.pend.iter().any(Option::is_some) {
+        if unfinished {
             self.variant_move_for(&mut list, &mut rows, anchor_start);
             return (list, HashMap::new(), rows, None);
         }
-        let avail = self.avail_for(anchor_start);
-        let max_cap = max_l_cap.unwrap_or(usize::MAX).min(avail);
         let learner = self.read_learner();
+        let user = used(&self.user_words);
         let today = if learner.is_some_and(Learner::has_new_words) { self.today() } else { 0 };
-        for l in (1..=self.lex.max_len.max(NEWWORD_MAX).min(max_cap)).rev() {
+        for l in (1..=self.max_window_len().min(max_cap)).rev() {
             let (from, to) = self.cand_span(anchor_start, l);
             let key = &self.syls[from..to];
+            // The words of the user come first among the same length, the one added last at the top.
+            for w in user.into_iter().flat_map(|u| u.words(key)) {
+                if seen.insert(w.to_string()) {
+                    list.push((w.to_string(), l));
+                }
+            }
             let lexicon = self.lex.entries_with(key, self.colloq_on());
             // docs/spec/learning.md §8.4: new words first among the same length, so ⌘⌫ reaches them (any weight: a record
             // under ACTIVE is still on disk); one the lexicon has is listed where the lexicon puts it.

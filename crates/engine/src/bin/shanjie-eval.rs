@@ -244,7 +244,7 @@ fn run_lm(args: &[String]) -> Result<(), String> {
             } else {
                 lex.path_readings_with_fuzzy(syls, scored[pool[0]].1.iter().map(|w| (w.0.as_str(), w.3)), &t3, 0)
             };
-            let masked0 = manual_mask(&used, &top0, lex.manual());
+            let masked0 = manual_mask(&used, &top0, lex.manual(), true);
             let bonus: Vec<f64> =
                 top0.iter().map(|c| grams.as_ref().filter(|_| pool_on).map_or(0.0, |g| g.pool_bonus(c))).collect();
             let reordered = pool_order(&ng0, &bonus, &masked0);
@@ -540,18 +540,26 @@ fn build_k2_keys() -> Vec<MatrixKey> {
 
 fn default_live_config(key_scheme: u32, english: bool, raw_preedit: bool) -> LiveConfig {
     LiveConfig {
-        keys: KeyConfig { key_scheme, space_behavior: 0, ctrl_punct: false },
+        keys: KeyConfig { key_scheme, ..KeyConfig::default() },
         punct: PunctConfig { punct_layout: 0, half_punct_mask: HALF_PUNCT_DEFAULT_MASK },
-        candidates: CandidateConfig { vertical: true, forward: false, prediction: true, abbreviation: false },
+        candidates: CandidateConfig {
+            vertical: true,
+            forward: false,
+            letters: false,
+            prediction: true,
+            abbreviation: false,
+        },
         english: EnglishConfig {
             enabled: english,
             reversal_guard: true,
             key_order: true,
             overwrite: false,
             raw_preedit,
+            lower_first: false,
         },
         tolerance: ToleranceConfig { fuzzy: 0, tone3_sandhi: true },
         shuangpin: ShuangpinScheme::builtin_microsoft(),
+        user_words: Default::default(),
         rerank: None,
         demote_sensitive: true,
         profile: Profile::Chat,

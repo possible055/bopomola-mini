@@ -1,5 +1,5 @@
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use bopomola_config::sanitize_shuangpin_custom_name;
 
@@ -90,77 +90,33 @@ pub(crate) use imp::{import, installed_name, reset};
 
 mod imp {
     use super::*;
+    pub(super) use crate::data_file::create;
+    use crate::data_file::{StoreErr, pin, replace_in};
     use bopomola_config::registry as reg;
     use bopomola_config::{RegistryStore, VAL_SHUANGPIN_CUSTOM_GEN, VAL_SHUANGPIN_CUSTOM_NAME, VAL_SHUANGPIN_SCHEME};
     use bopomola_protocol::ids::IDS;
-    use bopomola_winutil::fs::{self, CallerSids, OwnedHandle, OwnedSd};
-    use bopomola_winutil::pipeio;
-    use std::path::{Path, PathBuf};
-    use windows::Win32::Foundation::{
-        ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, ERROR_PATH_NOT_FOUND, GENERIC_READ,
-        GENERIC_WRITE, HANDLE,
-    };
-    use windows::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-    };
-    use windows::Win32::Security::{
-        LABEL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, SetKernelObjectSecurity,
-    };
+    use bopomola_winutil::fs;
+    use std::path::Path;
+    use windows::Win32::Foundation::{GENERIC_READ, HANDLE};
     use windows::Win32::Storage::FileSystem::{
-        CREATE_NEW, CreateFileW, DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-        FILE_ATTRIBUTE_TAG_INFO, FILE_CREATION_DISPOSITION, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAGS_AND_ATTRIBUTES,
-        FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_MODE,
-        FILE_SHARE_NONE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK, FILE_WRITE_ATTRIBUTES,
-        FileAttributeTagInfo, FileRenameInfo, FileRenameInfoEx, FlushFileBuffers, GETFINALPATHNAMEBYHANDLE_FLAGS,
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, FILE_TYPE_DISK, FileAttributeTagInfo, GETFINALPATHNAMEBYHANDLE_FLAGS,
         GetFileInformationByHandleEx, GetFileSizeEx, GetFileType, GetFinalPathNameByHandleW, OPEN_EXISTING,
-        READ_CONTROL, ReadFile, SYNCHRONIZE, SetFileInformationByHandle, VOLUME_NAME_DOS, WRITE_DAC, WRITE_OWNER,
-        WriteFile,
+        READ_CONTROL, ReadFile, VOLUME_NAME_DOS,
     };
     use windows::Win32::System::Registry::{HKEY, KEY_READ, KEY_WRITE};
-    use windows::core::PCWSTR;
 
-    // `Win32_System_WindowsProgramming` is not a feature of this crate (shanjie.h-independent Win32 constants).
-    const FILE_RENAME_FLAG_REPLACE_IF_EXISTS: u32 = 0x1;
-    const FILE_RENAME_FLAG_POSIX_SEMANTICS: u32 = 0x2;
     /// `IO_REPARSE_TAG_ONEDRIVE`.
     const TAG_ONEDRIVE: u32 = 0x8000_0021;
     /// `IO_REPARSE_TAG_CLOUD` .. `IO_REPARSE_TAG_CLOUD_F` (bits 12..15 are the sub-tag).
     const TAG_CLOUD_MASK: u32 = 0xFFFF_0FFF;
     const TAG_CLOUD: u32 = 0x9000_001A;
-    const LABEL_SDDL: &str = "S:(ML;;NRNW;;;ME)";
-
-    fn win32_of(e: &windows::core::Error) -> u32 {
-        pipeio::win32(e)
-    }
 
     fn nul_terminated(p: &[u16]) -> Vec<u16> {
         let mut v = p.to_vec();
         v.push(0);
         v
-    }
-
-    pub(super) fn create(
-        w: &[u16],
-        access: u32,
-        share: FILE_SHARE_MODE,
-        disp: FILE_CREATION_DISPOSITION,
-        flags: FILE_FLAGS_AND_ATTRIBUTES,
-        sa: Option<&SECURITY_ATTRIBUTES>,
-    ) -> Result<OwnedHandle, u32> {
-        // SAFETY: `w` is NUL-terminated; `sa` (when given) outlives the call; the handle is closed by `OwnedHandle`.
-        unsafe { CreateFileW(PCWSTR(w.as_ptr()), access, share, sa.map(|s| s as *const _), disp, flags, None) }
-            .map(OwnedHandle)
-            .map_err(|e| win32_of(&e))
-    }
-
-    fn open_path(
-        path: &Path,
-        access: u32,
-        share: FILE_SHARE_MODE,
-        flags: FILE_FLAGS_AND_ATTRIBUTES,
-    ) -> Result<OwnedHandle, u32> {
-        let w = fs::wide_nul(path).ok_or(ERROR_PATH_NOT_FOUND.0)?;
-        create(&w, access, share, OPEN_EXISTING, flags, None)
     }
 
     fn tag_info(h: HANDLE) -> Option<FILE_ATTRIBUTE_TAG_INFO> {
@@ -275,167 +231,9 @@ mod imp {
         Ok(bytes)
     }
 
-    /// The pinned `<LocalAppData>\<timing_dir>` (Layers 1 and 2) and the caller's SIDs.
-    struct Pinned {
-        _base: OwnedHandle,
-        _dir: OwnedHandle,
-        dir: PathBuf,
-        sids: CallerSids,
-    }
-
-    struct StoreErr;
-
-    /// Opens Layers 1 and 2; with `create`, makes Layer 2 (protected DACL) when absent. `Ok(None)`: Layer 2 absent and not created.
-    fn pin(local_app_data: &Path, timing_dir_name: &str, create_dir: bool) -> Result<Option<Pinned>, StoreErr> {
-        let sids = CallerSids::current().ok_or(StoreErr)?;
-        let base = fs::open_plain_base_dir(local_app_data).ok_or(StoreErr)?;
-        let create_sd = if create_dir { Some(sids.strict_sd().ok_or(StoreErr)?) } else { None };
-        let Some((dir, pinned)) =
-            fs::open_or_create_pinned_subdir(local_app_data, timing_dir_name, &sids, create_sd.as_ref())
-                .map_err(|_| StoreErr)?
-        else {
-            return Ok(None);
-        };
-        Ok(Some(Pinned { _base: base, _dir: pinned, dir, sids }))
-    }
-
-    fn label_sd() -> Option<OwnedSd> {
-        let w: Vec<u16> = LABEL_SDDL.encode_utf16().chain([0]).collect();
-        let mut sd = PSECURITY_DESCRIPTOR::default();
-        // SAFETY: NUL-terminated SDDL; the descriptor is freed by `OwnedSd`.
-        unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(PCWSTR(w.as_ptr()), SDDL_REVISION_1, &mut sd, None)
-        }
-        .ok()?;
-        (!sd.0.is_null()).then_some(OwnedSd(sd))
-    }
-
-    fn write_all(h: HANDLE, mut bytes: &[u8]) -> Result<(), StoreErr> {
-        while !bytes.is_empty() {
-            let mut n = 0u32;
-            // SAFETY: synchronous handle with write access; `bytes` is readable; `n` is a valid out pointer.
-            unsafe { WriteFile(h, Some(bytes), Some(&mut n), None) }.map_err(|_| StoreErr)?;
-            if n == 0 {
-                return Err(StoreErr);
-            }
-            bytes = &bytes[n as usize..];
-        }
-        Ok(())
-    }
-
-    /// Atomic replace through the open handle (`FileRenameInfoEx`, replace + POSIX), falling back to `FileRenameInfo` only where the
-    /// filesystem does not know the Ex class (`core/src/learn_store.rs` `rename_by_handle`).
-    fn rename_by_handle(h: HANDLE, dst: &Path) -> Result<(), StoreErr> {
-        let wide = fs::wide_nul(dst).ok_or(StoreErr)?;
-        let name_bytes = u32::try_from((wide.len() - 1) * 2).map_err(|_| StoreErr)?;
-        let header = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
-        let total = header + wide.len() * 2;
-        let total_u32 = u32::try_from(total).map_err(|_| StoreErr)?;
-        // `Vec<u64>`: aligned for `FILE_RENAME_INFO` on 32- and 64-bit targets.
-        let mut buf = vec![0u64; total.div_ceil(8)];
-        // SAFETY: zeroed, aligned, at least `total` bytes.
-        unsafe {
-            let info = buf.as_mut_ptr().cast::<FILE_RENAME_INFO>();
-            (*info).Anonymous.Flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS;
-            (*info).RootDirectory = HANDLE::default();
-            (*info).FileNameLength = name_bytes;
-            std::ptr::copy_nonoverlapping(
-                wide.as_ptr(),
-                buf.as_mut_ptr().cast::<u8>().add(header).cast::<u16>(),
-                wide.len(),
-            );
-        }
-        // SAFETY: `h` has `DELETE`; `buf` holds a valid `FILE_RENAME_INFO` of `total_u32` bytes.
-        match unsafe { SetFileInformationByHandle(h, FileRenameInfoEx, buf.as_ptr().cast(), total_u32) } {
-            Ok(()) => Ok(()),
-            Err(e) => {
-                let code = win32_of(&e);
-                if code != ERROR_INVALID_FUNCTION.0
-                    && code != ERROR_NOT_SUPPORTED.0
-                    && code != ERROR_INVALID_PARAMETER.0
-                {
-                    return Err(StoreErr);
-                }
-                // SAFETY: the same buffer; the union is cleared before `ReplaceIfExists` is set.
-                unsafe {
-                    let info = buf.as_mut_ptr().cast::<FILE_RENAME_INFO>();
-                    (*info).Anonymous.Flags = 0;
-                    (*info).Anonymous.ReplaceIfExists = true;
-                }
-                // SAFETY: as above.
-                unsafe { SetFileInformationByHandle(h, FileRenameInfo, buf.as_ptr().cast(), total_u32) }
-                    .map_err(|_| StoreErr)
-            }
-        }
-    }
-
-    /// SEC-01 / SEC-05: writes `bytes` to `<timing_dir>\shuangpin-custom.dat` by handle-based atomic replace.
     pub(super) fn store_in(local_app_data: &Path, timing_dir_name: &str, bytes: &[u8]) -> Result<(), ImportError> {
-        let p =
-            pin(local_app_data, timing_dir_name, true).map_err(|_| ImportError::Store)?.ok_or(ImportError::Store)?;
-        if !fs::delete_checked_file(&p.dir, TMP_FILE_NAME, &p.sids) {
-            return Err(ImportError::Store);
-        }
-        let sd = p.sids.strict_sd().ok_or(ImportError::Store)?;
-        let label = label_sd().ok_or(ImportError::Store)?;
-        let sa = SECURITY_ATTRIBUTES {
-            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: sd.0.0,
-            bInheritHandle: false.into(),
-        };
-        let tmp_w = fs::wide_nul(p.dir.join(TMP_FILE_NAME)).ok_or(ImportError::Store)?;
-        let access = DELETE.0
-            | GENERIC_WRITE.0
-            | READ_CONTROL.0
-            | WRITE_DAC.0
-            | WRITE_OWNER.0
-            | FILE_READ_ATTRIBUTES.0
-            | FILE_WRITE_ATTRIBUTES.0
-            | SYNCHRONIZE.0;
-        let h_tmp = create(
-            &tmp_w,
-            access,
-            FILE_SHARE_NONE,
-            CREATE_NEW,
-            FILE_FLAG_OPEN_REPARSE_POINT | FILE_ATTRIBUTE_NORMAL,
-            Some(&sa),
-        )
-        .map_err(|_| ImportError::Store)?;
-        let dat = p.dir.join(CUSTOM_FILE_NAME);
-        let res = (|| -> Result<(), StoreErr> {
-            if !fs::file_is_plain_owned(h_tmp.0, &p.sids) {
-                return Err(StoreErr);
-            }
-            // SAFETY: `h_tmp` has `WRITE_OWNER` (needed for the label); `label` is a live descriptor.
-            unsafe { SetKernelObjectSecurity(h_tmp.0, LABEL_SECURITY_INFORMATION, label.0) }.map_err(|_| StoreErr)?;
-            write_all(h_tmp.0, bytes)?;
-            // SAFETY: valid handle with write access.
-            unsafe { FlushFileBuffers(h_tmp.0) }.map_err(|_| StoreErr)?;
-            // An existing `.dat` must be ours before it is replaced (probe only; closed before the rename).
-            match open_path(
-                &dat,
-                FILE_READ_ATTRIBUTES.0 | READ_CONTROL.0,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                FILE_FLAG_OPEN_REPARSE_POINT,
-            ) {
-                Ok(probe) => {
-                    if !fs::file_is_plain_owned(probe.0, &p.sids) {
-                        return Err(StoreErr);
-                    }
-                }
-                Err(code) if fs::is_missing_win32(code) => {}
-                Err(_) => return Err(StoreErr),
-            }
-            rename_by_handle(h_tmp.0, &dat)
-        })();
-        if res.is_err() {
-            let _ = fs::mark_delete(h_tmp.0);
-            drop(h_tmp);
-            return Err(ImportError::Store);
-        }
-        // R3 item 2: `h_tmp` was opened with share none; close it now, before the registry write wakes the host's reader.
-        drop(h_tmp);
-        Ok(())
+        replace_in(local_app_data, timing_dir_name, CUSTOM_FILE_NAME, TMP_FILE_NAME, |_| Ok(bytes.to_vec()))
+            .map_err(|_: StoreErr| ImportError::Store)
     }
 
     fn write_shuangpin_import_under(reg_root: HKEY, reg_subkey: &str, name: Option<&str>) -> Result<(), u32> {

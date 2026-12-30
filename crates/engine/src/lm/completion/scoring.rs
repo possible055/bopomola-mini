@@ -1,6 +1,7 @@
 use crate::lm::decode::{TonelessItem, TonelessScore, TonelessScoreCfg, TonelessScoreEnv, history};
 use crate::lm::{CappedLexicon, Ctx, Lm, Profile, Scoring, pow10};
 use crate::trigram::{TriCtx, TriMemo};
+use crate::user_words::{Typed, User};
 use std::collections::HashMap;
 
 pub(super) struct FlypyCompEnv<'a> {
@@ -16,6 +17,7 @@ pub(super) struct FlypyCompEnv<'a> {
     pub(super) decoded: &'a [crate::flypy::FlypyDecodedSlice<'a>],
     pub(super) decoded_text: String,
     pub(super) new_words: &'a [(&'a [String], &'a str, f64)],
+    pub(super) user: Option<User<'a>>,
     pub(super) scfg0: TonelessScoreCfg<'a>,
     pub(super) env0: TonelessScoreEnv<'a>,
     pub(super) cur_ctx: Ctx,
@@ -43,6 +45,7 @@ impl<'a> FlypyCompEnv<'a> {
         decoded_text: String,
         colloq: bool,
         new_words: &'a [(&'a [String], &'a str, f64)],
+        user: Option<User<'a>>,
     ) -> Self {
         let base = &*capped.base;
         let tl = base.toneless();
@@ -108,6 +111,7 @@ impl<'a> FlypyCompEnv<'a> {
             decoded,
             decoded_text,
             new_words,
+            user,
             scfg0,
             env0,
             cur_ctx,
@@ -172,18 +176,51 @@ impl<'a> FlypyCompEnv<'a> {
         let e = self.capped.cent(pos);
         let w = self.capped.word_of(&e).to_string();
         let r_best = self.capped.cent(range.start).score;
+        let own = self.user.filter(|u| u.words.has(&r_span, &w)).map(|u| u.score_of(&r_span, &w));
+        let raised = own.filter(|&lp| self.capped.best_lp_with(&r_span, &w, self.colloq).is_none_or(|row| lp > row));
+        // The base of a pick is the one of the decoder, or the word would score less as a completion than typed in full.
+        let user_best = self.user.and_then(|u| u.best(&r_span));
         let sc = self.env0.score(&TonelessItem {
             pos: Some(pos),
             extra: false,
             pen: 0.0,
             sound: false,
+            user: own.map(|_| 0),
+            raised: raised.is_some(),
             word: crate::WordBuf::Borrowed(&w),
-            lp0: e.score,
-            best: r_best,
+            lp0: raised.unwrap_or(e.score),
+            best: user_best.map_or(r_best, |u| r_best.max(u)),
             r_span,
             range,
         });
         (sc, w)
+    }
+
+    /// A word of the user that the lexicon lacks.
+    pub(super) fn score_user_word(&self, typed: &Typed<'_>) -> TonelessScore {
+        self.env0.score(&TonelessItem {
+            pos: None,
+            extra: false,
+            pen: 0.0,
+            sound: false,
+            user: Some(typed.at),
+            raised: false,
+            word: crate::WordBuf::Borrowed(typed.word),
+            lp0: typed.score,
+            best: self.user.and_then(|u| u.best(typed.reading)).unwrap_or(typed.score),
+            r_span: typed.reading.to_vec(),
+            range: 0..0,
+        })
+    }
+
+    /// Where the lexicon has `word` under `reading`: in its own entries, or in the colloquial ones when they count.
+    pub(super) fn lexicon_entry(&self, reading: &[String], word: &str) -> Option<(usize, std::ops::Range<usize>)> {
+        let main_range = self.base.find(&self.base.ids(reading)).map(|rid| self.base.range(rid));
+        let colloq_range = self.base.colloq_range(reading).filter(|_| self.colloq);
+        main_range.into_iter().chain(colloq_range).find_map(|range| {
+            let p = range.clone().find(|&p| self.capped.word_of(&self.capped.cent(p)) == word)?;
+            Some((p, range))
+        })
     }
 
     pub(super) fn score_continuation(

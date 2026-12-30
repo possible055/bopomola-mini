@@ -88,13 +88,11 @@ pub fn capture(
     }
     // SAFETY: live interfaces; out parameters are locals.
     unsafe {
-        let allow_e_fail = match privacy_gate::classify_context_edit(ctx) {
-            privacy_gate::HwndEditKind::Password => return None,
-            privacy_gate::HwndEditKind::RichEditNonPassword => true,
-            privacy_gate::HwndEditKind::Other => false,
-        };
+        if privacy_gate::classify_context_edit(ctx) == privacy_gate::HwndEditKind::Password {
+            return None;
+        }
         let range = composition.GetRange().ok()?;
-        if privacy_gate::sample_range(ec, ctx, &range, allow_e_fail).suppress_cand {
+        if privacy_gate::sample_range(ec, ctx, &range).suppress_cand {
             return None;
         }
         let doc_mgr = ctx.GetDocumentMgr().ok();
@@ -162,6 +160,7 @@ pub fn capture(
             selected,
             mode,
             columns: out.candidate_columns,
+            letters: out.candidate_letters,
             candidate_first: out.candidate_first,
             candidate_total: out.candidate_total,
             key_scheme: cfg.key_scheme,

@@ -1,10 +1,10 @@
-use crate::validate::line_text_ok;
+use crate::validate::{line_text_ok, visible_char};
 use crate::{
-    APP_CHAT_CHAT, APP_ID_MAX_UTF16, ActiveBackend, BackendIssue, CAND_MAX, CANDIDATE_SIZE_MAX, ClientConfig,
-    ClientMsg, HALF_PUNCT_ALL_MASK, HEADER_LEN, Key, LEFT_MAX_UTF16, LOADED_PACKS_MAX_MASK, MAX_LEN, MenuAction, Out,
-    PROTO, PollResult, Polled, SPACE_BEHAVIOR_MAX, ServerMsg, T_BACKEND, T_CLEAR_LEARNING, T_CLEARED, T_CONFIG,
-    T_GET_BACKEND, T_GET_CONFIG, T_HELLO, T_KEY, T_MENU_ACTION, T_OUT, T_PAGE, T_PICK, T_POLL, T_POLLED, T_REFUSE,
-    T_RELEASE, T_RESET, T_SET_ASCII, T_WELCOME, ThreadStatus,
+    APP_CHAT_CHAT, APP_ID_MAX_UTF16, ActiveBackend, BackendIssue, CAND_MAX, CANDIDATE_SIZE_MAX, CTRL_PUNCT_MAX,
+    ClientConfig, ClientMsg, HALF_PUNCT_ALL_MASK, HEADER_LEN, Key, LEFT_MAX_UTF16, LOADED_PACKS_MAX_MASK, MAX_LEN,
+    MenuAction, Out, PROTO, PollResult, Polled, SPACE_BEHAVIOR_MAX, ServerMsg, T_BACKEND, T_CLEAR_LEARNING, T_CLEARED,
+    T_CONFIG, T_GET_BACKEND, T_GET_CONFIG, T_HELLO, T_INSERT_SYMBOL, T_KEY, T_MENU_ACTION, T_OUT, T_PAGE, T_PICK,
+    T_POLL, T_POLLED, T_REFUSE, T_RELEASE, T_RESET, T_SET_ASCII, T_WELCOME, ThreadStatus,
 };
 
 struct Enc(Vec<u8>);
@@ -59,7 +59,8 @@ impl Enc {
         self.u32(c.loaded_packs_mask);
         self.u8(c.app_chat_state);
         self.u8(c.candidate_size);
-        self.flag(c.ctrl_punct);
+        self.u8(c.ctrl_punct);
+        self.flag(c.shift_punct_full);
         self.u8(c.space_behavior);
         self.flag(c.simplified_output);
         self.flag(c.mode_hint);
@@ -89,6 +90,7 @@ pub fn encode_client(seq: u64, m: &ClientMsg) -> Option<Vec<u8>> {
         ClientMsg::ClearLearning => T_CLEAR_LEARNING,
         ClientMsg::Page { .. } => T_PAGE,
         ClientMsg::MenuAction { .. } => T_MENU_ACTION,
+        ClientMsg::InsertSymbol { .. } => T_INSERT_SYMBOL,
     };
     let mut e = Enc::new(PROTO, ty, seq);
     match m {
@@ -97,13 +99,14 @@ pub fn encode_client(seq: u64, m: &ClientMsg) -> Option<Vec<u8>> {
             e.u32(*tid);
             e.text(app_id);
         }
-        ClientMsg::Key { ctx, shown_snap, key, allow_learning, left_context } => {
+        ClientMsg::Key { ctx, shown_snap, key, allow_learning, full_width, left_context } => {
             e.u64(*ctx);
             e.u64(*shown_snap);
             e.u32(key.kind);
             e.u32(key.ch);
             e.u32(key.modifiers);
             e.flag(*allow_learning);
+            e.flag(*full_width);
             e.text(left_context);
         }
         ClientMsg::Release { ctx } | ClientMsg::Reset { ctx } => e.u64(*ctx),
@@ -131,13 +134,18 @@ pub fn encode_client(seq: u64, m: &ClientMsg) -> Option<Vec<u8>> {
         ClientMsg::MenuAction { action } => {
             e.u8(*action as u8);
         }
+        ClientMsg::InsertSymbol { ctx, symbol, allow_learning } => {
+            e.u64(*ctx);
+            e.u32(u32::from(*symbol));
+            e.flag(*allow_learning);
+        }
     }
     e.finish()
 }
 
 pub fn out_fits_frame(o: &Out) -> bool {
-    // T_OUT: config_gen, six flags, two layout bytes, ten u32 fields and three counts.
-    const FIXED: usize = HEADER_LEN + 8 + 6 + 2 + (10 + 3) * 4;
+    // T_OUT: config_gen, eight flags, two layout bytes, ten u32 fields and three counts.
+    const FIXED: usize = HEADER_LEN + 8 + 8 + 2 + (10 + 3) * 4;
     let candidates = o.candidates.iter().map(|text| 4 + 2 * text.len()).sum::<usize>();
     FIXED + 2 * (o.commit.len() + o.preedit.len()) + candidates <= MAX_LEN
 }
@@ -156,6 +164,8 @@ fn enc_out(e: &mut Enc, o: &Out) {
     e.u32(o.candidate_total);
     e.u8(o.candidate_vertical);
     e.u8(o.candidate_columns);
+    e.flag(o.candidate_letters);
+    e.flag(o.full_width);
     e.u32(o.english_run_utf16_start);
     e.u32(o.english_run_utf16_len);
     e.u32(o.active_span_utf16_start);
@@ -283,7 +293,8 @@ impl<'a> Dec<'a> {
         let loaded_packs_mask = self.u32().filter(|&v| v <= LOADED_PACKS_MAX_MASK)?;
         let app_chat_state = self.u8().filter(|&v| v <= APP_CHAT_CHAT)?;
         let candidate_size = self.u8().filter(|&v| v <= CANDIDATE_SIZE_MAX)?;
-        let ctrl_punct = self.flag()?;
+        let ctrl_punct = self.u8().filter(|&v| v <= CTRL_PUNCT_MAX)?;
+        let shift_punct_full = self.flag()?;
         let space_behavior = self.u8().filter(|&v| v <= SPACE_BEHAVIOR_MAX)?;
         let simplified_output = self.flag()?;
         let mode_hint = self.flag()?;
@@ -310,6 +321,7 @@ impl<'a> Dec<'a> {
             app_chat_state,
             candidate_size,
             ctrl_punct,
+            shift_punct_full,
             space_behavior,
             simplified_output,
             mode_hint,
@@ -330,6 +342,8 @@ impl<'a> Dec<'a> {
             candidate_total: self.u32()?,
             candidate_vertical: self.u8()?,
             candidate_columns: self.u8()?,
+            candidate_letters: self.flag()?,
+            full_width: self.flag()?,
             english_run_utf16_start: self.u32()?,
             english_run_utf16_len: self.u32()?,
             active_span_utf16_start: self.u32()?,
@@ -392,11 +406,12 @@ pub fn decode_client(frame: &[u8]) -> Option<(u64, ClientMsg)> {
             let shown_snap = d.u64()?;
             let key = Key { kind: d.u32()?, ch: d.u32()?, modifiers: d.u32()? };
             let allow_learning = d.flag()?;
+            let full_width = d.flag()?;
             let left_context = d.text_bounded(LEFT_MAX_UTF16)?;
             if !line_text_ok(&left_context) {
                 return None;
             }
-            ClientMsg::Key { ctx, shown_snap, key, allow_learning, left_context }
+            ClientMsg::Key { ctx, shown_snap, key, allow_learning, full_width, left_context }
         }
         T_RELEASE => ClientMsg::Release { ctx: d.u64()? },
         T_RESET => ClientMsg::Reset { ctx: d.u64()? },
@@ -416,6 +431,11 @@ pub fn decode_client(frame: &[u8]) -> Option<(u64, ClientMsg)> {
             ClientMsg::Page { ctx, shown_snap, delta }
         }
         T_MENU_ACTION => ClientMsg::MenuAction { action: MenuAction::from_u8(d.u8()?)? },
+        T_INSERT_SYMBOL => ClientMsg::InsertSymbol {
+            ctx: d.u64()?,
+            symbol: char::from_u32(d.u32()?).filter(|&c| visible_char(c))?,
+            allow_learning: d.flag()?,
+        },
         _ => return None,
     };
     d.end((h.seq, m))

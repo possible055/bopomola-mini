@@ -234,6 +234,16 @@ export component Sidebar inherits Rectangle {
             hovered-changed(id, h, t, y) => { root.tooltip-changed(id, h, t, y); }
         }
 
+        SidebarNavItem {
+            item-id: 7;
+            label: "自訂詞";
+            icon: "M 5 4 L 17 4 A 2 2 0 0 1 19 6 L 19 20 L 7 20 A 2 2 0 0 1 5 18 Z M 5 18 A 2 2 0 0 1 7 16 L 19 16 M 12 7 L 12 13 M 9 10 L 15 10";
+            active: root.active-page == 5;
+            collapsed: root.collapsed;
+            clicked => { root.select-page(5); }
+            hovered-changed(id, h, t, y) => { root.tooltip-changed(id, h, t, y); }
+        }
+
         Rectangle { vertical-stretch: 1; }
 
         Rectangle {

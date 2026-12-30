@@ -5,8 +5,8 @@ use super::space::is_pref_space_unit;
 use crate::digits::is_alphabet;
 use crate::engine::composition::{EN_WORD_KEY, Pred};
 use crate::engine::{
-    ABBR_MAX_UNITS, ENGLISH_RUN_MAX, Engine, EngineError, Key, KeyKind, MOD_CAPSLOCK, MOD_COMMAND, MOD_CONTROL,
-    MOD_OPTION, MOD_SHIFT, Output, Revert,
+    ABBR_MAX_UNITS, BacktickKey, ENGLISH_RUN_MAX, Engine, EngineError, Key, KeyKind, MAX_SYLLABLES, MOD_CAPSLOCK,
+    MOD_COMMAND, MOD_CONTROL, MOD_OPTION, MOD_SHIFT, Output, Revert,
 };
 use crate::language::layout::{TONE_MARKS, is_english_char};
 use crate::learn::{PUNCT_PREFIX, english_of};
@@ -54,21 +54,13 @@ impl Engine {
         }
         let ctrl_bs = !ms && is_char && k.ch == '\\' && m == MOD_CONTROL;
         // Ctrl shortcuts pass through when a digit run shows digits rather than just unfinished Zhuyin.
-        if (ms || self.ctrl_punct)
+        if self.ctrl_punct_on(ms)
             && is_char
             && (self.pred_preview.is_some() || self.drun.is_none() || self.drun_is_s1())
             && !self.ascii
             && let Some(p) = ms_ctrl_punct_of(k.ch, m)
         {
-            let mut sent = self.accept_pred_preview()?;
-            if !self.run.is_empty() {
-                sent.push_str(&self.end_run()?);
-            }
-            if self.drun.is_some() {
-                self.begin_punct_undo();
-                sent.push_str(&self.digit_end(false)?.0);
-            }
-            self.clear_pred();
+            let sent = self.settle_for_mark()?;
             let mut o = self.insert_punct(p)?;
             o.commit.insert_str(0, &sent);
             return Ok(o);
@@ -98,6 +90,10 @@ impl Engine {
             self.clear_pred(); // as rule 2: the row goes, `insert_token` says when it is computed again
             return self.insert_punct(p);
         }
+        if (self.backtick_leader || self.symbols_open()) && k.kind == KeyKind::Backspace && m == MOD_OPTION && !ms {
+            self.close_backtick();
+            return self.handled();
+        }
         // Rule 1w: keep the App from independently deleting the marked text while the engine still owns it.
         if self.key_scheme == 0 && !ms && k.kind == KeyKind::Backspace && m == MOD_OPTION && !self.composition_empty() {
             let sent = self.accept_pred_preview()?;
@@ -105,14 +101,40 @@ impl Engine {
             o.commit.insert_str(0, &sent);
             return Ok(o);
         }
+        // Key scheme 1: Caps Lock turns the letter Shift types into a composition to lower case.
+        let caps_letter = ms
+            && !self.ascii
+            && is_char
+            && m == (MOD_SHIFT | MOD_CAPSLOCK)
+            && k.ch.is_ascii_alphabetic()
+            && (!self.composition_empty() || self.cands.is_some() || self.backtick_leader);
         // 1: pass through, no state change.
-        if m & (MOD_OPTION | MOD_COMMAND | MOD_CAPSLOCK) != 0 || (m & MOD_CONTROL != 0 && !ctrl_bs) {
+        if m & (MOD_OPTION | MOD_COMMAND) != 0
+            || (m & MOD_CAPSLOCK != 0 && !caps_letter)
+            || (m & MOD_CONTROL != 0 && !ctrl_bs)
+        {
             return self.passthrough(String::new());
         }
         // Rule 16u: any other key that gets past rules 1 and 5q ends a run of Up presses (the ones above that change the composition, ⌘⌫ and rule 1m's Ctrl+<symbol> keys,
         // fail `UpRun`'s check instead).
         if k.kind != KeyKind::Up {
             self.up_run = None;
+        }
+        // Key scheme 1: with nothing unfinished and no window open Shift+Space switches the full-width state.
+        if ms
+            && k.kind == KeyKind::Space
+            && m == MOD_SHIFT
+            && self.cands.is_none()
+            && !self.backtick_leader
+            && self.run.is_empty()
+            && self.drun.is_none()
+            && self.pred_preview.is_none()
+            && self.pend.iter().all(Option::is_none)
+            && self.pend_prev.is_empty()
+        {
+            self.full_width = !self.full_width;
+            self.mark_noop();
+            return self.handled();
         }
         // docs/spec/keys-and-composition.md §9.3: in the ASCII state, where it is available (`ascii_on`), a printable ASCII character
         // closes an open window or row without choosing (so `1` is a character, never a pick) and then either goes on the English run as
@@ -137,7 +159,8 @@ impl Engine {
             let sent = if self.run.is_empty() { String::new() } else { self.end_run()? };
             self.clear_pred();
             self.pred_dirty = true;
-            let mut o = self.insert_token(format!("{PUNCT_PREFIX} "), Some(" ".to_string()), None)?;
+            let p = self.pref_space();
+            let mut o = self.insert_token(format!("{PUNCT_PREFIX}{p}"), Some(p.to_string()), None)?;
             o.commit.insert_str(0, &sent);
             return Ok(o);
         }
@@ -146,20 +169,21 @@ impl Engine {
             self.clear_pred();
             let opened = self.run.is_empty();
             if opened {
-                self.run = std::mem::take(&mut self.typed);
+                let typed = std::mem::take(&mut self.typed);
+                self.open_run(typed);
                 self.run_ascii = !self.run.is_empty();
                 self.clear_pend();
             }
-            if !is_english_char(k.ch) {
+            if self.fw() || !is_english_char(k.ch) {
                 let sent = if self.run.is_empty() { String::new() } else { self.end_run()? };
-                let p = k.ch;
+                let p = self.width_of(k.ch);
                 let mut o = self.insert_token(format!("{PUNCT_PREFIX}{p}"), Some(p.to_string()), None)?;
                 o.commit.insert_str(0, &sent);
                 return Ok(o);
             }
             let full = self.run.len() == ENGLISH_RUN_MAX;
             let commit = self.run_push(k.ch)?;
-            if (opened || full) && self.cursor < self.syls.len() {
+            if (opened || full) && self.run_divides() {
                 self.refresh()?; // a run opened in front of units: they decode apart from it (docs/spec/english-mixed.md §4.7), as `start_run` does; so does the 33rd character's
             }
             return Ok(self.view(true, commit));
@@ -172,20 +196,21 @@ impl Engine {
                 self.clear_pred();
                 let opened = self.run.is_empty();
                 if opened {
-                    self.run = std::mem::take(&mut self.typed);
+                    let typed = std::mem::take(&mut self.typed);
+                    self.open_run(typed);
                     self.run_ascii = !self.run.is_empty();
                     self.clear_pend();
                 }
-                if !is_alphabet(k.ch) {
+                if self.fw() || !is_alphabet(k.ch) {
                     let sent = if self.run.is_empty() { String::new() } else { self.end_run()? };
-                    let p = k.ch;
+                    let p = self.width_of(k.ch);
                     let mut o = self.insert_token(format!("{PUNCT_PREFIX}{p}"), Some(p.to_string()), None)?;
                     o.commit.insert_str(0, &sent);
                     return Ok(o);
                 }
                 let full = self.run.len() == ENGLISH_RUN_MAX;
                 let commit = self.run_push(k.ch)?;
-                if (opened || full) && self.cursor < self.syls.len() {
+                if (opened || full) && self.run_divides() {
                     self.refresh()?;
                 }
                 return Ok(self.view(true, commit));
@@ -221,7 +246,7 @@ impl Engine {
         if is_keypad && self.drun.is_some() {
             self.begin_punct_undo();
             let (sent, _) = self.digit_end(false)?;
-            let p = k.ch;
+            let p = self.width_of(k.ch);
             if !self.syls.is_empty() || !sent.is_empty() {
                 let mut o = self.insert_punct(p)?;
                 o.commit.insert_str(0, &sent);
@@ -232,7 +257,7 @@ impl Engine {
             return Ok(self.view(true, p.to_string()));
         }
         if is_keypad && !self.run.is_empty() {
-            if is_alphabet(k.ch) {
+            if is_alphabet(k.ch) && !self.fw() {
                 let full = self.run.len() == ENGLISH_RUN_MAX;
                 let commit = self.run_push(k.ch)?;
                 self.pred_dirty = true;
@@ -242,7 +267,7 @@ impl Engine {
                 return Ok(self.view(true, commit));
             }
             let sent = self.end_run()?;
-            let mut o = self.insert_punct(k.ch)?;
+            let mut o = self.insert_punct(self.width_of(k.ch))?;
             o.commit.insert_str(0, &sent);
             return Ok(o);
         }
@@ -256,7 +281,7 @@ impl Engine {
             return self.run_key(k, old);
         }
         if self.backtick_leader {
-            debug_assert!(self.key_scheme == 1 && self.cands.is_none() && !self.ascii);
+            debug_assert!(self.leader_key_on(self.key_scheme == 1) && self.cands.is_none() && !self.ascii);
             match k.kind {
                 KeyKind::Esc | KeyKind::Backspace => {
                     self.backtick_leader = false;
@@ -277,33 +302,43 @@ impl Engine {
             self.nothing(old);
             return self.handled();
         }
-        if ms {
-            if !self.ascii && is_char && m == 0 && k.ch == '`' {
-                if self.cands.is_some() {
-                    self.mark_noop();
-                    return self.handled();
-                }
+        let backtick = !self.ascii && is_char && m == 0 && k.ch == '`';
+        let symbols = self.backtick_key == BacktickKey::Symbols;
+        if backtick && (ms || symbols || self.leader_key_on(ms)) {
+            if self.cands.is_some() {
+                self.mark_noop();
+                return self.handled();
+            }
+            if symbols || self.leader_key_on(ms) {
                 let sent = if self.should_preserve_pending() {
                     self.preserve_pending()?
                 } else {
                     self.clear_pend();
                     String::new()
                 };
-                self.backtick_leader = true;
+                if symbols {
+                    self.open_symbol_categories(0);
+                } else {
+                    self.backtick_leader = true;
+                }
                 return Ok(self.view(true, sent));
             }
+        }
+        let shift_full = self.shift_punct_full
+            && !self.fw()
+            && !self.ascii
+            && self.cands.is_none()
+            && is_char
+            && m == MOD_SHIFT
+            && self.punct_of(&SHIFT_PUNCT_1, &SHIFT_PUNCT, k.ch).is_some();
+        if ms && !backtick && !shift_full {
             if let Some(c) = self.ms_punct_of(k.ch, m, is_char) {
                 if self.cands.is_some() {
                     self.mark_noop();
                     return self.handled();
                 }
-                if !self.syls.is_empty() || self.should_preserve_pending() {
-                    return self.insert_punct(c);
-                }
-                if self.pend.iter().any(Option::is_some) {
-                    self.clear_pend();
-                    self.clear_left(); // the app's text changes under the cursor, as at a rule 22 pass-through
-                    return Ok(self.view(true, c.to_string()));
+                if self.fw() || !self.syls.is_empty() || self.pend.iter().any(Option::is_some) {
+                    return self.type_char(self.width_of(c));
                 }
                 self.clear_left();
                 return self.passthrough(String::new());
@@ -330,21 +365,39 @@ impl Engine {
         let plain = m == 0;
         // Key scheme 1, K3, K3a and K7 (before step 8, with no window open; with one, K24 eats the key in `candidate_key_ms`): Shift+letter. Only an unfinished
         // syllable: it goes and the upper-case letter is committed (K3). Otherwise the letter becomes a half-width unit at the cursor (K3a after the unfinished
-        // syllable went, K7). Nothing composed: the rules below (rule 22, or an English run).
-        if ms && !self.shadow_on() && is_char && m == MOD_SHIFT && k.ch.is_ascii_alphabetic() && self.cands.is_none() {
-            let upper = k.ch.to_ascii_uppercase();
-            if !self.syls.is_empty() {
-                return self.insert_punct(upper);
+        // syllable went, K7). Nothing composed: the rules below (rule 22, or an English run). `set_shift_letter_unit` brings the unit to the other cases, but keys
+        // an English run would keep stay the run's (docs/behavior.md).
+        let mixing = self.shadow_on();
+        let letter_unit = if mixing {
+            self.shift_letter_unit && !self.ascii && self.pend.iter().all(Option::is_none)
+        } else {
+            ms || (self.shift_letter_unit && !self.ascii)
+        };
+        let shift_letter = (is_char && k.ch.is_ascii_alphabetic() && (m == MOD_SHIFT || caps_letter))
+            .then(|| if caps_letter { k.ch.to_ascii_lowercase() } else { k.ch.to_ascii_uppercase() });
+        if let Some(letter) = shift_letter {
+            if self.fw() {
+                if self.cands.is_some() {
+                    self.mark_noop();
+                    return self.handled();
+                }
+                return self.type_char(self.width_of(letter));
             }
-            if self.pend.iter().any(Option::is_some) {
-                self.clear_pend();
-                self.clear_left();
-                return Ok(self.view(true, upper.to_string()));
+            if letter_unit && (self.cands.is_none() || !ms || mixing) {
+                self.cands = None;
+                if !self.syls.is_empty() {
+                    return self.insert_punct(letter);
+                }
+                if self.pend.iter().any(Option::is_some) {
+                    self.clear_pend();
+                    self.clear_left();
+                    return Ok(self.view(true, letter.to_string()));
+                }
             }
-        }
-        // docs/spec/english-mixed.md §4.1: Shift+letter starts an English run (the letter in upper case, from the keycap and Shift).
-        if is_char && m == MOD_SHIFT && k.ch.is_ascii_alphabetic() && self.shadow_on() {
-            return self.start_run(k.ch.to_ascii_uppercase());
+            // docs/spec/english-mixed.md §4.1: Shift+letter starts an English run (the letter from the keycap and Shift).
+            if mixing {
+                return self.start_run(letter);
+            }
         }
         let zy = if is_char && plain { self.layout.symbol_of(k.ch) } else { None };
         // NUMPAD-1: under key scheme 1 (`c.ms`), non-digit keypad keys (`0`, `.`, `+`, `-`, `*`, `/`, `=`) are eaten
@@ -359,7 +412,7 @@ impl Engine {
         }
         // NUMPAD-1: remaining unmodified keypad keys (no open window, or window just closed under scheme 0).
         if is_keypad {
-            let p = k.ch;
+            let p = self.width_of(k.ch);
             if !self.syls.is_empty() || self.should_preserve_pending() {
                 return self.insert_punct(p);
             }
@@ -399,7 +452,7 @@ impl Engine {
                 // two or more units, such a key is eaten without changing the composition or row.
                 if self.abbr_composer() && self.pend[col..].iter().any(Option::is_some) {
                     let units = self.pend_prev.len() + 1;
-                    if units < ABBR_MAX_UNITS && self.syls.len() + units < self.unit_cap() {
+                    if units < ABBR_MAX_UNITS && self.syls.len() + units < MAX_SYLLABLES {
                         self.pend_tone = None;
                         self.pend_prev.push(std::mem::take(&mut self.pend));
                     } else if !self.pend_prev.is_empty() {
@@ -505,10 +558,11 @@ impl Engine {
             // docs/spec/english-mixed.md §5.4 (English mixing on): Space right after an English token or a space unit types a space.
             KeyKind::Space if self.cursor > 0 && self.breaks_with_space(self.cursor - 1) => {
                 self.pred_dirty = true; // docs/spec/english-mixed.md §8: the row behind English reaches the space unit (empty without the table, as before)
-                return self.insert_token(format!("{PUNCT_PREFIX} "), Some(" ".to_string()), None);
+                let p = self.pref_space();
+                return self.insert_token(format!("{PUNCT_PREFIX}{p}"), Some(p.to_string()), None);
             }
-            // Key scheme 1, K5: Space types a half-width space unit; only Down opens the window.
-            KeyKind::Space if ms => return self.insert_punct(' '),
+            // Key scheme 1, K5: Space types a space unit; only Down opens the window.
+            KeyKind::Space if ms => return self.insert_punct(self.pref_space()),
             // In front of one (cursor 0) Space opens nothing: the writings list opens with Down only.
             KeyKind::Space if self.cursor == 0 && self.breaks_with_space(0) => self.nothing(old),
             // Key scheme 1, rule 15d: Down opens the window anchored by cursor (`ms_down_anchor`) with the item shown over its span first.

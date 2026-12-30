@@ -46,10 +46,10 @@ mod fixtures {
 
 use fixtures::{SHANJIE_JSON, four_formats};
 
-struct Fixture {
-    base: PathBuf,
-    reg_rel: String,
-    hkcu: reg::RegKey,
+pub(crate) struct Fixture {
+    pub(crate) base: PathBuf,
+    pub(crate) reg_rel: String,
+    pub(crate) hkcu: reg::RegKey,
 }
 
 impl Fixture {
@@ -63,7 +63,7 @@ impl Fixture {
         Self { base, reg_rel, hkcu }
     }
 
-    fn new(tag: &str) -> Self {
+    pub(crate) fn new(tag: &str) -> Self {
         let fixture = Self::prepare(tag);
         let w: Vec<u16> = fixture.reg_rel.encode_utf16().chain([0]).collect();
         let mut h = HKEY::default();
@@ -100,7 +100,7 @@ impl Fixture {
         self.base.join("ShanjieSp").join(CUSTOM_FILE_NAME)
     }
 
-    fn reg_settings(&self) -> bopomola_config::Settings {
+    pub(crate) fn reg_settings(&self) -> bopomola_config::Settings {
         reg::read_settings_under(self.hkcu.0, &self.reg_rel).unwrap()
     }
 }

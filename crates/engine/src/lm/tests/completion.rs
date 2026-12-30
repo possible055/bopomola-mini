@@ -104,6 +104,7 @@ fn flypy_toneless_decode_and_candidates_respect_tones_learn_fuzzy_and_newwords()
         today: 100,
         eps_global: crate::lm::LEARN_EPS_GLOBAL,
         sinit: Sinit::Off,
+        user: None,
     };
     let learned_paths = decode_segment_toneless(
         &capped,
@@ -141,6 +142,7 @@ fn flypy_toneless_decode_and_candidates_respect_tones_learn_fuzzy_and_newwords()
         crate::fuzzy::DELTA_SOUND,
         false,
         &new_entries,
+        None,
     );
     assert!(cands.iter().any(|c| c.word == "你好" && c.span_len == 2));
     assert!(cands.iter().any(|c| c.word == "你號" && c.learned_new && c.span_len == 2));
@@ -182,6 +184,7 @@ fn flypy_toneless_decode_and_candidates_respect_tones_learn_fuzzy_and_newwords()
         crate::fuzzy::DELTA_SOUND,
         false,
         &[],
+        None,
     );
     assert!(icands.iter().any(|c| c.word == "你" && c.span_len == 1));
 }
@@ -230,6 +233,7 @@ fn flypy_toneless_fuzzy_sound_ties_break_deterministically_across_per_key_cap() 
             &segs,
             1,
             None,
+            &[],
             &[],
             1 << 1,
             crate::fuzzy::DELTA_SOUND,
@@ -368,7 +372,7 @@ fn toneless_decode_cache_matches_uncached_across_incremental_learn_and_nopath() 
     learner.teach(&format!("{NEXT_PREFIX}ㄏㄠˇ\u{1f}ㄨㄛˇ\u{1f}ㄒㄧㄤˇ"), &["ㄋㄧˇ".into()], "擬", "你", today);
     for sinit in [Sinit::Off, Sinit::Lift] {
         for k in 1..=segs.len() {
-            let ln = Learn { learner: &learner, before: "", after: None, today, eps_global: 1.0, sinit };
+            let ln = Learn { learner: &learner, before: "", after: None, today, eps_global: 1.0, sinit, user: None };
             check(
                 &mut cache,
                 &segs[..k],
@@ -382,7 +386,8 @@ fn toneless_decode_cache_matches_uncached_across_incremental_learn_and_nopath() 
                 &format!("flypy-sstart-{sinit:?}-{k}"),
             );
         }
-        let ln_a = Learn { learner: &learner, before: "", after: Some("ㄨㄛˇ"), today, eps_global: 1.0, sinit };
+        let ln_a =
+            Learn { learner: &learner, before: "", after: Some("ㄨㄛˇ"), today, eps_global: 1.0, sinit, user: None };
         check(
             &mut cache,
             &segs[..2],
@@ -395,7 +400,8 @@ fn toneless_decode_cache_matches_uncached_across_incremental_learn_and_nopath() 
             false,
             &format!("flypy-after1-{sinit:?}"),
         );
-        let ln_b = Learn { learner: &learner, before: "", after: Some("ㄇㄚ˙"), today, eps_global: 1.0, sinit };
+        let ln_b =
+            Learn { learner: &learner, before: "", after: Some("ㄇㄚ˙"), today, eps_global: 1.0, sinit, user: None };
         check(
             &mut cache,
             &segs[..2],
@@ -411,10 +417,12 @@ fn toneless_decode_cache_matches_uncached_across_incremental_learn_and_nopath() 
     }
 
     learner.learn_new(&["ㄋㄧˇ".into(), "ㄏㄠˋ".into()], "你號", today);
-    let ln_nw = Learn { learner: &learner, before: "", after: None, today, eps_global: 1.0, sinit: Sinit::Off };
+    let ln_nw =
+        Learn { learner: &learner, before: "", after: None, today, eps_global: 1.0, sinit: Sinit::Off, user: None };
     check(&mut cache, &segs[..4], "<s>", End::Eos, Some(&ln_nw), true, 0, None, false, "flypy-newword");
     learner.forget(&["ㄋㄧˇ".into(), "ㄏㄠˋ".into()], "你號");
-    let ln_fg = Learn { learner: &learner, before: "", after: None, today, eps_global: 1.0, sinit: Sinit::Off };
+    let ln_fg =
+        Learn { learner: &learner, before: "", after: None, today, eps_global: 1.0, sinit: Sinit::Off, user: None };
     check(&mut cache, &segs[..4], "<s>", End::Eos, Some(&ln_fg), true, 0, None, false, "flypy-after-forget");
 
     // 4. Fuzzy sound, colloq, demote, RecurGrams with bumped recur_gen.
@@ -685,6 +693,7 @@ fn flypy_candidate_window_spans_colloquial_word_length_when_colloq_is_on() {
             crate::fuzzy::DELTA_SOUND,
             colloq,
             &[],
+            None,
         )
     };
     assert!(cands(true).iter().any(|c| c.word == "你你你你你" && c.span_len == 5));
@@ -738,6 +747,7 @@ fn flypy_completions_finds_trailing_match_beyond_256_prefixes() {
         false,
         false,
         &[],
+        None,
         true,
     );
     let found_words: Vec<(&str, bool)> = comps.iter().map(|c| (c.word.as_str(), c.exact_trailing)).collect();

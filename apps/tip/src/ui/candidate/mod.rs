@@ -32,13 +32,52 @@ use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, M
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::TextServices::{ITfDocumentMgr, ITfUIElementMgr};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EVENT_OBJECT_IME_CHANGE, EVENT_OBJECT_IME_SHOW, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW, SetWindowPos,
+    EVENT_OBJECT_IME_CHANGE, EVENT_OBJECT_IME_SHOW, HWND_TOPMOST, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_SHOWWINDOW, SetWindowPos, ShowWindow,
 };
 
 thread_local! {
     /// The side the popup last took for the open composition: `true` above the text.
     static ABOVE: Cell<bool> = const { Cell::new(false) };
+    /// The keypad covers the popup: it is kept up to date but not on the screen.
+    static HELD: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Takes the popup off the screen, without ending it, until `release`.
+pub fn hold() {
+    if !HELD.replace(true)
+        && let Some((hwnd, _, true)) = state()
+        && gfx::mine(hwnd)
+    {
+        // SAFETY: this thread's window.
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+}
+
+pub fn release() {
+    if HELD.replace(false)
+        && let Some((hwnd, _, true)) = state()
+        && gfx::mine(hwnd)
+    {
+        put_on_screen(hwnd);
+    }
+}
+
+fn put_on_screen(hwnd: HWND) {
+    // SAFETY: this thread's window; shown without activation (`SWP_NOACTIVATE`).
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
 }
 
 /// The composition ended: the next popup chooses its side anew.
@@ -60,6 +99,7 @@ pub struct Show {
     pub selected: Option<usize>,
     pub mode: Mode,
     pub columns: u8,
+    pub letters: bool,
     pub candidate_first: u32,
     pub candidate_total: u32,
     pub key_scheme: u8,
@@ -87,8 +127,12 @@ impl Drop for Show {
 pub enum CandAction {
     Pick(u32),
     Page(i8),
-    Expand { vertical: bool },
+    Expand {
+        vertical: bool,
+    },
     Settings,
+    /// A symbol of the keypad, put into the composition.
+    Symbol(char),
 }
 
 pub type ActionCb = Rc<dyn Fn(CandAction)>;
@@ -117,6 +161,7 @@ pub(crate) fn present_with_result(
                 hide_d2d_only();
                 return (None, Some(Presented::Tsf));
             }
+            uielem::Decision::Stale => return (None, None),
             uielem::Decision::DrawD2D => {}
         }
     } else {
@@ -154,9 +199,10 @@ pub fn show_with_action(v: &Show, on_action: Option<ActionCb>) -> bool {
 
 fn show_inner(v: &Show, on_action: Option<ActionCb>) -> bool {
     let Some(v_rect) = v.rect else { return false };
+    let owner = gfx::pick_owner(v.owner);
+    let v_rect = gfx::on_screen(owner, v_rect);
     let _dpi = DpiScope::enter();
     let Some((d2d, dw)) = gfx::factories() else { return false };
-    let owner = gfx::pick_owner(v.owner);
     let Some(hwnd) = ensure_window(owner, v_rect.left, v_rect.bottom) else { return false };
     // SAFETY: plain queries and move of this thread's window.
     let (work, dpi) = unsafe {
@@ -174,8 +220,17 @@ fn show_inner(v: &Show, on_action: Option<ActionCb>) -> bool {
     let m = Metrics::for_size(dpi, v.candidate_size);
     let light = gfx::light_theme();
     let footer = FooterSpec::from_parts(v.mode, v.candidate_first, v.candidate_total, v.key_scheme, v.show_settings);
-    let req =
-        DrawRequest { mode: v.mode, items: &v.items, selected: v.selected, hover: None, footer, light, work_w, work_h };
+    let req = DrawRequest {
+        mode: v.mode,
+        items: &v.items,
+        selected: v.selected,
+        letters: v.letters,
+        hover: None,
+        footer,
+        light,
+        work_w,
+        work_h,
+    };
     let Some((frame, regions)) = draw_mode(&d2d, &dw, &m, &req) else {
         return false;
     };
@@ -190,6 +245,7 @@ fn show_inner(v: &Show, on_action: Option<ActionCb>) -> bool {
     let hover_snap = HoverSnap {
         items: v.items.clone(),
         mode: v.mode,
+        letters: v.letters,
         selected: v.selected,
         footer,
         metrics: m,
@@ -218,17 +274,8 @@ fn show_inner(v: &Show, on_action: Option<ActionCb>) -> bool {
     });
     let was_shown = state().is_some_and(|(_, _, s)| s);
     if !was_shown {
-        // SAFETY: this thread's window; shown without activation (`SWP_NOACTIVATE`).
-        unsafe {
-            let _ = SetWindowPos(
-                hwnd,
-                Some(HWND_TOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
+        if !HELD.get() {
+            put_on_screen(hwnd);
         }
         set_shown(true);
     }
@@ -253,6 +300,7 @@ pub fn hide() {
 
 /// Deferred hide for code running INSIDE a TSF edit session (`OnCompositionTerminated`, `PollSession::give_up`).
 pub fn hide_later() {
+    uielem::bump_hide_gen_and_cancel();
     uielem::clear_cache_now();
     clear_d2d_state_and_zero_now();
     if uielem::has_active() || is_d2d_shown() {

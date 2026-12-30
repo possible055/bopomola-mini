@@ -3,7 +3,7 @@ use super::uielem::{
     CandUIElement, DESCRIPTION, Decision, TF_INVALID_UIELEMENTID, clear_cache_now, end_active, has_active,
     schedule_hide_later, update_or_begin,
 };
-use super::{Show, present_ui};
+use super::{Show, hide_later, present_ui};
 use crate::guids::UI_ELEMENT_CAND;
 use std::cell::{Cell, RefCell};
 use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_NOTIMPL, E_POINTER, FALSE, HWND, S_OK};
@@ -75,6 +75,9 @@ enum MockBehavior {
     LeaveBShowUnchanged,
     InvalidId,
     HostDrawsAndReenter,
+    HidesInsideBegin,
+    HidesAndFailsBegin,
+    HidesInsideUpdate,
 }
 
 #[implement(ITfUIElementMgr)]
@@ -133,6 +136,25 @@ impl ITfUIElementMgr_Impl for MockMgr_Impl {
                 }
                 Ok(())
             }
+            MockBehavior::HidesAndFailsBegin => {
+                hide_later();
+                *self.retained.borrow_mut() = Some(pelement.ok()?.cast()?);
+                Err(Error::from_hresult(E_FAIL))
+            }
+            MockBehavior::HidesInsideBegin | MockBehavior::HidesInsideUpdate => {
+                let id = self.next_id.get();
+                self.next_id.set(id + 1);
+                if matches!(self.behavior.get(), MockBehavior::HidesInsideBegin) {
+                    hide_later();
+                }
+                *self.retained.borrow_mut() = Some(pelement.ok()?.cast()?);
+                // SAFETY: valid test out pointers.
+                unsafe {
+                    *pbshow = FALSE;
+                    *pdwuielementid = id;
+                }
+                Ok(())
+            }
             MockBehavior::HostDrawsAndReenter => {
                 let id = self.next_id.get();
                 self.next_id.set(id + 1);
@@ -165,6 +187,9 @@ impl ITfUIElementMgr_Impl for MockMgr_Impl {
 
     fn UpdateUIElement(&self, _dwuielementid: u32) -> Result<()> {
         self.update_calls.set(self.update_calls.get() + 1);
+        if matches!(self.behavior.get(), MockBehavior::HidesInsideUpdate) {
+            hide_later();
+        }
         Ok(())
     }
 
@@ -231,9 +256,22 @@ fn mock_ui_element_mgr_fallback_reentrancy_and_hide_later_generation() {
     assert_eq!(update_or_begin(Some(&iface), &items, 0, 0, None), Decision::HostDraws);
     assert_eq!(m_uiless.reentered_count.get(), 1, "synchronous sink re-entrancy succeeded without panic");
     assert!(has_active());
+    assert_eq!(m_uiless.update_calls.get(), 1, "a host that draws is told to read the first list");
+    {
+        let retained = m_uiless.retained.borrow();
+        let cand = retained.as_ref().expect("sink retained COM ref");
+        // SAFETY: querying the live element of this test.
+        unsafe {
+            assert_eq!(cand.IsShown().unwrap(), FALSE);
+            cand.Show(false).unwrap();
+            assert_eq!(cand.GetString(0).unwrap(), "你好", "Show(FALSE) hides only our window");
+            assert_eq!(cand.GetSelection().unwrap(), 0);
+            assert_eq!(cand.GetCurrentPage().unwrap(), 0);
+        }
+    }
 
     assert_eq!(update_or_begin(Some(&iface), &items, 1, 0, None), Decision::HostDraws);
-    assert_eq!(m_uiless.update_calls.get(), 1);
+    assert_eq!(m_uiless.update_calls.get(), 2);
 
     clear_cache_now();
     {
@@ -283,6 +321,7 @@ fn mock_ui_element_mgr_fallback_reentrancy_and_hide_later_generation() {
             columns: 0,
             candidate_first: 0,
             candidate_total: 1,
+            letters: false,
             key_scheme: 1,
             candidate_size: 0,
             show_settings: false,
@@ -311,5 +350,24 @@ fn mock_ui_element_mgr_fallback_reentrancy_and_hide_later_generation() {
                 "GetString(0) must return E_INVALIDARG after failed show_inner"
             );
         }
+    }
+}
+
+#[test]
+fn a_composition_ended_while_the_host_runs_leaves_no_list() {
+    for (behavior, begun) in [
+        (MockBehavior::HidesInsideBegin, true),
+        (MockBehavior::HidesAndFailsBegin, false),
+        (MockBehavior::HidesInsideUpdate, true),
+    ] {
+        end_active();
+        let m = MockMgr::new(behavior);
+        let iface: ITfUIElementMgr = m.to_interface();
+        assert_eq!(update_or_begin(Some(&iface), &[w("你好")], 0, 0, None), Decision::Stale);
+        // SAFETY: querying the retained element of this test.
+        assert_eq!(unsafe { m.retained.borrow().as_ref().unwrap().GetCount() }.unwrap(), 0);
+        pump_timers_until(|| m.end_calls.borrow().is_empty() != begun, 2000);
+        assert!(!has_active());
+        assert_eq!(*m.end_calls.borrow(), if begun { vec![100] } else { vec![] });
     }
 }

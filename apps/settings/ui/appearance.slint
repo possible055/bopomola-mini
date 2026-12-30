@@ -7,6 +7,7 @@ export component AppearancePage inherits PageScroll {
     in-out property <bool> candidate-vertical: true;
     in-out property <bool> candidate-forward: false;
     in-out property <int> candidate-size-idx: 0;
+    in-out property <int> selection-keys-idx: 0;
     in-out property <bool> mode-hint: true;
 
     callback set-int(string, int);
@@ -40,6 +41,22 @@ export component AppearancePage inherits PageScroll {
                 enabled: (root.layout-idx == 0 || root.layout-idx == 1) && root.key-scheme-idx == 0;
                 checked <=> root.candidate-forward;
                 toggled => { root.set-bool("candidate_forward", root.candidate-forward); }
+            }
+        }
+
+        RowDivider {}
+
+        SettingRow {
+            title: "選字鍵";
+            subtitle: "限注音排列。加上字母後，候選窗開著時這九個鍵只用來選字，不能接著打注音";
+            enabled: root.layout-idx == 0 || root.layout-idx == 1;
+
+            ComboBox {
+                width: Theme.combo-width;
+                enabled: root.layout-idx == 0 || root.layout-idx == 1;
+                model: ["1–9", "1–9 和 ASDFGHJKL"];
+                current-index <=> root.selection-keys-idx;
+                selected(_) => { root.set-int("selection_keys", root.selection-keys-idx); }
             }
         }
 

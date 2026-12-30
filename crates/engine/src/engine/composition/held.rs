@@ -46,13 +46,6 @@ impl Engine {
         }
     }
 
-    /// The leading `k` syllables were sent: the screen moves with the rest.
-    pub(in crate::engine) fn shift_held(&mut self, k: usize) {
-        if let Some(screen) = &mut self.held.screen {
-            screen.drain(..k.min(screen.len()));
-        }
-    }
-
     /// The held text in place of `display`. An open window works on `path`, and a rerank is not applied under it.
     pub(in crate::engine) fn held_display(&self) -> Option<String> {
         let (generation, texts) = self.held.texts.as_ref()?;

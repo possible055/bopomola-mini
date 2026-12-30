@@ -254,7 +254,8 @@ impl LangBarButton_Impl {
         }
         let cfg = client::config().or_else(client::last_config).unwrap_or_default();
         let learning_pause = svc.as_ref().map_or(LearningPause::None, |s| s.sample_learning_pause_for_menu());
-        build_menu_spec(&cfg, MenuInputs { learning_pause, may_menu_action: client::may_menu_action() })
+        let full_width = svc.as_ref().is_some_and(|s| s.full_width_for_menu());
+        build_menu_spec(&cfg, MenuInputs { learning_pause, full_width, may_menu_action: client::may_menu_action() })
     }
 
     /// Shared command dispatcher for `InitMenu`/`OnMenuSelect` and `OnClick(TF_LBI_CLK_RIGHT)` (S2, S8).
@@ -274,8 +275,14 @@ impl LangBarButton_Impl {
             return;
         }
         let svc = self.state.try_borrow().ok().and_then(|st| st.svc.clone());
+        let Some(action) = cmd.to_proto_action() else {
+            if let Some(svc) = svc {
+                svc.toggle_full_width_from_menu();
+            }
+            return;
+        };
         // Zero RefCell borrow held across 40 ms pipe round-trip (S8).
-        if client::menu_action(cmd.to_proto_action()).is_some() {
+        if client::menu_action(action).is_some() {
             if let Some(svc) = svc {
                 svc.sync_langbar_icon(true);
             } else {

@@ -9,7 +9,7 @@ impl Engine {
     /// still be in the file, so "memory changed" says nothing about the file. `must_rewrite` is set
     /// first, so a panic or failure part way makes the next write a full rewrite too.
     pub(in crate::engine) fn forget_highlighted(&mut self) -> Result<(), EngineError> {
-        let Some(c) = self.cands.as_ref() else { return Ok(()) };
+        let Some(c) = self.cands.as_ref().filter(|c| c.symbols.is_none()) else { return Ok(()) };
         let Some((word, l)) = c.list.get(c.sel).cloned() else { return Ok(()) };
         if self.layout == Layout::Flypy {
             let Some(meta) = self.flypy.cand_meta.get(c.sel) else { return Ok(()) };
@@ -65,7 +65,8 @@ impl Engine {
                 && let Some(raw) = english_of(&self.syls[self.cursor - 1]).map(str::to_string)
             {
                 let touching = self.cursor - 1;
-                let new_rows = self.run_row_for(&raw, touching);
+                // Mixed rows come only from an upper-case run, whose one letter the token may show in lower case.
+                let new_rows = self.run_row_for(&raw.to_ascii_uppercase(), &raw, touching);
                 if let Some((list, zh)) = self.english_run_cand_list(touching, &new_rows) {
                     c.rows = new_rows;
                     c.list = list;
@@ -124,8 +125,8 @@ impl Engine {
         }
         self.refresh()?;
         // docs/spec/learning.md §8.6: a forgotten new word is no longer a candidate, so it leaves the open window (a lexicon
-        // word stays: only its learned weight went). The window stays on the item that took its place.
-        if self.in_lexicon(&reading, &word) {
+        // word or one of the user stays: only its learned weight went). The window stays on the item that took its place.
+        if self.in_lexicon(&reading, &word) || self.is_user_word(&reading, &word) {
             return Ok(());
         }
         let Some(mut c) = self.cands.take() else { return Ok(()) };
@@ -170,7 +171,8 @@ impl Engine {
         // back (docs/spec/learning.md §9.1), as learning_clear's pending-learn drop prevents for clear.
         // docs/spec/learning.md §8.6: forgetting a new word also drops the pending re-pick of every fixed span overlapping any
         // place this reading occurs, or the re-picked character on screen would teach the word again at the Enter.
-        let new = self.learner.new_word_day(reading, word).is_some() || !self.in_lexicon(reading, word);
+        let new = self.learner.new_word_day(reading, word).is_some()
+            || !(self.in_lexicon(reading, word) || self.is_user_word(reading, word));
         let syls = &self.syls;
         let n = reading.len();
         let spots: Vec<usize> = if new {

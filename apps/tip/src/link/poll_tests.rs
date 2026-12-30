@@ -26,6 +26,8 @@ fn out(preedit: &str, pending: bool) -> Out {
         candidate_total: 0,
         candidate_vertical: 0,
         candidate_columns: 0,
+        candidate_letters: false,
+        full_width: false,
         english_run_utf16_start: 0,
         english_run_utf16_len: 0,
         active_span_utf16_start: 0,
@@ -619,6 +621,8 @@ fn flypy_top_of_page_rerank_snapshot_updates_preedit_and_calls_on_snapshot() {
         candidate_total: 2,
         candidate_vertical: 1,
         candidate_columns: 0,
+        candidate_letters: false,
+        full_width: false,
         ..out("你好", true)
     };
     assert!(proto::snapshot_ok(&flypy_out), "Flypy top-of-page unexpanded bar passes snapshot_ok");

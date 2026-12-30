@@ -253,11 +253,8 @@ unsafe fn apply_attrs(ec: u32, ctx: &ITfContext, range: &ITfRange, atoms: Atoms,
 /// (WIN-W5 §1.1, §1.2, F3, F5).
 ///
 /// Privacy & safety invariants:
-/// - Classifies the active view HWND once (`privacy_gate::classify_context_edit`): rejects Win32 `Edit`/`RichEdit`
-///   controls with `ES_PASSWORD` immediately (style query only; never `SendMessage`), and only allows initial
-///   `GetValue` `E_FAIL` on confirmed non-password RichEdit controls (`HwndEditKind::RichEditNonPassword`, `style != 0`).
-/// - Rejects any selection whose `GetAppProperty(&GUID_PROP_INPUTSCOPE)` matches the 10 sensitive `InputScope` values,
-///   fails property/scope lookup, fails collapsed re-query (unconditionally fail-closed), or reports `n > 256` (fail-closed).
+/// - Rejects Win32 `Edit`/`RichEdit` controls with `ES_PASSWORD` (style query only; never `SendMessage`).
+/// - Rejects any selection whose `GUID_PROP_INPUTSCOPE` matches the 10 sensitive `InputScope` values.
 /// - Clones and collapses to `TF_ANCHOR_START` so highlighted/selected text is NEVER read.
 /// - Performs a single fixed-buffer `GetText` (257 UTF-16 units, no loop, no `TF_TF_MOVESTART`), clamps `fetched`,
 ///   sanitizes via `leftctx::sanitize_left_context`, and zeroes the stack buffer before returning.
@@ -265,11 +262,9 @@ unsafe fn apply_attrs(ec: u32, ctx: &ITfContext, range: &ITfRange, atoms: Atoms,
 pub fn read_left_context(ec: u32, ctx: &ITfContext, is_terminal: bool, trim_trailing_spaces: bool) -> Vec<u16> {
     // SAFETY: live TSF context and edit cookie `ec` of the active synchronous edit session.
     unsafe {
-        let allow_e_fail = match privacy_gate::classify_context_edit(ctx) {
-            privacy_gate::HwndEditKind::Password => return Vec::new(),
-            privacy_gate::HwndEditKind::RichEditNonPassword => true,
-            privacy_gate::HwndEditKind::Other => false,
-        };
+        if privacy_gate::classify_context_edit(ctx) == privacy_gate::HwndEditKind::Password {
+            return Vec::new();
+        }
         let mut sel = SelGuard::new();
         let mut fetched = 0u32;
         if ctx.GetSelection(ec, TF_DEFAULT_SELECTION, &mut sel.0, &mut fetched).is_err() || fetched == 0 {
@@ -278,7 +273,7 @@ pub fn read_left_context(ec: u32, ctx: &ITfContext, is_terminal: bool, trim_trai
         let Some(range) = sel.0[0].range.as_ref() else {
             return Vec::new();
         };
-        if privacy_gate::range_is_sensitive(ec, ctx, range, allow_e_fail) {
+        if privacy_gate::range_is_sensitive(ec, ctx, range) {
             return Vec::new();
         }
         let Ok(cloned) = range.Clone() else {
@@ -320,15 +315,15 @@ pub fn apply_snapshot(ec: u32, c: &Comp, atoms: Atoms, out: &Out) -> Result<bool
 }
 
 /// Checks whether the current selection or composition range blocks `CjkSpacing`
-/// (`PASSWORD_OR_PIN`, `PRIVATE_ONLY`, `ES_PASSWORD`, or `FAIL_CLOSED`) via the unified
+/// (`PASSWORD_OR_PIN`, `PRIVATE_ONLY`, or `ES_PASSWORD`) via the unified
 /// `privacy_gate::sample_context` (zero `GetText` calls).
 unsafe fn context_blocks_cjk_spacing(ec: u32, ctx: &ITfContext, comp_range: Option<&ITfRange>) -> bool {
     // SAFETY: caller contract; `ec` is the running edit session cookie on `ctx`.
     unsafe { privacy_gate::sample_context(ec, ctx, comp_range).blocks_cjk_spacing() }
 }
 
-/// Pure spacing helper for `insert_spaced_ascii`: when `blocked` (including `FAIL_CLOSED`,
-/// `PRIVATE_ONLY`, `PASSWORD_OR_PIN`, `ES_PASSWORD`), never injects a leading space and resets
+/// Pure spacing helper for `insert_spaced_ascii`: when `blocked` (`PRIVATE_ONLY`,
+/// `PASSWORD_OR_PIN`, `ES_PASSWORD`), never injects a leading space and resets
 /// `*last_kind = LastCharKind::Unknown`.
 fn spaced_ascii_units(ch: char, blocked: bool, last_kind: &mut LastCharKind) -> ([u16; 2], usize) {
     if blocked {
@@ -340,7 +335,7 @@ fn spaced_ascii_units(ch: char, blocked: bool, last_kind: &mut LastCharKind) -> 
     }
 }
 
-/// Pure spacing helper for `doc::apply`: when `!spacing_on || blocked` (including `FAIL_CLOSED`,
+/// Pure spacing helper for `doc::apply`: when `!spacing_on || blocked` (including
 /// `PRIVATE_ONLY`, `PASSWORD_OR_PIN`, `ES_PASSWORD`, or `GetRange()` failure), never injects
 /// spaces and always resets `*last_kind = LastCharKind::Unknown`.
 fn spaced_commit_or_reset<'a>(
@@ -375,11 +370,10 @@ unsafe fn insert_units_at_selection(ec: u32, ctx: &ITfContext, units: &[u16]) ->
     }
 }
 
-/// Inserts a single ASCII character `ch` at the selection and moves the caret after it.
-pub fn insert_plain_ascii(ec: u32, ctx: &ITfContext, ch: char) -> Result<()> {
-    let units = [ch as u16];
+/// Inserts `ch` at the selection and moves the caret after it.
+pub fn insert_char(ec: u32, ctx: &ITfContext, ch: char) -> Result<()> {
     // SAFETY: live `ctx` inside synchronous write edit session `ec`.
-    unsafe { insert_units_at_selection(ec, ctx, &units) }
+    unsafe { insert_units_at_selection(ec, ctx, ch.encode_utf16(&mut [0; 2])) }
 }
 
 /// Inserts `" " + ch` (or `ch` alone when privacy-blocked) at the selection for `CjkSpacing`
@@ -548,6 +542,8 @@ mod tests {
             candidate_total: 0,
             candidate_vertical: 0,
             candidate_columns: 0,
+            candidate_letters: false,
+            full_width: false,
             english_run_utf16_start: 0,
             english_run_utf16_len: 0,
             active_span_utf16_start: 0,
@@ -582,15 +578,11 @@ mod tests {
     }
 
     #[test]
-    fn cjk_spacing_gate_blocks_fail_closed_private_and_password_and_resets_last_kind() {
+    fn cjk_spacing_gate_blocks_private_and_password_and_resets_last_kind() {
         let commit: Vec<u16> = "GPT中文".encode_utf16().collect();
 
-        // FAIL_CLOSED, PRIVATE_ONLY, and PASSWORD_OR_PIN must NEVER inject spaces and MUST reset LastCharKind::Unknown.
-        for verdict in [
-            privacy_gate::ScopeVerdict::FAIL_CLOSED,
-            privacy_gate::ScopeVerdict::PRIVATE_ONLY,
-            privacy_gate::ScopeVerdict::PASSWORD_OR_PIN,
-        ] {
+        // PRIVATE_ONLY and PASSWORD_OR_PIN must NEVER inject spaces and MUST reset LastCharKind::Unknown.
+        for verdict in [privacy_gate::ScopeVerdict::PRIVATE_ONLY, privacy_gate::ScopeVerdict::PASSWORD_OR_PIN] {
             let blocked = verdict.blocks_cjk_spacing();
             assert!(blocked, "{verdict:?} must block CjkSpacing");
 

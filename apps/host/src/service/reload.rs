@@ -7,9 +7,17 @@ use bopomola_engine::api::LiveConfig;
 use bopomola_engine::engine::{Engine, Layout, ResetMode};
 use bopomola_engine::flypy::ShuangpinScheme;
 use bopomola_engine::lm::Profile;
+use bopomola_engine::user_words::UserWords;
 use bopomola_protocol::LEARNING_STATUS_UNAVAILABLE;
 use std::sync::{Arc, PoisonError};
 use std::time::Instant;
+
+/// What the service reads from the data folder of the user, outside its locks.
+pub struct UserFiles {
+    pub shuangpin: Box<dyn Fn() -> Option<Vec<u8>> + Send + Sync>,
+    /// The error is the name of what went wrong, for the event log.
+    pub user_words: Box<dyn Fn() -> Result<UserWords, &'static str> + Send + Sync>,
+}
 
 impl InputService {
     /// Re-reads settings from `self.store`, rebuilding in background outside `self.slot` if `BuildConfig` changed,
@@ -41,12 +49,18 @@ impl InputService {
             (g.live.clone(), g.settings.clone(), g.client_config.simplified_output)
         };
         let shuangpin = if old_settings.affects_shuangpin(&next) {
-            resolve_shuangpin(&next, self.shuangpin_loader.as_deref())
+            resolve_shuangpin(&next, self.user_files.as_ref())
         } else {
             Arc::clone(&old_live.shuangpin)
         };
+        let user_words = self
+            .user_files
+            .as_ref()
+            .filter(|_| old_settings.user_words_gen != next.user_words_gen)
+            .and_then(read_user_words)
+            .unwrap_or_else(|| Arc::clone(&old_live.user_words));
         let (new_build, new_live, mut next_client) =
-            config::map_settings(&next, shuangpin, old_live.profile, 0, 0, LEARNING_STATUS_UNAVAILABLE);
+            config::map_settings(&next, shuangpin, user_words, old_live.profile, 0, 0, LEARNING_STATUS_UNAVAILABLE);
 
         let need_live = old_live != new_live;
         let mut output_update = OutputUpdate::prepare(self, &old_settings, &next, simplified_active);
@@ -277,15 +291,17 @@ fn install_engine(slot: &mut EngineSlot, mut new: PendingEngine) -> Engine {
     std::mem::replace(&mut slot.engine, new.engine)
 }
 
-pub(super) fn resolve_shuangpin(
-    s: &Settings,
-    loader: Option<&(dyn Fn() -> Option<Vec<u8>> + Send + Sync)>,
-) -> Arc<ShuangpinScheme> {
+pub(super) fn resolve_shuangpin(s: &Settings, files: Option<&UserFiles>) -> Arc<ShuangpinScheme> {
     if s.shuangpin_scheme == 2
-        && let Some(bytes) = loader.and_then(|f| f())
+        && let Some(bytes) = files.and_then(|f| (f.shuangpin)())
         && let Ok(custom) = ShuangpinScheme::from_bytes(&bytes)
     {
         return Arc::new(custom);
     }
     ShuangpinScheme::builtin(s.shuangpin_builtin()).unwrap_or_else(|_| ShuangpinScheme::builtin_microsoft())
+}
+
+/// `None` when the file cannot be used, which is reported.
+pub(super) fn read_user_words(files: &UserFiles) -> Option<Arc<UserWords>> {
+    (files.user_words)().map(Arc::new).map_err(|kind| crate::startup::report_failure(6, "UserWords", kind)).ok()
 }

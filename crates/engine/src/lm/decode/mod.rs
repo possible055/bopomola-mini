@@ -11,7 +11,7 @@ pub use history::{POOL_RECUR_GAMMA, POOL_RECUR_MIN_CHARS, RECUR_BETA, RECUR_CHAR
 pub use pattern::{DELTA_ABBR, PATTERN_READINGS, PATTERN_WORDS, PATTERN_WORDS_PENALIZED, decode_segment_pattern};
 pub(crate) use pattern::{PatternDecodeCache, decode_segment_pattern_cached, decode_segment_pattern_flagged};
 pub(in crate::lm) use pool::Source;
-pub use pool::{Sinit, SinitLayer, pool_order, rerank_pool};
+pub use pool::{Sinit, SinitLayer, pool_order, rerank_pool, rerank_pool_among};
 pub use toneless::decode_segment_toneless;
 pub(crate) use toneless::{TonelessDecodeCache, decode_segment_toneless_cached};
 pub(crate) use toneless_span::flypy_sstart_layer;
@@ -27,6 +27,7 @@ use crate::Error;
 use crate::learn::Learner;
 use crate::lm::{CappedLexicon, Ctx, Lm, Scoring};
 use crate::trigram::TriCtx;
+use crate::user_words::{User, UserWords};
 
 /// How a decoded segment ends: the sentence end, or the transition into a fixed word on its right.
 #[derive(Clone, Copy)]
@@ -143,6 +144,14 @@ pub struct Learn<'a> {
     /// What a rule 10 record does (SINIT): `Sinit::Off` for every decode that builds a result (with a rerank job or without: the record has no effect
     /// without a job), `Sinit::Lift` for the second decode that finds the learned path.
     pub sinit: Sinit,
+    /// The words the user added, `None` without one.
+    pub user: Option<&'a UserWords>,
+}
+
+impl<'a> Learn<'a> {
+    pub fn user(&self) -> Option<User<'a>> {
+        Some(User { words: self.user?, learner: self.learner, today: self.today })
+    }
 }
 
 /// lm.decode generalized to a segment: `start` is the word before the segment (`<s>` for a sentence),

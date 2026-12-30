@@ -1,14 +1,29 @@
 use super::index::{english_table, english_writing};
 use crate::engine::composition::{EN_WORD_KEY, Pred};
-use crate::engine::{ENGLISH_RUN_MAX, Engine, EngineError, Key, KeyKind, Layout, MOD_SHIFT, Output, PREDICT_MAX};
+use crate::engine::{
+    ENGLISH_RUN_MAX, Engine, EngineError, Key, KeyKind, Layout, MOD_CAPSLOCK, MOD_SHIFT, Output, PREDICT_MAX,
+};
 use crate::language::layout::{TONE_KEYS_STANDARD, TONE_MARKS};
 use crate::learn::{EN_PREFIX, Learner, PUNCT_PREFIX, english_of};
+use std::borrow::Cow;
 
 pub(in crate::engine) fn truncate_previous_ascii_word(run: &mut String) {
     let separator = |c: char| !c.is_ascii_alphanumeric() && c != '_';
     let word_end = run.trim_end_matches(separator).len();
     let start = run[..word_end].rfind(separator).map_or(0, |i| i + 1);
     run.truncate(start);
+}
+
+/// An English run as shown and sent. `at` is the Shift+letter that opened it with `set_english_lower_first`: lower case, unless the run
+/// holds another upper-case letter (`API`). The run itself keeps the letter as typed, which is how the mixed-word table is asked.
+pub(in crate::engine) fn run_as_shown(run: &str, at: Option<usize>) -> Cow<'_, str> {
+    let upper = |b: &u8| b.is_ascii_uppercase();
+    match at {
+        Some(at) if run.as_bytes().get(at).is_some_and(upper) && run.bytes().filter(|b| upper(b)).count() == 1 => {
+            Cow::Owned(run.to_ascii_lowercase())
+        }
+        _ => Cow::Borrowed(run),
+    }
 }
 
 impl Engine {
@@ -63,8 +78,8 @@ impl Engine {
             let commit = self.run_push(c)?;
             return Ok(self.view(true, commit));
         }
-        let head: String = chars[..chars.len() - tail.len()].iter().collect();
-        self.run.clear();
+        let mut head = self.take_run_shown();
+        head.truncate(chars.len() - tail.len());
         // docs/spec/english-mixed.md §4.4, §5.3: the head is a token in its writing, as typed when the run keeps its text (`end_run`).
         let writing = if std::mem::take(&mut self.run_ascii) { head.clone() } else { english_writing(&head) };
         self.run_rev = false;
@@ -84,7 +99,7 @@ impl Engine {
     /// then has the table's word behind the token as behind any other (`mixed_edges`).
     pub(in crate::engine) fn run_split(&mut self, u: String, syl: String, tone: usize) -> Result<Output, EngineError> {
         // docs/spec/english-mixed.md §4.3: the keys as an English word (a tone key that closed the run is one of them, Space is not).
-        let mut keys = std::mem::take(&mut self.run);
+        let mut keys = self.take_run_shown();
         keys.extend((tone > 0).then(|| TONE_KEYS_STANDARD[tone - 1]));
         let lower = keys.to_ascii_lowercase();
         let word = english_table().contains_key(&lower) || self.auto_table.as_ref().is_some_and(|t| t.has(&lower));
@@ -114,10 +129,12 @@ impl Engine {
         if !(letters && self.predict_on && self.english && !self.run_ascii && self.cursor == self.syls.len()) {
             return Vec::new();
         }
-        self.run_row_for(&u, self.cursor)
+        let shown = self.run_shown().into_owned();
+        self.run_row_for(&u, &shown, self.cursor)
     }
 
-    pub(in crate::engine) fn run_row_for(&mut self, u: &str, start: usize) -> Vec<Pred> {
+    /// `shown` is `u` as displayed: the completions continue it.
+    pub(in crate::engine) fn run_row_for(&mut self, u: &str, shown: &str, start: usize) -> Vec<Pred> {
         let mut rows: Vec<Pred> = Vec::new();
         if let Some(table) =
             self.mixed.as_ref().filter(|_| !self.run_rev && u.len() <= 16 && u.bytes().all(|b| b.is_ascii_uppercase()))
@@ -158,7 +175,7 @@ impl Engine {
                     let word = match english_table().get(w) {
                         Some(official) => official.to_string(),
                         None if caps => w.to_ascii_uppercase(),
-                        None => format!("{u}{}", w.get(u.len()..).unwrap_or("")),
+                        None => format!("{shown}{}", w.get(u.len()..).unwrap_or("")),
                     };
                     Pred {
                         word,
@@ -177,12 +194,28 @@ impl Engine {
         rows
     }
 
+    pub(in crate::engine) fn run_shown(&self) -> Cow<'_, str> {
+        run_as_shown(&self.run, self.run_lower)
+    }
+
+    pub(in crate::engine) fn take_run_shown(&mut self) -> String {
+        let shown = self.run_shown().into_owned();
+        self.open_run(String::new());
+        shown
+    }
+
+    /// A run no Shift+letter opened starts with `text`.
+    pub(in crate::engine) fn open_run(&mut self, text: String) {
+        self.run = text;
+        self.run_lower = None;
+    }
+
     /// Ends the run: its text becomes an English token at the cursor (reading `PUNCT_PREFIX` + the text as typed). Returns what the unit
     /// that reaches `MAX_SYLLABLES` sent, if it did. The token of a run a revert opened carries the Chinese item of its characters
     /// (docs/spec/english-mixed.md §3.3).
     pub(in crate::engine) fn end_run(&mut self) -> Result<String, EngineError> {
         self.clear_pred(); // docs/spec/prediction.md §3.5: the run's row goes with the run, whoever ends it (a key, a setting)
-        let word = std::mem::take(&mut self.run);
+        let word = self.take_run_shown();
         // docs/spec/english-mixed.md §4.4: the token shows the word's writing; a run typed in the ASCII state stays as typed.
         let writing = if std::mem::take(&mut self.run_ascii) { word.clone() } else { english_writing(&word) };
         self.revert_point = None;
@@ -193,6 +226,7 @@ impl Engine {
     /// A character on the run; the 33rd ends it and starts the next one. Returns what ending sent, if it sent anything.
     pub(in crate::engine) fn run_push(&mut self, c: char) -> Result<String, EngineError> {
         let commit = if self.run.len() == ENGLISH_RUN_MAX { self.end_run()? } else { String::new() };
+        self.run_lower = self.run_lower.filter(|&at| at < self.run.len());
         self.run.push(c);
         self.run_ascii |= self.ascii;
         self.revert_point = None; // the run was changed: no tone moved up
@@ -206,15 +240,16 @@ impl Engine {
     }
 
     /// Shift+letter with English mixing on: the key record (every key is a Zhuyin key, and a run takes all of them, docs/spec/english-mixed.md §4.2) and
-    /// `upper` open a run. An open window closes with it.
-    pub(in crate::engine) fn start_run(&mut self, upper: char) -> Result<Output, EngineError> {
+    /// `letter` open a run. An open window closes with it.
+    pub(in crate::engine) fn start_run(&mut self, letter: char) -> Result<Output, EngineError> {
         let keep = std::mem::take(&mut self.typed);
         self.cands = None;
         self.clear_pend();
-        self.run = keep;
-        let commit = self.run_push(upper)?;
+        self.open_run(keep);
+        let commit = self.run_push(letter)?;
+        self.run_lower = (self.english_lower_first && !self.ascii).then(|| self.run.len() - 1);
         self.pred_dirty = true; // docs/spec/prediction.md §3.5: the run's own row
-        if self.cursor < self.syls.len() {
+        if self.run_divides() {
             self.refresh()?; // the run opened in front of units: they decode apart from it (docs/spec/english-mixed.md §4.7)
         }
         Ok(self.view(true, commit))
@@ -280,7 +315,8 @@ impl Engine {
         if let Some((t, (u, syl))) = closing.and_then(|t| Some((t, self.mixed_split(t)?))) {
             return self.run_split(u, syl, t);
         }
-        if k.kind == KeyKind::Char && (m == 0 || m == MOD_SHIFT) && k.ch.is_ascii_alphabetic() {
+        let caps_letter = self.key_scheme == 1 && m == (MOD_SHIFT | MOD_CAPSLOCK);
+        if k.kind == KeyKind::Char && (m == 0 || m == MOD_SHIFT || caps_letter) && k.ch.is_ascii_alphabetic() {
             let c = if m == MOD_SHIFT { k.ch.to_ascii_uppercase() } else { k.ch.to_ascii_lowercase() };
             let commit = self.run_push(c)?;
             self.pred_dirty = true; // docs/spec/prediction.md §3.5: the run's row follows its letters

@@ -84,7 +84,13 @@ impl TextService_Impl {
             self.last_char_kind.set(LastCharKind::Unknown);
             return Ok(false);
         }
+        if self.catching_up.get() {
+            return Ok(true);
+        }
         let mods = read_mods();
+        if self.keypad_takes_key(ctx, vk, mods, lparam) {
+            return Ok(true);
+        }
         if clears_simplified_hotkey_held_on_down(vk, mods, shift_tap::is_repeat_lparam(lparam.0)) {
             self.simplified_hotkey_held.set(None);
         }
@@ -101,6 +107,9 @@ impl TextService_Impl {
             // `OnKeyDown`. A host that refuses the edit session gets the `OnKeyDown` path instead.
             return Ok(self.sel_open.get() || self.settle_composition(ctx).is_err());
         }
+        if !self.has_input_in_progress() && self.answers_idle_key(ctx, vk, mods, open) {
+            return Ok(true);
+        }
         if !open {
             if closed_openclose_allows_cjk_spacing(
                 self.comp.borrow().is_some(),
@@ -112,6 +121,7 @@ impl TextService_Impl {
             ) {
                 return Ok(true);
             }
+            self.settle_before_app_key(ctx, vk, mods);
             if !preserves_last_char_kind(vk, mods) {
                 self.last_char_kind.set(cjk_spacing::passthrough_next_kind(vk, mods));
             }
@@ -182,6 +192,13 @@ impl TextService_Impl {
         Ok(())
     }
 
+    /// The keyboard is closed, so the app acts on this key: the answers still owed must not be written after it.
+    fn settle_before_app_key(&self, ctx: &ITfContext, vk: u32, mods: Mods) {
+        if client::has_pending_key() && map_key(vk, mods, false).is_some() && self.settle_composition(ctx).is_err() {
+            self.end_own_composition();
+        }
+    }
+
     /// Handles a Shift key-up (from either `OnTestKeyUp` or `OnKeyUp`). Always returns `Ok(false)`.
     fn handle_shift_up(&self, pic: Ref<'_, ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<bool> {
         let vk = wparam.0 as u32;
@@ -198,7 +215,7 @@ impl TextService_Impl {
         let Some(side) = self.shift_tap.borrow_mut().on_shift_up(side, env, client::now_ms()) else {
             return Ok(false);
         };
-        if !self.active.get() || client::blocked() || client::has_pending_key() {
+        if !self.active.get() || client::blocked() || self.catching_up.get() {
             return Ok(false);
         }
         let Ok(ctx) = pic.ok() else {
@@ -209,12 +226,21 @@ impl TextService_Impl {
         if !Self::context_usable(&ctx) {
             return Ok(false);
         }
-        let Some(cfg) = client::config_for_shift_tap() else {
+        let owed = client::has_pending_key();
+        let cfg = if owed { client::last_config() } else { client::config_for_shift_tap() };
+        let Some(cfg) = cfg else {
             return Ok(false);
         };
         self.sync_langbar_if_simplified_mismatched();
         if !cfg.shift_toggle || !shift_tap::side_allowed(cfg.shift_side, side) {
             return Ok(false);
+        }
+        if owed {
+            // The keys typed before it are in the mode before it, so it waits for them as a key does.
+            self.apply_answers(Some(client::REPLY_MS));
+            if client::has_pending_key() {
+                return Ok(false);
+            }
         }
         let Some(dim) = self.doc_mgr_for(&ctx) else {
             return Ok(false);
@@ -227,6 +253,7 @@ impl TextService_Impl {
         if clears_simplified_hotkey_held_on_up(wparam.0 as u32) {
             self.simplified_hotkey_held.set(None);
         }
+        self.keypad_key_up(wparam.0 as u32);
         self.handle_shift_up(pic, wparam, lparam)
     }
 
@@ -234,6 +261,7 @@ impl TextService_Impl {
         if clears_simplified_hotkey_held_on_up(wparam.0 as u32) {
             self.simplified_hotkey_held.set(None);
         }
+        self.keypad_key_up(wparam.0 as u32);
         self.handle_shift_up(pic, wparam, lparam)
     }
 
@@ -267,6 +295,13 @@ impl TextService_Impl {
             self.last_char_kind.set(LastCharKind::Unknown);
             return Ok(false);
         }
+        if self.catching_up.get() {
+            // The app runs its message loop in the middle of a session: the key has no place among those being answered.
+            return Ok(true);
+        }
+        if self.keypad_key_down(&ctx, vk, mods, lparam) {
+            return Ok(true);
+        }
         if !client::has_pending_key() && keys::is_simplified_hotkey(vk, mods) {
             return self.handle_simplified_hotkey_down(&ctx, shift_tap::is_repeat_lparam(lparam.0));
         }
@@ -283,6 +318,13 @@ impl TextService_Impl {
             }
             return Ok(sel_open);
         }
+        if self.has_input_in_progress() {
+            if self.is_held_width_toggle(vk, mods, lparam) {
+                return Ok(true);
+            }
+        } else if self.answers_idle_key(&ctx, vk, mods, open) {
+            return Ok(self.is_held_width_toggle(vk, mods, lparam) || self.answer_idle_key(&ctx, vk, mods, open));
+        }
         if !open
             && !closed_openclose_allows_cjk_spacing(
                 self.comp.borrow().is_some(),
@@ -293,6 +335,7 @@ impl TextService_Impl {
                 cjk_spacing::strict_ascii_alnum(vk, mods).is_some(),
             )
         {
+            self.settle_before_app_key(&ctx, vk, mods);
             if !preserves_last_char_kind(vk, mods) {
                 self.last_char_kind.set(cjk_spacing::passthrough_next_kind(vk, mods));
             }
@@ -374,13 +417,15 @@ impl TextService_Impl {
                 Ok(())
             });
             if granted.is_err() {
-                self.poll_sync();
-                self.sync_layout_sink_for_comp();
+                // The key goes to the app: the answers still owed must not be written after it.
+                self.end_own_composition();
+                self.sync_openclose_if_idle_ascii();
                 self.sync_langbar_if_simplified_mismatched();
                 return Ok(false);
             }
             return Ok(self.finish_sync_outcome(outcome.take(), true, None, true, None));
         }
+        self.clear_pending_key_meta();
         let window = self.sel_open.get();
         let composing_now = self.comp.borrow().is_some() || window;
         let idle_due = keys::is_typing_key(vk, mods)
@@ -426,7 +471,7 @@ impl TextService_Impl {
             }
             return Ok(false);
         }
-        let key_mods = if ascii_mode { mods } else { Mods { caps: false, ..mods } };
+        let key_mods = keys::core_mods(vk, mods, ascii_mode, composing_now, client::last_config().as_ref());
         let Some(raw_k) = map_key(vk, key_mods, self.page_keys_open.get()) else {
             if idle_due && shift_toggle_on {
                 self.show_idle_mode_hint(&ctx, ascii_mode);
@@ -470,6 +515,7 @@ impl TextService_Impl {
             // SAFETY: `ec` is the active edit session cookie for `ctx2`.
             let privacy = unsafe { crate::input::privacy_gate::sample_context(ec, &ctx2, comp_range.as_ref()) };
             svc.last_field_sensitive.set(!privacy.allow_learning);
+            svc.sent_from_secure_field.set(privacy.suppress_cand);
             let allow_learning = svc.active.get() && privacy.allow_learning;
             let left_context = if svc.active.get()
                 && privacy.allow_learning
@@ -489,7 +535,8 @@ impl TextService_Impl {
             } else {
                 Vec::new()
             };
-            let reply = client::key(me, k, composing, allow_learning, left_context);
+            let full_width = svc.types_full_width(ec, &ctx2);
+            let reply = client::key(me, k, composing, allow_learning, full_width, left_context);
             let out = match reply {
                 Reply::Out(o) => o,
                 Reply::Pending => {
@@ -521,24 +568,11 @@ impl TextService_Impl {
             match svc.apply_doc(ec, &ctx2, &sink, atoms, &out, spacing_on, &mut kind) {
                 Ok(hl_applied) => {
                     let eaten = if let Some(ch) = passthrough_commit_char(composing_before, &out, vk, mods) {
-                        let res = if spacing_on
-                            && kind == LastCharKind::Han
-                            && cjk_spacing::strict_ascii_alnum(vk, mods).is_some()
-                        {
-                            doc::insert_spaced_ascii(ec, &ctx2, ch, &mut kind)
-                        } else {
-                            let r = doc::insert_plain_ascii(ec, &ctx2, ch);
-                            if r.is_ok() {
-                                kind = cjk_spacing::passthrough_next_kind(vk, mods);
-                            }
-                            r
-                        };
-                        if res.is_ok() {
-                            true
-                        } else {
+                        let typed = svc.type_passed_char(ec, &ctx2, (ch, vk, mods), spacing_on, &mut kind).is_ok();
+                        if !typed {
                             kind = LastCharKind::Unknown;
-                            false
                         }
+                        typed
                     } else {
                         if !out.handled {
                             kind = cjk_spacing::passthrough_next_kind(vk, mods);
@@ -557,6 +591,10 @@ impl TextService_Impl {
                         } else {
                             None
                         };
+                    let width_hint = svc.adopt_full_width(ec, &ctx2, vk, mods, &out).and_then(|on| {
+                        let comp = svc.comp.borrow().clone();
+                        Some((modehint::capture_from_context(ec, &ctx2, comp.as_ref().map(|c| &c.composition))?, on))
+                    });
                     o2.set(Outcome {
                         ran: true,
                         eaten,
@@ -564,6 +602,7 @@ impl TextService_Impl {
                         sel_open,
                         action,
                         mode_hint,
+                        width_hint,
                         pending: out.pending,
                         pred_pending: out.pred_pending,
                         keep_ui: false,

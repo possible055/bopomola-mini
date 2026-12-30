@@ -32,7 +32,7 @@ impl Engine {
                 (0..list.len()).find(|&i| list[i].0 == w && reading_at(i, list, rows).is_some_and(|r| r == v.reading))
             };
             let (Some(il), Some(im)) = (find(&v.less, list, rows), find(&v.more, list, rows)) else { continue };
-            if il < im && !rows.get(il).is_some_and(|p| p.weight > 0.0) {
+            if il < im && !rows.get(il).is_some_and(|p| p.weight > 0.0) && !self.is_user_word(&v.reading, &v.less) {
                 if il < rows.len() {
                     if im < rows.len() {
                         let p = rows.remove(il);
@@ -164,11 +164,12 @@ impl Engine {
             if q <= start || p >= end {
                 // A word the typed reading does not have (one read through a tolerant syllable: fuzzy input, docs/spec/decoder.md §6.2) cannot be
                 // fixed: `refresh_lm` scores a fixed word under the reading it stands over. As `pieces` and `cap_refreeze` do, it is
-                // left to the decoder. (A punctuation token, a learned new word and every lexicon word pass, as ever.)
+                // left to the decoder. (A punctuation token, a learned new word, a word of the user and every lexicon word pass.)
                 let held = || {
                     self.is_punct(p)
                         || st.capped.best_lp_delta_with(&self.syls[p..q], word, self.tone3).is_some()
                         || (self.learning_read && self.learner.new_word_day(&self.syls[p..q], word).is_some())
+                        || self.is_user_word(&self.syls[p..q], word)
                 };
                 if !self.fixed.iter().any(|f| f.start == p && f.end == q) && held() {
                     out.push(Fixed::frozen(p, q, word.clone()));
@@ -190,6 +191,9 @@ impl Engine {
     /// Fix candidate `idx` over its range, close candidates, recompute.
     pub(in crate::engine) fn choose(&mut self, idx: usize) -> Result<(), EngineError> {
         let Some(mut c) = self.cands.take() else { return Ok(()) };
+        if let Some(level) = c.symbols {
+            return self.choose_symbol(level, idx);
+        }
         // docs/spec/english-mixed.md §6: the last two items swap the one syllable they are for for an English token, nothing else.
         if let Some((i, _)) = c.short.take().filter(|_| idx + 2 >= c.list.len()) {
             let word = c.list[idx].0.clone();
@@ -287,7 +291,8 @@ impl Engine {
         };
         let frozen = self.freeze_outside(start, end);
         // docs/spec/learning.md §8.4: picking a new word is no S4 teach (it is counted as used at the commit, docs/spec/learning.md §8.5).
-        if !self.is_punct(start) && !self.in_lexicon(&self.syls[start..end], &word) {
+        let reading = &self.syls[start..end];
+        if !self.is_punct(start) && !self.in_lexicon(reading, &word) && !self.is_user_word(reading, &word) {
             pre = None;
         }
         // docs/spec/learning.md §8.5: new words of the path this pick overlaps are halved at the commit. The earlier picks this one replaces

@@ -1,8 +1,6 @@
 use bopomola_protocol::ids::IDS;
 use bopomola_winutil::fs::{self, CallerSids};
 use std::path::Path;
-use windows::Win32::Foundation::GENERIC_READ;
-use windows::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL};
 
 /// The custom scheme's file name under `<IDS.data_dir>` (shared with `bopomola-mini-settings.exe` and the uninstaller's `DeleteSettings`).
 pub const CUSTOM_FILE_NAME: &str = "shuangpin-custom.dat";
@@ -20,16 +18,7 @@ pub(crate) fn read_custom_scheme_in(local_app_data: &Path, timing_dir_name: &str
     let sids = CallerSids::current()?;
     let _base = fs::open_plain_base_dir(local_app_data)?;
     let (timing, _pin) = fs::open_or_create_pinned_subdir(local_app_data, timing_dir_name, &sids, None).ok()??;
-    let fh = fs::open_nolink(
-        &timing.join(CUSTOM_FILE_NAME),
-        GENERIC_READ.0 | READ_CONTROL.0,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        false,
-    )?;
-    if !fs::file_is_plain_owned(fh.0, &sids) {
-        return None;
-    }
-    fs::read_bounded(fh.0, MAX_BYTES)
+    super::read_user_file(&timing.join(CUSTOM_FILE_NAME), &sids, MAX_BYTES)
 }
 
 #[cfg(test)]

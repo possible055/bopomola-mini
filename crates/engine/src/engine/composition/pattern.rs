@@ -132,6 +132,7 @@ impl Engine {
             today,
             eps_global: self.eps_global,
             sinit: Sinit::Off,
+            user: None,
         });
         let best = match cache {
             Some(c) => crate::lm::decode_segment_pattern_cached(
@@ -376,6 +377,7 @@ impl Engine {
         let st = self.lm.as_ref()?;
         let cfg = st.lm.scoring(self.profile);
         let mut memo = TriMemo::default();
+        let today = if self.user_words.is_empty() { 0 } else { self.today() };
         // An optional-pack word is unknown to the model here as in the decoder (docs/spec/decoder.md §2.5); `history()` itself is unchanged.
         let id = |s: &str| st.capped.model_id(&st.lm, s);
         let cut = self.run_cut().filter(|_| st.lm.uses_tri(cfg));
@@ -421,12 +423,9 @@ impl Engine {
             // docs/spec/decoder.md §3.3 (the learned-boost exception): a word the learner boosted (lp above its best capped lp under its reading, the test of
             // `boosted`) was scored by the decoder without the Kneser-Ney substitution; score it the same way here.
             // A word that matched a rule 10 record (`sinit`) is not one of those; its lp is its own entry's (docs/spec/learning.md §7.2, the pool is unlifted).
-            let learned = !sinit
-                && self
-                    .syls
-                    .get(at..at + n)
-                    .and_then(|s| st.capped.best_lp_with(s, w, self.tone3))
-                    .is_some_and(|best| *lp > best);
+            // A word of the user is one when its entry in the lexicon was raised, or when it has none and was picked in this context.
+            let own = |s: &[String]| st.capped.best_lp_with(s, w, self.tone3).or_else(|| self.user_lp(s, w, today));
+            let learned = !sinit && self.syls.get(at..at + n).and_then(own).is_some_and(|best| *lp > best);
             // A learned word is scored by P2 alone (no Kneser-Ney substitution, no table), as in the decoder.
             // A fixed word is the right neighbour that closes the stretch before it (`End::Next`), so (b') applies to its term.
             let fixed_here = self.fixed.iter().any(|f| f.start == at);

@@ -127,7 +127,7 @@ impl Engine {
             return self.revert_to(Revert::Auto, e, Some(point)).map(Some);
         }
         self.clear_pend();
-        self.run = e.clone();
+        self.open_run(e.clone());
         self.run_rev = true;
         self.reverted = Some(Revert::Auto);
         let commit = self.end_run()?;

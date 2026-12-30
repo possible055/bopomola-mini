@@ -273,13 +273,13 @@ fn build_hmenu_from_entries_matches_menu_spec_and_leaks_zero_user_objects() {
         loaded_packs_mask: 0x1FF,
         app_chat_state: APP_CHAT_CHAT,
         candidate_size: 0,
-        ctrl_punct: false,
+        ctrl_punct: 0,
+        shift_punct_full: false,
         space_behavior: 0,
         simplified_output: true,
         mode_hint: true,
     };
-    let entries =
-        build_menu_spec(&cfg, MenuInputs { learning_pause: LearningPause::SecureInput, may_menu_action: true });
+    let entries = build_menu_spec(&cfg, MenuInputs { learning_pause: LearningPause::SecureInput, ..default_inputs() });
 
     let menu = build_hmenu_from_entries(&entries).expect("build_hmenu_from_entries");
     // SAFETY: live `HMENU` owned by `menu`.
@@ -339,7 +339,7 @@ fn right_click_reentrancy_guard_returns_without_nesting() {
 }
 
 fn default_inputs() -> MenuInputs {
-    MenuInputs { learning_pause: LearningPause::None, may_menu_action: true }
+    MenuInputs { learning_pause: LearningPause::None, full_width: false, may_menu_action: true }
 }
 
 fn base_cfg() -> ClientConfig {
@@ -365,7 +365,8 @@ fn base_cfg() -> ClientConfig {
         loaded_packs_mask: 0,
         app_chat_state: APP_CHAT_FORMAL,
         candidate_size: 0,
-        ctrl_punct: false,
+        ctrl_punct: 0,
+        shift_punct_full: false,
         space_behavior: 0,
         simplified_output: false,
         mode_hint: true,
@@ -392,11 +393,12 @@ fn menu_cmd_from_id_is_strictly_closed_and_ignores_removed_status_and_unknown_id
         (107, MenuCmd::ToggleRerank),
         (110, MenuCmd::OpenSettings),
         (114, MenuCmd::ToggleSimplifiedOutput),
+        (115, MenuCmd::ToggleFullWidth),
     ] {
         assert_eq!(MenuCmd::from_id(id), Some(expected));
         assert_eq!(expected.id(), id);
     }
-    for ignored in [0u32, 1, 100, 101, 102, 103, 105, 108, 111, 112, 113, 115, 201, 202, 203, 210, 218, u32::MAX] {
+    for ignored in [0u32, 1, 100, 101, 102, 103, 105, 108, 111, 112, 113, 116, 201, 202, 203, 210, 218, u32::MAX] {
         assert_eq!(MenuCmd::from_id(ignored), None, "id {ignored} must be ignored");
     }
 }
@@ -425,6 +427,7 @@ fn menu_spec_full_order_and_labels() {
         vec![
             "學習已暫停（安全輸入）",
             "簡中輸出\tCtrl+Alt+G",
+            "全形\tShift+Space",
             "中英混打",
             "即時預測",
             "語意校正",
@@ -575,7 +578,10 @@ fn icon_glyph_ink_is_centered_in_frame_across_modes_and_dpis() {
 
 #[test]
 fn simplified_output_menu_item_tracks_state_and_is_enabled_across_all_layouts() {
-    assert_eq!(MenuCmd::ToggleSimplifiedOutput.to_proto_action() as u8, MenuAction::ToggleSimplifiedOutput as u8);
+    assert_eq!(
+        MenuCmd::ToggleSimplifiedOutput.to_proto_action().map(|a| a as u8),
+        Some(MenuAction::ToggleSimplifiedOutput as u8)
+    );
     for layout in 0u8..=3 {
         for simplified in [false, true] {
             let mut cfg = base_cfg();

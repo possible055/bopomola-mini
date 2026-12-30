@@ -9,7 +9,7 @@ use crate::engine::flypy::FlypyState;
 use crate::engine::jobs::{SinitStats, next_generation};
 use crate::engine::pinyin::PinyinState;
 use crate::engine::zhuyin::default_punct;
-use crate::engine::{AssetMode, Engine, EngineError, Layout, PartPtrs, Shared};
+use crate::engine::{AssetMode, BacktickKey, CtrlPunct, Engine, EngineError, Layout, PartPtrs, Shared};
 use crate::english_auto::{AutoTable, Params as AutoParams};
 use crate::english_next::EnglishTable;
 use crate::learn::{Learner, context_key, last_chars};
@@ -254,7 +254,12 @@ impl Engine {
             predict_on: true,
             cand_vertical: false,
             candidate_forward: false,
-            ctrl_punct: false,
+            selection_letters: false,
+            ctrl_punct: CtrlPunct::Scheme,
+            shift_punct_full: false,
+            backtick_key: BacktickKey::Scheme,
+            shift_letter_unit: false,
+            full_width: false,
             space_behavior: 0,
             space_hold: false,
             space_english: false,
@@ -277,7 +282,6 @@ impl Engine {
             pred_catch_ups: 0,
             left: String::new(),
             left_full: String::new(),
-            left_committed_bytes: 0,
             left_cut: false,
             recur: RecurGrams::default(),
             recur_on: true,
@@ -292,9 +296,13 @@ impl Engine {
             eps_sinit: 1.0,
             sinit: SinitStats::default(),
             learner: Learner::default(),
+            no_learner: Learner::default(),
+            user_words: Arc::default(),
             store: None,
             write_failed: false,
             must_rewrite: false,
+            faded: 0,
+            forget_owed: false,
             last_full: None,
             appended: 0,
             today: None,
@@ -317,6 +325,7 @@ impl Engine {
             shadow_key: [None; 3],
             typed: String::new(),
             english_overwrite: true,
+            english_lower_first: false,
             english_key_order: true,
             english_reversal_guard: true,
             ascii: false,
@@ -346,6 +355,7 @@ impl Engine {
             tone3: true,
             run: String::new(),
             run_ascii: false,
+            run_lower: None,
             run_rev: false,
             digit_table: None,
             mixed: None,
@@ -469,7 +479,6 @@ impl Engine {
         }
         self.tinylm = model;
         self.left_full.clear();
-        self.left_committed_bytes = self.left_committed_bytes.min(self.left.len());
         self.left_cut = false;
     }
 
@@ -532,7 +541,6 @@ impl Engine {
             Some(l) => (last_chars(text, l), text.chars().nth(l).is_some()),
             None => (english_tail(text).map_or_else(String::new, |(_, kept)| kept), false),
         };
-        self.left_committed_bytes = 0;
         self.recur = RecurGrams::from_text(text);
         self.recur_gen = self.recur_gen.wrapping_add(1);
         self.left_fresh = true;
@@ -550,7 +558,6 @@ impl Engine {
     pub(in crate::engine) fn clear_left(&mut self) {
         self.left.clear();
         self.left_full.clear();
-        self.left_committed_bytes = 0;
         // docs/spec/privacy.md §5.2: the prediction row's kept prefix (`TinyLm::forget_pred_prefix`) goes with the left text.
         if let Some(m) = &self.tinylm {
             m.forget_pred_prefix();

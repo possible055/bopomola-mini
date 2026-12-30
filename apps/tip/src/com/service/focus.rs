@@ -22,6 +22,7 @@ impl TextService_Impl {
         let _ = self.guarded(|| {
             modehint::hide();
             self.end_own_composition();
+            self.close_keypad();
             self.sync_openclose_if_idle_ascii();
             self.sync_langbar_icon(false);
             Ok(())
@@ -46,6 +47,10 @@ impl TextService_Impl {
         let was_armed = self.cancel_null_focus_timer();
         if (was_armed || self.null_focus_since_ms.get().is_some()) && !self.active_comp_matches_ctx(ctx) {
             self.null_focus_since_ms.set(None);
+            self.end_own_composition();
+        }
+        let owed_elsewhere = self.pending_ctx.borrow().as_ref().is_some_and(|c| !same_com_identity(c, ctx));
+        if owed_elsewhere {
             self.end_own_composition();
         }
         if !self.active.get() {
@@ -136,6 +141,7 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
                     self.ascii_dims.borrow_mut().extract_if(.., |(k, _)| *k == key).collect();
                 removed_ascii = !removed_ascii_items.is_empty();
                 drop(removed_ascii_items);
+                self.forget_full_width(key);
                 let last_snapshot = self.last_focus_dim.borrow().clone();
                 if last_snapshot.as_ref().is_some_and(|x| com_identity_key(x) == key) {
                     let old_last = self.last_focus_dim.borrow_mut().take();
@@ -148,6 +154,7 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
                 if self.comp.borrow().is_some() || self.pending_ctx.borrow().is_some() {
                     self.end_own_composition();
                 }
+                self.close_keypad();
             }
             if removed_ascii {
                 self.sync_langbar_icon(false);
@@ -192,6 +199,7 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
                 if !preserve {
                     modehint::hide();
                     self.end_own_composition();
+                    self.close_keypad();
                 }
                 let returning = self.thread_unfocused.replace(false);
                 let restore_doc = should_restore_doc_openclose(switched_doc, returning, self.unattributed_close.get());
@@ -220,6 +228,7 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
                 self.clear_null_focus_defer();
                 modehint::hide();
                 self.end_own_composition();
+                self.close_keypad();
                 let _ = self.sync_observed_openclose();
                 self.sync_openclose_if_idle_ascii();
                 if self.active.get() && self.comp.borrow().is_none() && self.pending_ctx.borrow().is_none() {
@@ -296,6 +305,7 @@ impl ITfThreadFocusSink_Impl for TextService_Impl {
             self.simplified_hotkey_held.set(None);
             modehint::hide();
             self.end_own_composition();
+            self.close_keypad();
             self.sync_openclose_if_idle_ascii();
             Ok(())
         })

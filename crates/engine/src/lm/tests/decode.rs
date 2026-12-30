@@ -277,8 +277,15 @@ fn pattern_sources_shares_word_quota_and_preserves_unlearned_reading() {
     let capped_l = CappedLexicon::new(lex_l, "", &lm, None).unwrap();
     let mut learner = crate::learn::Learner::default();
     learner.teach("我的", &["ㄨㄟˊ".to_string()], "為", "", 20_000);
-    let learn =
-        Learn { learner: &learner, before: "我的", after: None, today: 20_000, eps_global: 1.0, sinit: Sinit::Off };
+    let learn = Learn {
+        learner: &learner,
+        before: "我的",
+        after: None,
+        today: 20_000,
+        eps_global: 1.0,
+        sinit: Sinit::Off,
+        user: None,
+    };
     let srcs = capped_l.pattern_sources(&idx_l, &[Unit::Full("ㄨㄟ".into())], Some(&learn), true);
     let readings: Vec<Vec<String>> = srcs.into_iter().filter_map(|s| s.names).collect();
     assert!(
@@ -456,7 +463,7 @@ fn zhuyin_decode_cache_matches_uncached_across_edits_tone3_learn_and_sinit() {
     learner.teach(&format!("{NEXT_PREFIX}ㄏㄠˇ"), &["ㄋㄧˇ".into()], "擬", "你", today);
     for sinit in [Sinit::Off, Sinit::Lift] {
         for k in 1..=5 {
-            let ln = Learn { learner: &learner, before: "", after: None, today, eps_global: 1.0, sinit };
+            let ln = Learn { learner: &learner, before: "", after: None, today, eps_global: 1.0, sinit, user: None };
             check(
                 &mut cache,
                 &seq[..k],
@@ -470,7 +477,8 @@ fn zhuyin_decode_cache_matches_uncached_across_edits_tone3_learn_and_sinit() {
                 &format!("sstart-{sinit:?}-{k}"),
             );
         }
-        let ln_a = Learn { learner: &learner, before: "", after: Some("ㄉㄜ˙"), today, eps_global: 1.0, sinit };
+        let ln_a =
+            Learn { learner: &learner, before: "", after: Some("ㄉㄜ˙"), today, eps_global: 1.0, sinit, user: None };
         check(
             &mut cache,
             &seq[..3],
@@ -483,7 +491,8 @@ fn zhuyin_decode_cache_matches_uncached_across_edits_tone3_learn_and_sinit() {
             true,
             &format!("sstart-after1-{sinit:?}"),
         );
-        let ln_b = Learn { learner: &learner, before: "", after: Some("ㄇㄚ˙"), today, eps_global: 1.0, sinit };
+        let ln_b =
+            Learn { learner: &learner, before: "", after: Some("ㄇㄚ˙"), today, eps_global: 1.0, sinit, user: None };
         check(
             &mut cache,
             &seq[..3],
@@ -504,7 +513,15 @@ fn zhuyin_decode_cache_matches_uncached_across_edits_tone3_learn_and_sinit() {
         if k == 2 {
             continue;
         }
-        let ln = Learn { learner: &learner, before: "好", after: None, today, eps_global: 1.0, sinit: Sinit::Lift };
+        let ln = Learn {
+            learner: &learner,
+            before: "好",
+            after: None,
+            today,
+            eps_global: 1.0,
+            sinit: Sinit::Lift,
+            user: None,
+        };
         check(&mut cache, &non_han_seq[..k], "好", End::Eos, Some(&ln), true, 0, None, false, &format!("non-han-{k}"));
     }
 
@@ -512,7 +529,8 @@ fn zhuyin_decode_cache_matches_uncached_across_edits_tone3_learn_and_sinit() {
     learner.learn_new(&["ㄋㄧˇ".into(), "ㄇㄚ˙".into()], "你嗎", today);
     let nw_seq = ["ㄨㄛˇ", "ㄋㄧˇ", "ㄇㄚ˙", "ㄏㄠˇ"];
     for k in 1..=nw_seq.len() {
-        let ln = Learn { learner: &learner, before: "", after: None, today, eps_global: 1.0, sinit: Sinit::Off };
+        let ln =
+            Learn { learner: &learner, before: "", after: None, today, eps_global: 1.0, sinit: Sinit::Off, user: None };
         check(&mut cache, &nw_seq[..k], "<s>", End::Eos, Some(&ln), true, 0, None, false, &format!("newword-{k}"));
     }
     assert_eq!(
@@ -522,7 +540,7 @@ fn zhuyin_decode_cache_matches_uncached_across_edits_tone3_learn_and_sinit() {
     );
     learner.forget(&["ㄋㄧˇ".into(), "ㄇㄚ˙".into()], "你嗎");
     let ln_after_forget =
-        Learn { learner: &learner, before: "", after: None, today, eps_global: 1.0, sinit: Sinit::Off };
+        Learn { learner: &learner, before: "", after: None, today, eps_global: 1.0, sinit: Sinit::Off, user: None };
     check(&mut cache, &nw_seq, "<s>", End::Eos, Some(&ln_after_forget), true, 0, None, false, "after-forget");
 
     // 3. RecurGrams with same len() but bumped recur_gen, plus demote & fuzzy toggles.

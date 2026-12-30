@@ -362,7 +362,6 @@ fn post_key_idle_hint_uses_welcome_shift_toggle_even_when_pre_connect_config_was
 fn simplified_hotkey_eligibility_enforces_all_four_security_gates() {
     use crate::input::privacy_gate::HwndEditKind;
     assert!(simplified_hotkey_eligible(true, true, true, HwndEditKind::Other));
-    assert!(simplified_hotkey_eligible(true, true, true, HwndEditKind::RichEditNonPassword));
     assert!(!simplified_hotkey_eligible(false, true, true, HwndEditKind::Other), "!may_connect refused");
     assert!(!simplified_hotkey_eligible(true, false, true, HwndEditKind::Other), "!may_menu_action refused");
     assert!(!simplified_hotkey_eligible(true, true, false, HwndEditKind::Other), "password manager refused");
@@ -404,7 +403,7 @@ fn simplified_hotkey_preserve_key_gate_and_repeat_latch_rules() {
 }
 
 #[test]
-fn simplified_hotkey_privacy_gate_is_fail_closed_and_updates_sensitive_and_cjk_spacing() {
+fn simplified_hotkey_privacy_gate_updates_sensitive_and_cjk_spacing() {
     use crate::input::privacy_gate::ScopeVerdict;
 
     assert_eq!(
@@ -417,10 +416,6 @@ fn simplified_hotkey_privacy_gate_is_fail_closed_and_updates_sensitive_and_cjk_s
     );
     assert_eq!(
         eval_simplified_hotkey_privacy(true, Some(ScopeVerdict::PASSWORD_OR_PIN)),
-        SimplifiedPrivacyOutcome { allow_toggle: false, field_sensitive: Some(true), reset_last_char_kind: true }
-    );
-    assert_eq!(
-        eval_simplified_hotkey_privacy(true, Some(ScopeVerdict::FAIL_CLOSED)),
         SimplifiedPrivacyOutcome { allow_toggle: false, field_sensitive: Some(true), reset_last_char_kind: true }
     );
     assert_eq!(

@@ -1,7 +1,7 @@
 use crate::engine::{
     AssetMode, Engine, EngineError, Key, Layout, Output, PredJob, PredResult, RerankJob, RerankResult, Shared,
 };
-pub use crate::engine::{PredTrace, RerankOutcome, RerankTrace, StretchTrace};
+pub use crate::engine::{BacktickKey, CtrlPunct, PredTrace, RerankOutcome, RerankTrace, StretchTrace};
 use crate::flypy::ShuangpinScheme;
 use crate::lm::Profile;
 pub use crate::tinylm::trace::{
@@ -11,6 +11,7 @@ pub use crate::tinylm::trace::{
 use crate::tinylm::{ActiveBackend, Backend, BackendFallback, InferenceBackend, RerankLevel, RerankThreads};
 #[cfg(feature = "bench-isa")]
 use crate::tinylm::{BenchLoadError, IsaOverride};
+use crate::user_words::UserWords;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -125,11 +126,14 @@ impl BuildConfig {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub struct KeyConfig {
     pub key_scheme: u32,
     pub space_behavior: u32,
-    pub ctrl_punct: bool,
+    pub ctrl_punct: CtrlPunct,
+    pub shift_punct_full: bool,
+    pub backtick: BacktickKey,
+    pub shift_letter_unit: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -142,6 +146,7 @@ pub struct PunctConfig {
 pub struct CandidateConfig {
     pub vertical: bool,
     pub forward: bool,
+    pub letters: bool,
     pub prediction: bool,
     pub abbreviation: bool,
 }
@@ -153,6 +158,7 @@ pub struct EnglishConfig {
     pub key_order: bool,
     pub overwrite: bool,
     pub raw_preedit: bool,
+    pub lower_first: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -170,6 +176,7 @@ pub struct LiveConfig {
     pub english: EnglishConfig,
     pub tolerance: ToleranceConfig,
     pub shuangpin: Arc<ShuangpinScheme>,
+    pub user_words: Arc<UserWords>,
     pub rerank: Option<RerankLevel>,
     pub demote_sensitive: bool,
     pub profile: Profile,
@@ -183,6 +190,7 @@ impl PartialEq for LiveConfig {
             && self.english == other.english
             && self.tolerance == other.tolerance
             && self.shuangpin.generation() == other.shuangpin.generation()
+            && self.user_words.generation() == other.user_words.generation()
             && self.rerank == other.rerank
             && self.demote_sensitive == other.demote_sensitive
             && self.profile == other.profile
@@ -241,6 +249,15 @@ impl Engine {
         if old.is_none_or(|o| o.keys.ctrl_punct != live.keys.ctrl_punct) {
             self.set_ctrl_punct(live.keys.ctrl_punct)?;
         }
+        if old.is_none_or(|o| o.keys.shift_punct_full != live.keys.shift_punct_full) {
+            self.set_shift_punct_full(live.keys.shift_punct_full)?;
+        }
+        if old.is_none_or(|o| o.keys.backtick != live.keys.backtick) {
+            self.set_backtick_key(live.keys.backtick)?;
+        }
+        if old.is_none_or(|o| o.keys.shift_letter_unit != live.keys.shift_letter_unit) {
+            self.set_shift_letter_unit(live.keys.shift_letter_unit)?;
+        }
 
         if old.is_none_or(|o| o.punct.punct_layout != live.punct.punct_layout) {
             self.set_punct_layout(live.punct.punct_layout)?.ok_or(EngineError::Internal)?;
@@ -254,6 +271,9 @@ impl Engine {
         }
         if old.is_none_or(|o| o.candidates.forward != live.candidates.forward) {
             self.set_candidate_forward(live.candidates.forward)?;
+        }
+        if old.is_none_or(|o| o.candidates.letters != live.candidates.letters) {
+            self.set_selection_letters(live.candidates.letters)?;
         }
         if old.is_none_or(|o| o.candidates.prediction != live.candidates.prediction) {
             self.set_prediction(live.candidates.prediction)?;
@@ -276,6 +296,9 @@ impl Engine {
         }
         if old.is_none_or(|o| o.english.raw_preedit != live.english.raw_preedit) {
             self.set_english_raw_preedit(live.english.raw_preedit)?;
+        }
+        if old.is_none_or(|o| o.english.lower_first != live.english.lower_first) {
+            self.set_english_lower_first(live.english.lower_first)?;
         }
 
         if old.is_none_or(|o| o.tolerance.fuzzy != live.tolerance.fuzzy) {
@@ -309,6 +332,7 @@ impl Engine {
         {
             self.apply_shuangpin_scheme(Arc::clone(&live.shuangpin));
         }
+        self.set_user_words(Arc::clone(&live.user_words));
         Ok(())
     }
 

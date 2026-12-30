@@ -390,17 +390,6 @@ pub(in crate::engine) struct PunctUndo {
     late: Option<Late>,
 }
 
-impl PunctUndo {
-    pub(in crate::engine) fn shift_left(mut self, k: usize) -> Option<Self> {
-        if self.start < k {
-            return None;
-        }
-        self.start -= k;
-        self.end -= k;
-        Some(self)
-    }
-}
-
 impl Engine {
     /// Clears `self.punct_popup` and commits `[composition] + mark` atomically for Flypy/Pinyin, learning any active Chinese composition (`docs/spec/keys-and-composition.md` §2.3, `docs/spec/pinyin.md` §3.3).
     pub(in crate::engine) fn commit_punct_popup_choice(&mut self, mark: &str) -> Output {
@@ -458,8 +447,8 @@ impl Engine {
             return self.handled();
         }
 
-        // Key scheme 1 rule 1m (and scheme 0 with `ctrl_punct`): drop popup and commit composition + mark.
-        if (ms || self.ctrl_punct)
+        // Key scheme 1 rule 1m (`ctrl_punct_on`): drop popup and commit composition + mark.
+        if self.ctrl_punct_on(ms)
             && is_char
             && !self.ascii
             && let Some(p) = ms_ctrl_punct_of(k.ch, m)
@@ -698,6 +687,59 @@ impl Engine {
         self.late = u.late;
         self.pred_dirty = true;
         Ok(())
+    }
+
+    /// `c` as it is typed now: its full-width form in the full-width state.
+    pub(in crate::engine) fn width_of(&self, c: char) -> char {
+        match c {
+            ' ' if self.fw() => '\u{3000}',
+            '!'..='~' if self.fw() => char::from_u32(u32::from(c) + 0xFEE0).unwrap_or(c),
+            _ => c,
+        }
+    }
+
+    /// Key scheme 1's character keys: a unit in what is composed, else sent at once (an unfinished syllable goes).
+    pub(in crate::engine) fn type_char(&mut self, c: char) -> Result<Output, EngineError> {
+        if !self.syls.is_empty() || self.should_preserve_pending() {
+            return self.insert_punct(c);
+        }
+        self.cands = None;
+        self.clear_pend();
+        self.clear_left(); // the app's text changes under the cursor, as at a rule 22 pass-through
+        Ok(self.view(true, c.to_string()))
+    }
+
+    /// Settles the entered row, the English run and the digit run, which a mark ends. Returns what that sent.
+    pub(in crate::engine) fn settle_for_mark(&mut self) -> Result<String, EngineError> {
+        let mut sent = self.accept_pred_preview()?;
+        if !self.run.is_empty() {
+            sent.push_str(&self.end_run()?);
+        }
+        if self.drun.is_some() {
+            self.begin_punct_undo();
+            sent.push_str(&self.digit_end(false)?.0);
+        }
+        self.clear_pred();
+        Ok(sent)
+    }
+
+    /// Puts in a symbol of the shell's keypad: as a mark in a Zhuyin composition, behind the sent text in Shuangpin and Pinyin.
+    pub fn insert_symbol(&mut self, symbol: char, allow_learning: bool) -> Result<Output, EngineError> {
+        self.set_learning(allow_learning);
+        self.turn(|e| {
+            let (sent, mut o) = if matches!(e.layout, Layout::Flypy | Layout::Pinyin) {
+                let sent = e.accept_pred_preview()?;
+                if !e.flypy.en_run.is_empty() {
+                    e.flypy_end_run();
+                }
+                e.clear_pred();
+                (sent, e.commit_punct_popup_choice(symbol.encode_utf8(&mut [0; 4])))
+            } else {
+                (e.settle_for_mark()?, e.type_char(symbol)?)
+            };
+            o.commit.insert_str(0, &sent);
+            Ok(o)
+        })
     }
 
     pub(in crate::engine) fn insert_punct(&mut self, p: char) -> Result<Output, EngineError> {

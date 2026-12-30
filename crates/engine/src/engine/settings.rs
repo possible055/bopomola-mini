@@ -1,6 +1,6 @@
 use crate::engine::composition::LmState;
 use crate::engine::zhuyin::{HALF_PUNCT_ALL_MASK, PUNCT_TABLE_MAX_BYTES, PUNCT_TABLE_MAX_LINES, PunctPopup};
-use crate::engine::{Engine, EngineError, Layout, Output, effective_fuzzy_for};
+use crate::engine::{BacktickKey, CtrlPunct, Engine, EngineError, Layout, Output, effective_fuzzy_for};
 use crate::english_next::EnglishTable;
 use crate::fuzzy::{FUZZY_ADJACENT, FUZZY_ALL, FUZZY_ONE_SYM};
 use crate::learn::{NEWWORD_MAX, PUNCT_PREFIX};
@@ -133,7 +133,7 @@ impl Engine {
 
     /// The longest word a candidate window can list (the bound `window_list` uses). Read-only; the replay tool stops its scan there.
     pub fn max_window_len(&self) -> usize {
-        self.lex.max_len.max(NEWWORD_MAX)
+        self.lex.max_len.max(NEWWORD_MAX).max(self.user_words.max_len())
     }
 
     /// Whether `key`, `pick` and `apply_rerank` leave the prediction row to `take_pred_job`, `PredJob::run` and `apply_pred_job` (default off: the row is
@@ -284,12 +284,69 @@ impl Engine {
         self.handled()
     }
 
-    /// docs/spec/keys-and-composition.md §4.1.1: rule 1m's 11 `Ctrl+<symbol>` / `Ctrl+Shift+<symbol>` keys under key scheme 0 (default off). On, they act
-    /// as under key scheme 1, the same code; `Ctrl+\` stays key scheme 0's (rule 2). Key scheme 1 always takes them. Nothing shown changes.
-    pub fn set_ctrl_punct(&mut self, on: bool) -> Result<Output, EngineError> {
+    /// `SELECTION_LETTERS` pick candidates like the digits (default off). Nothing shown changes but `Output::letters`.
+    pub fn set_selection_letters(&mut self, on: bool) -> Result<Output, EngineError> {
         self.setting_changed();
-        self.ctrl_punct = on;
+        self.selection_letters = on;
         self.handled()
+    }
+
+    /// Nothing shown changes. `Ctrl+\` is not one of these keys and stays key scheme 0's (rule 2).
+    pub fn set_ctrl_punct(&mut self, keys: CtrlPunct) -> Result<Output, EngineError> {
+        self.setting_changed();
+        self.ctrl_punct = keys;
+        self.handled()
+    }
+
+    /// Under key scheme 1 on the Zhuyin layouts, Shift+symbol types the full-width mark of key scheme 0 (default off: half-width).
+    pub fn set_shift_punct_full(&mut self, on: bool) -> Result<Output, EngineError> {
+        self.setting_changed();
+        self.shift_punct_full = on;
+        self.handled()
+    }
+
+    /// An open leader or symbol table closes when the new value has none.
+    pub fn set_backtick_key(&mut self, key: BacktickKey) -> Result<Output, EngineError> {
+        self.setting_changed();
+        self.backtick_key = key;
+        self.backtick_leader &= self.leader_key_on(self.key_scheme == 1);
+        if key != BacktickKey::Symbols && self.symbols_open() {
+            self.cands = None;
+        }
+        self.handled()
+    }
+
+    /// On the Zhuyin layouts, Shift+letter puts that one letter into a composition with nothing unfinished (default off).
+    pub fn set_shift_letter_unit(&mut self, on: bool) -> Result<Output, EngineError> {
+        self.setting_changed();
+        self.shift_letter_unit = on;
+        self.handled()
+    }
+
+    /// Under key scheme 1 on the Zhuyin layouts, letters, digits, symbols and spaces typed as themselves are full-width (default off). The shell
+    /// keeps the state of each document and sets it before every key; `Shift+Space` changes it in `Output::full_width`. Nothing composed changes.
+    pub fn set_full_width(&mut self, on: bool) {
+        self.full_width = on;
+    }
+
+    pub(in crate::engine) fn fw(&self) -> bool {
+        self.full_width && self.key_scheme == 1 && matches!(self.layout, Layout::Standard | Layout::Eten)
+    }
+
+    pub(in crate::engine) fn ctrl_punct_on(&self, ms: bool) -> bool {
+        match self.ctrl_punct {
+            CtrlPunct::Scheme => ms,
+            CtrlPunct::FullWidth => true,
+            CtrlPunct::Pass => false,
+        }
+    }
+
+    pub(in crate::engine) fn leader_key_on(&self, ms: bool) -> bool {
+        match self.backtick_key {
+            BacktickKey::Scheme => ms,
+            BacktickKey::Dot | BacktickKey::Symbols => false,
+            BacktickKey::Leader => true,
+        }
     }
 
     /// The key scheme (docs/spec/keys-and-composition.md §4.1, the `m` rows; default 0): 0 the rules as they are, 1 the Microsoft Zhuyin habits of the Windows text service.
@@ -300,11 +357,11 @@ impl Engine {
             return Ok(None);
         }
         self.setting_changed();
-        // The leader and the tone-key hold exist under scheme 1 only (`dispatch_key` asserts it): both go with any switch away from it.
+        // The tone-key hold exists under scheme 1 only, and the leader where `leader_key_on` gives it (`dispatch_key` asserts it).
         if scheme != 1 {
             self.pend_tone = None;
-            self.backtick_leader = false;
         }
+        self.backtick_leader &= self.leader_key_on(scheme == 1);
         if matches!(self.punct_popup, Some(PunctPopup::Leader { .. })) && self.key_scheme != scheme as u8 {
             self.punct_popup = None;
         }
@@ -591,6 +648,12 @@ impl Engine {
         self.handled()
     }
 
+    /// The Shift+letter that opens an English run shows in lower case (default off). An open run keeps the setting it opened with.
+    pub fn set_english_lower_first(&mut self, on: bool) -> Result<Output, EngineError> {
+        self.english_lower_first = on;
+        self.handled()
+    }
+
     /// docs/spec/english-mixed.md §11 as docs/spec/english-mixed.md §1.1, §1.2, §3.2 changes it: the key-order switch (default on) covers the keys out of
     /// column order (rule 9) and the tone key that makes a syllable the lexicon lacks (rule 10). Only where `shadow_on`; an English
     /// run is text and stays. Returns the snapshot.
@@ -635,6 +698,10 @@ impl Engine {
             return Ok(self.view(true, commit));
         }
         self.ascii = on;
+        if on {
+            self.run = self.take_run_shown();
+            self.flypy.en_run = self.flypy.take_en_run_shown();
+        }
         if self.layout == Layout::Flypy {
             if on {
                 self.backtick_leader = false;
@@ -661,7 +728,7 @@ impl Engine {
             return self.handled();
         }
         if on {
-            self.backtick_leader = false;
+            self.close_backtick();
         }
         if !on {
             return self.settle_run();
@@ -681,9 +748,9 @@ impl Engine {
             let keep = std::mem::take(&mut self.typed);
             self.clear_pend();
             if mixing {
-                self.run = keep;
+                self.open_run(keep);
                 self.run_ascii = true;
-                if self.cursor < self.syls.len() {
+                if self.run_divides() {
                     self.refresh()?;
                 }
             }

@@ -4,6 +4,7 @@ use crate::PER_KEY;
 use crate::learn::{Learner, Level, NEWWORD_MAX, NEWWORD_MIN, is_single, newword_score};
 use crate::lm::{CappedLexicon, Ctx, Lm, Scoring, pow10};
 use crate::trigram::{TriCtx, TriMemo};
+use crate::user_words::{Typed, same_sound};
 use std::collections::{HashMap, HashSet};
 
 /// One word of a decoded toneless Flypy path: standard `DecodedWord<'a>` metadata paired with
@@ -23,11 +24,23 @@ pub(in crate::lm) struct TonelessItem<'a> {
     pub(in crate::lm) extra: bool,
     pub(in crate::lm) pen: f64,
     pub(in crate::lm) sound: bool,
+    /// A word of the user, by its position in their list. In the lexicon (`pos`) or not, such a word is not demoted, and picking it counts.
+    pub(in crate::lm) user: Option<usize>,
+    /// `lp0` is above the score of the lexicon's entry (never without one).
+    pub(in crate::lm) raised: bool,
     pub(in crate::lm) word: crate::WordBuf<'a>,
     pub(in crate::lm) lp0: f64,
     pub(in crate::lm) best: f64,
     pub(in crate::lm) r_span: Vec<String>,
     pub(in crate::lm) range: std::ops::Range<usize>,
+}
+
+impl TonelessItem<'_> {
+    /// What the demotion table takes from its entry.
+    pub(in crate::lm) fn demoted(&self, deltas: &[(usize, f64)]) -> f64 {
+        let d = self.pos.and_then(|q| deltas.iter().find(|&&(x, _)| x == q)).map_or(0.0, |x| x.1);
+        if self.user.is_some() { d.min(0.0) } else { d }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -38,6 +51,7 @@ pub(in crate::lm) fn toneless_span_items<'a, 'f>(
     l: usize,
     learn: Option<&Learner>,
     fresh_entries: &[(&[String], &'f str, f64)],
+    mine: &[Typed<'f>],
     fuzzy: u32,
     delta_sound: f64,
     colloq: bool,
@@ -51,6 +65,20 @@ where
     let sound_mask = fuzzy & crate::fuzzy::FUZZY_SOUND;
     let mut out: Vec<TonelessItem<'f>> = Vec::new();
     let mut exact_words: HashSet<crate::WordBuf<'f>> = HashSet::new();
+    // The words of the user that were typed: those the lexicon has under the same tones are lifted there (with whether that raises them), the
+    // others are items of their own. As in the Zhuyin decoder.
+    let (mut lifted, mut added) = (Vec::new(), Vec::new());
+    for t in mine {
+        match lex.best_lp_with(t.reading, t.word, colloq) {
+            Some(own) => lifted.push((t, t.score > own)),
+            None => added.push(t),
+        }
+    }
+    let sounds = |r: &[String], combo: &[u32]| {
+        r.iter().zip(combo).all(|(s, &b)| tl.body_id(crate::flypy::strip_tone(s)) == Some(b))
+    };
+    let lift = |word: &str, r: &[String]| lifted.iter().find(|x| x.0.word == word && x.0.reading == r);
+    let mut bests: Vec<f64> = Vec::new();
 
     for combo in &combos {
         let sids = tl.find_exact(combo);
@@ -81,6 +109,13 @@ where
                 .max_by(f64::total_cmp)
                 .unwrap_or(0.0);
         }
+        // A pick in some context goes above every word it was picked from, which without tones are those of all readings that sound the same.
+        best = match mine.iter().filter(|t| sounds(t.reading, combo)).map(|t| t.score).reduce(f64::max) {
+            Some(u) if raw_exact.is_empty() => u,
+            Some(u) => best.max(u),
+            None => best,
+        };
+        bests.push(best);
 
         let mut pooled: Vec<(usize, f64, Vec<String>, std::ops::Range<usize>, bool)> = Vec::new();
         for (_, r_span, range, is_colloq) in &raw_exact {
@@ -105,6 +140,14 @@ where
                 pooled.push((p, lex.cent(p).score, r_span.clone(), range.clone(), true));
             }
         }
+        // The lifted ones below the limits.
+        for (_, r_span, range, is_colloq) in raw_exact.iter().filter(|x| lifted.iter().any(|t| t.0.reading == x.1)) {
+            for p in range.clone().filter(|&p| lift(&lex.word_of(&lex.cent(p)), r_span).is_some()) {
+                if !pooled.iter().any(|x| x.0 == p) {
+                    pooled.push((p, lex.cent(p).score, r_span.clone(), range.clone(), *is_colloq));
+                }
+            }
+        }
 
         let mut seen_pair: HashSet<(crate::WordBuf<'f>, Vec<String>)> = HashSet::new();
         for (p, lp0, r_span, range, is_colloq) in pooled {
@@ -113,13 +156,16 @@ where
                 if !is_colloq {
                     exact_words.insert(word.clone());
                 }
+                let lift = lift(&word, &r_span);
                 out.push(TonelessItem {
                     pos: Some(p),
                     extra: false,
                     pen: 0.0,
                     sound: false,
+                    user: lift.map(|x| x.0.at),
+                    raised: lift.is_some_and(|x| x.1),
                     word,
-                    lp0,
+                    lp0: lift.filter(|x| x.1).map_or(lp0, |x| x.0.score),
                     best,
                     r_span,
                     range,
@@ -143,6 +189,8 @@ where
                             extra: true,
                             pen: 0.0,
                             sound: false,
+                            user: None,
+                            raised: false,
                             word: w,
                             lp0: e.score,
                             best,
@@ -155,6 +203,31 @@ where
         }
     }
 
+    for t in added {
+        let of_combo = combos.iter().zip(&bests).find(|(c, _)| sounds(t.reading, c)).map(|(_, &b)| b);
+        // `combos` can lack a sound that no word of the lexicon has.
+        let best = of_combo.unwrap_or_else(|| {
+            mine.iter().filter(|m| same_sound(m.reading, t.reading)).map(|m| m.score).fold(t.score, f64::max)
+        });
+        out.push(TonelessItem {
+            pos: None,
+            extra: false,
+            pen: 0.0,
+            sound: false,
+            user: Some(t.at),
+            raised: false,
+            word: crate::WordBuf::Borrowed(t.word),
+            lp0: t.score,
+            best,
+            r_span: t.reading.to_vec(),
+            range: 0..0,
+        });
+    }
+    // Of words that score the same, the user's go first, the one added last before the others.
+    if !mine.is_empty() {
+        out.sort_by_key(|i| std::cmp::Reverse(i.user));
+    }
+
     if (NEWWORD_MIN..=NEWWORD_MAX).contains(&l) {
         for &(reading, word, wt) in fresh_entries {
             if crate::flypy::reading_matches_segs(reading, span_segs) && !base.has_with(reading, word, colloq) {
@@ -163,6 +236,8 @@ where
                     extra: false,
                     pen: 0.0,
                     sound: false,
+                    user: None,
+                    raised: false,
                     word: crate::WordBuf::Borrowed(word),
                     lp0: newword_score(wt),
                     best: 0.0,
@@ -211,6 +286,8 @@ where
                 extra: false,
                 pen: delta_sound,
                 sound: true,
+                user: None,
+                raised: false,
                 word,
                 lp0,
                 best: r_best,
@@ -334,13 +411,13 @@ impl<'a> TonelessScoreEnv<'a> {
     pub(in crate::lm) fn score(&self, item: &TonelessItem<'_>) -> TonelessScore {
         let p = item.pos;
         let dl = if self.scfg.demote && p.is_some() { self.capped.deltas_in(&item.range) } else { &[] };
-        let delta = p.and_then(|q| dl.iter().find(|&&(x, _)| x == q)).map_or(0.0, |x| x.1) + item.pen;
+        let delta = item.demoted(dl) + item.pen;
         let delta = match (self.scfg.boost, p) {
             (Some((pos, v)), Some(q)) if pos.binary_search(&q).is_ok() => delta - v,
             _ => delta,
         };
         let mut lp = item.lp0;
-        let mut was_boosted = false;
+        let mut was_boosted = item.raised;
         let mut learned_weight = 0.0;
         if let (Some((_, _, eps_g)), Some((lv, w))) =
             (self.scfg.learner, lookup_learned(&self.scfg, &item.r_span, &item.word))
@@ -348,7 +425,7 @@ impl<'a> TonelessScoreEnv<'a> {
             if lv != Level::Global {
                 learned_weight = w;
             }
-            if p.is_some() {
+            if p.is_some() || item.user.is_some() {
                 let eps = if lv == Level::Global { eps_g } else { self.capped.learn_eps() };
                 if eps > 0.0 {
                     let b = item.best + eps * (w / (w + 1.0));
@@ -399,6 +476,8 @@ pub(in crate::lm) fn newword_toneless_item<'a>(r_span: &[String], word: &'a str,
         extra: false,
         pen: 0.0,
         sound: false,
+        user: None,
+        raised: false,
         word: crate::WordBuf::Borrowed(word),
         lp0: newword_score(wt),
         best: 0.0,

@@ -34,6 +34,7 @@ impl Engine {
         st.rerank_pool.clear();
         st.cands.clear();
         st.sel = 0;
+        st.grid_top = None;
         let index = if st.letters.is_empty() { None } else { self.pattern_index() };
         let Some(index) = index else {
             st.prefix_cache = None;

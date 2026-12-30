@@ -8,6 +8,7 @@ fn main() {
     println!("cargo:rerun-if-changed=ui/candidates.slint");
     println!("cargo:rerun-if-changed=ui/appearance.slint");
     println!("cargo:rerun-if-changed=ui/learning.slint");
+    println!("cargo:rerun-if-changed=ui/user_words.slint");
     println!("cargo:rerun-if-changed=ui/about.slint");
     println!("cargo:rerun-if-env-changed=SHANJIE_VERSION");
     println!("cargo:rerun-if-env-changed=SHANJIE_PRODUCT_NAME");

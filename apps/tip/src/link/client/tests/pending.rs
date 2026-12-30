@@ -27,6 +27,8 @@ fn out_pre(text: &str, pending: bool) -> Out {
         candidate_total: 0,
         candidate_vertical: 0,
         candidate_columns: 0,
+        candidate_letters: false,
+        full_width: false,
         english_run_utf16_start: 0,
         english_run_utf16_len: 0,
         active_span_utf16_start: 0,
@@ -89,7 +91,7 @@ impl MockPipe {
                 self.connect_preserve_timeouts(slot);
             }
             let Some(core) = slot.as_mut() else { return Reply::Pass };
-            let (attempt, close) = key_attempt_conn(core, self, ctx, k, composing, true, &[], again);
+            let (attempt, close) = key_attempt_conn(core, self, ctx, k, composing, true, false, &[], again);
             if close {
                 *slot = None;
             }
@@ -133,7 +135,7 @@ impl MockPipe {
 
     fn get_config(&mut self, slot: &mut Option<ConnState>) -> bool {
         let Some(core) = slot.as_mut() else { return false };
-        let keep = core.get_config_on(self);
+        let keep = refresh_config_conn(core, self);
         if !keep {
             *slot = None;
         }
@@ -501,7 +503,7 @@ fn pending_key_row5_5s_expiry_and_broken_pipe_open_breaker_on_second_timeout() {
 }
 
 #[test]
-fn pending_key_row8_menu_action_ignored_during_pending_key() {
+fn pending_key_row8_menu_sends_nothing_during_pending_key() {
     let mut p = MockPipe::new(1_000);
     let mut slot = Some(ConnState::new());
     slot.as_mut().unwrap().composing = true;
@@ -509,7 +511,8 @@ fn pending_key_row8_menu_action_ignored_during_pending_key() {
     assert!(matches!(p.send_key(&mut slot, 7, Key { kind: 1, ch: 'a' as u32, modifiers: 0 }, true), Reply::Pending));
     let writes_before = p.written.len();
     assert!(p.menu_action(&mut slot, MenuAction::TogglePrediction).is_none());
-    assert_eq!(p.written.len(), writes_before, "MenuAction sends nothing while PendingKey is active");
+    assert!(p.get_config(&mut slot));
+    assert_eq!(p.written.len(), writes_before, "the menu sends nothing while PendingKey is active");
     assert!(slot.is_some());
 }
 
@@ -731,8 +734,17 @@ fn poll_conn_uses_poll_ms_deadline_without_tripping_breaker() {
     // Next key drops the late seq=1 frame and returns seq=2.
     let key_frame = proto::encode_server(2, &ServerMsg::Out(out_pre("我再ㄋ", true))).unwrap();
     p.reads.push_back(MockRead::Frame(key_frame));
-    let (attempt, close) =
-        key_attempt_conn(&mut core, &mut p, 7, Key { kind: 1, ch: 's' as u32, modifiers: 0 }, true, true, &[], false);
+    let (attempt, close) = key_attempt_conn(
+        &mut core,
+        &mut p,
+        7,
+        Key { kind: 1, ch: 's' as u32, modifiers: 0 },
+        true,
+        true,
+        false,
+        &[],
+        false,
+    );
     assert!(!close);
     assert!(
         matches!(attempt, KeyAttempt::Done(Reply::Out(ref o)) if o.preedit == w("我再ㄋ")),

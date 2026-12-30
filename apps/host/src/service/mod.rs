@@ -1,3 +1,4 @@
+mod choice;
 mod context;
 mod idle;
 mod output;
@@ -15,7 +16,8 @@ pub(crate) use worker::{run_job, run_job_cancellable};
 use self::output::{
     SimplifiedOutput, compute_learning_flags, empty_out, resolve_app_chat_state, run_engine_guarded, to_core_key,
 };
-use self::reload::resolve_shuangpin;
+pub use self::reload::UserFiles;
+use self::reload::{read_user_words, resolve_shuangpin};
 use self::rerank::Owner;
 use self::trace::KeyTimings;
 use crate::config;
@@ -57,6 +59,13 @@ pub struct ConnAuth {
     pub exe_basename: Option<String>,
 }
 
+/// What the shell reports of the field a key goes to.
+#[derive(Clone, Copy)]
+struct Field {
+    allow_learning: bool,
+    full_width: bool,
+}
+
 pub(crate) fn report_store_failure(stage: &'static str, e: StoreError) {
     let kind = match e {
         StoreError::InvalidValue => "InvalidValue",
@@ -86,9 +95,6 @@ impl Default for ConnAuth {
 
 /// Optional callback invoked when `MenuAction::OpenSettings` or `OpenClearLearning` is requested.
 pub type LaunchCallback = Arc<dyn Fn(Option<&str>) + Send + Sync>;
-
-/// Optional callback returning custom Double Pinyin scheme bytes (read outside locks).
-pub type ShuangpinLoader = Arc<dyn Fn() -> Option<Vec<u8>> + Send + Sync>;
 
 struct PendingEngine {
     engine: Engine,
@@ -161,7 +167,7 @@ pub struct InputService {
     rebuild_lock: Mutex<()>,
     menu_write_last: Mutex<Option<Instant>>,
     launcher: Option<LaunchCallback>,
-    shuangpin_loader: Option<ShuangpinLoader>,
+    user_files: Option<UserFiles>,
     pub(crate) activity: idle::Activity,
     tracer: Arc<DebugTracer>,
 }
@@ -173,7 +179,7 @@ impl InputService {
         store: Arc<dyn SettingsStore>,
         learning_dir: Option<PathBuf>,
         launcher: Option<LaunchCallback>,
-        shuangpin_loader: Option<ShuangpinLoader>,
+        user_files: Option<UserFiles>,
     ) -> Result<Self, EngineError> {
         let settings = store.load().expect("initial test settings");
         Self::new_with_tracer(
@@ -182,7 +188,7 @@ impl InputService {
             settings,
             learning_dir,
             launcher,
-            shuangpin_loader,
+            user_files,
             Arc::new(DebugTracer::new(None, false)),
         )
     }
@@ -193,13 +199,14 @@ impl InputService {
         settings: Settings,
         learning_dir: Option<PathBuf>,
         launcher: Option<LaunchCallback>,
-        shuangpin_loader: Option<ShuangpinLoader>,
+        user_files: Option<UserFiles>,
         tracer: Arc<DebugTracer>,
     ) -> Result<Self, EngineError> {
         tracer.sync_enabled(settings.debug_trace, SessionMeta::from_assets(&assets, &settings, "startup"));
-        let shuangpin = resolve_shuangpin(&settings, shuangpin_loader.as_deref());
+        let shuangpin = resolve_shuangpin(&settings, user_files.as_ref());
+        let words = user_files.as_ref().and_then(read_user_words).unwrap_or_default();
         let (build, live, mut client_config) =
-            config::map_settings(&settings, shuangpin, Profile::Formal, 1, 0, LEARNING_STATUS_UNAVAILABLE);
+            config::map_settings(&settings, shuangpin, words, Profile::Formal, 1, 0, LEARNING_STATUS_UNAVAILABLE);
         let mut engine = Engine::from_assets(&assets, &build, &live)?;
         let rerank_levels_mask = (engine.rerank_levels() & 0x07) as u8;
         let learning_unavailable = match &learning_dir {
@@ -256,7 +263,7 @@ impl InputService {
             rebuild_lock: Mutex::new(()),
             menu_write_last: Mutex::new(None),
             launcher,
-            shuangpin_loader,
+            user_files,
             activity: idle::Activity::new(),
             tracer,
         })
@@ -307,10 +314,11 @@ impl InputService {
             ClientMsg::Hello { .. } => None,
             ClientMsg::GetConfig => Some(ServerMsg::Config(self.client_config_for(auth))),
             ClientMsg::GetBackend => auth.may_menu_action.then(|| config::backend_status(&self.assets)),
-            ClientMsg::Key { ctx, shown_snap, key, allow_learning, mut left_context } => {
+            ClientMsg::Key { ctx, shown_snap, key, allow_learning, full_width, mut left_context } => {
                 let sanitized = WireKey { modifiers: crate::startup::sanitize_modifiers(key.modifiers), ..key };
                 let me = Owner { conn, ctx };
-                let out = self.handle_key(me, shown_snap, sanitized, &mut left_context, allow_learning, auth);
+                let field = Field { allow_learning, full_width };
+                let out = self.handle_key(me, shown_snap, sanitized, &mut left_context, field, auth);
                 left_context.fill(0);
                 std::hint::black_box(&left_context);
                 Some(ServerMsg::Out(out))
@@ -325,6 +333,10 @@ impl InputService {
             }
             ClientMsg::SetAscii { ctx, on, allow_learning } => {
                 let out = self.handle_set_ascii(Owner { conn, ctx }, on, allow_learning, auth);
+                Some(ServerMsg::Out(out))
+            }
+            ClientMsg::InsertSymbol { ctx, symbol, allow_learning } => {
+                let out = self.handle_insert_symbol(Owner { conn, ctx }, symbol, allow_learning, auth);
                 Some(ServerMsg::Out(out))
             }
             ClientMsg::Poll { ctx, snap } => Some(ServerMsg::Polled(self.handle_poll(Owner { conn, ctx }, snap))),
@@ -482,7 +494,7 @@ impl InputService {
         shown_snap: u64,
         wire_key: WireKey,
         raw_left_context: &mut [u16],
-        allow_learning: bool,
+        field: Field,
         auth: &ConnAuth,
     ) -> Out {
         self.activity.touch();
@@ -530,30 +542,7 @@ impl InputService {
             Some(String::new())
         } else if !raw_left_context.is_empty() {
             let trim_spaces = !matches!(live_layout, Layout::Flypy | Layout::Pinyin) && space_behavior == 1;
-            let decoded = match String::from_utf16(raw_left_context) {
-                Ok(mut utf8) => {
-                    if trim_spaces {
-                        let trimmed_len = utf8
-                            .trim_end_matches(|c: char| {
-                                c.is_whitespace()
-                                    && !matches!(
-                                        c,
-                                        '\n' | '\r' | '\x0B' | '\x0C' | '\u{0085}' | '\u{2028}' | '\u{2029}'
-                                    )
-                            })
-                            .len();
-                        if trimmed_len < utf8.len() {
-                            // SAFETY: zeroing trailing UTF-8 bytes before truncating (R2 hygiene).
-                            unsafe { utf8.as_bytes_mut()[trimmed_len..].fill(0) };
-                            std::hint::black_box(&utf8);
-                            utf8.truncate(trimmed_len);
-                        }
-                    }
-                    utf8
-                }
-                Err(_) => String::new(),
-            };
-            Some(decoded)
+            Some(decode_left(raw_left_context, trim_spaces))
         } else {
             None
         };
@@ -574,7 +563,7 @@ impl InputService {
             lock_wait_us = t_lock.map_or(0, |t| t.elapsed().as_micros() as u64);
             let took_over = self.ensure_owner(&mut slot, me);
             let start_with_context = !slot.composing && left_update.as_ref().is_some_and(|s| !s.is_empty());
-            let allow_write = auth.may_learn_write && allow_learning;
+            let allow_write = auth.may_learn_write && field.allow_learning;
             slot.ctx_allow_learning = allow_write;
             let cx = KeyContext { left_context: left_update.as_deref(), allow_learning: allow_write };
             let t_eng = trace_on.then(Instant::now);
@@ -588,6 +577,7 @@ impl InputService {
                     }
                 }
                 e.set_learning_read(auth.may_learn_read);
+                e.set_full_width(field.full_width);
                 if let Some(snap) = snap
                     && snap.previous.as_ref().is_some_and(|p| p.uses_key(core_key, snap.out.candidate_total))
                     && let Some(refresh) = snap.reconcile(e, shown_snap)
@@ -646,50 +636,6 @@ impl InputService {
             // SAFETY: zeroing UTF-8 bytes in place before drop (R2 hygiene).
             unsafe { s.as_bytes_mut().fill(0) };
             std::hint::black_box(&s);
-        }
-        drop(displaced);
-        if let Some(meta) = promoted {
-            out.config_gen = self.publish_engine_meta(meta);
-        }
-        out
-    }
-
-    fn handle_pick(&self, me: Owner, shown_snap: u64, index: u32, allow_learning: bool, auth: &ConnAuth) -> Out {
-        self.activity.touch();
-        let trace_on = self.tracer.is_enabled();
-        let cpu0 = trace_on.then(sample_cpu);
-        let start_ts_us = if trace_on { self.tracer.now_us() } else { 0 };
-        let t0 = trace_on.then(Instant::now);
-        let cfg_gen = self.config.read().unwrap_or_else(PoisonError::into_inner).config_gen;
-        let (displaced, promoted, composing);
-        let mut out = {
-            let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
-            if slot.owner != Some(me) {
-                return empty_out(cfg_gen, true, true);
-            }
-            let allow_write = auth.may_learn_write && allow_learning && slot.ctx_allow_learning;
-            let snap = slot.snap.take();
-            let res = run_engine_guarded(&mut slot.engine, |e| {
-                if let Some(refresh) = snap.and_then(|s| s.reconcile(e, shown_snap)) {
-                    e.set_learning(allow_write);
-                    return Ok(Some(refresh));
-                }
-                e.pick_with_context(index as usize, allow_write)
-            });
-            let res = match res {
-                Ok(Some(o)) => self.finalize_output(&mut slot, me, cfg_gen, false, o).0,
-                Ok(None) => empty_out(cfg_gen, false, false),
-                Err(()) => {
-                    self.reset_slot_and_owner(&mut slot);
-                    empty_out(cfg_gen, false, true)
-                }
-            };
-            composing = slot.composing;
-            (displaced, promoted) = self.promote_pending_locked(&mut slot);
-            res
-        };
-        if trace_on {
-            self.emit_action_trace("pick", me, start_ts_us, t0, cpu0, composing, &out);
         }
         drop(displaced);
         if let Some(meta) = promoted {
@@ -994,4 +940,20 @@ impl InputService {
             Profile::Formal
         }
     }
+}
+
+fn decode_left(raw: &[u16], trim_spaces: bool) -> String {
+    let Ok(mut text) = String::from_utf16(raw) else { return String::new() };
+    if trim_spaces {
+        let kept = text
+            .trim_end_matches(|c: char| {
+                c.is_whitespace() && !matches!(c, '\n' | '\r' | '\x0B' | '\x0C' | '\u{0085}' | '\u{2028}' | '\u{2029}')
+            })
+            .len();
+        // SAFETY: only the bytes behind a character boundary change, to zeros, before they are cut off (R2 hygiene).
+        unsafe { text.as_bytes_mut()[kept..].fill(0) };
+        std::hint::black_box(&text);
+        text.truncate(kept);
+    }
+    text
 }

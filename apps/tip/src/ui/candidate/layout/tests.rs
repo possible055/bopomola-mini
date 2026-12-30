@@ -167,6 +167,8 @@ fn mode_of_distinguishes_all_four_candidate_geometries_and_prediction_rows() {
         candidate_total: 2,
         candidate_vertical: 2,
         candidate_columns: 0,
+        candidate_letters: false,
+        full_width: false,
         english_run_utf16_start: 0,
         english_run_utf16_len: 0,
         active_span_utf16_start: 0,
@@ -189,6 +191,8 @@ fn mode_of_distinguishes_all_four_candidate_geometries_and_prediction_rows() {
             candidate_selected: 0,
             candidate_vertical: 0,
             candidate_columns: 0,
+            candidate_letters: false,
+            full_width: false,
             ..base.clone()
         }),
         Some((Mode::HorizontalCand, Some(0)))
@@ -207,6 +211,8 @@ fn mode_of_distinguishes_all_four_candidate_geometries_and_prediction_rows() {
             candidate_selected: 0,
             candidate_vertical: 1,
             candidate_columns: 0,
+            candidate_letters: false,
+            full_width: false,
             ..base.clone()
         }),
         Some((Mode::VerticalCand, Some(0)))
@@ -398,6 +404,8 @@ fn test_out(preedit: &[u16], cursor_utf16: u32) -> bopomola_protocol::Out {
         candidate_total: 1,
         candidate_vertical: 1,
         candidate_columns: 0,
+        candidate_letters: false,
+        full_width: false,
         english_run_utf16_start: 0,
         english_run_utf16_len: 0,
         active_span_utf16_start: 0,

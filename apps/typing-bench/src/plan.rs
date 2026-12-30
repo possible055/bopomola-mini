@@ -1,4 +1,4 @@
-use bopomola_engine::engine::{Layout, MS_MAX_SYLLABLES};
+use bopomola_engine::engine::{Layout, MAX_SYLLABLES};
 use bopomola_engine::script::{self, Script};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -95,8 +95,8 @@ impl Plan {
         };
         let mut all = vec![sentence("", "", warmup)?];
         for row in &script.rows {
-            if script.layout == Layout::Standard && row.syls.len() > MS_MAX_SYLLABLES {
-                return Err(format!("typing requires at most {MS_MAX_SYLLABLES} Zhuyin syllables per sentence"));
+            if script.layout == Layout::Standard && row.syls.len() >= MAX_SYLLABLES {
+                return Err(format!("typing requires fewer than {MAX_SYLLABLES} Zhuyin syllables per sentence"));
             }
             all.push(sentence(&row.ctx, &row.gold, row.keys(script.layout)?)?);
         }
