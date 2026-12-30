@@ -1,10 +1,8 @@
 use super::decode::{OpenSource, open_source};
 use super::{MAX_KEY_LEN, MAX_SYLS, MAX_WORD_BYTES, SOURCES, validate::name_ok};
 use crate::assets::{LEXICON_BIN_FILE, LoadError, LoadSource, PACK_DEFAULT, PACK_FILES, stream_packs_into_layer};
-use crate::lexicon::layer::{FILTER_BITS, ROW_EXEMPT, ROW_FORCED, ROW_PACK};
-use crate::lexicon::{
-    CoreStartupView, Ent, KeyIds, Layer, Lexicon, Reading, WordBuf, bit, gallop, key_hash, le32, le64,
-};
+use crate::lexicon::layer::{FILTER_BITS, LayerKeys, LayerReading, ROW_EXEMPT, ROW_FORCED, ROW_PACK};
+use crate::lexicon::{CoreStartupView, Ent, KeyIds, Layer, Lexicon, WordBuf, bit, gallop, key_hash, le32, le64};
 use crate::storage::backing::AssetMode;
 use crate::storage::sha256::{Sha256, sha256};
 use std::collections::HashMap;
@@ -73,7 +71,7 @@ pub fn build_image(dir: &Path, packs: &Path, out: &Path) -> Result<Vec<u8>, Stri
     let loaded = decode(&image, &core, packs)?;
     if built.layer != loaded.layer
         || built.max_len != loaded.max_len
-        || built.layer_ents().0.iter().zip(loaded.layer_ents().0).any(|(a, b)| a.score.to_bits() != b.score.to_bits())
+        || built.layer_ents().iter().zip(loaded.layer_ents()).any(|(a, b)| a.score.to_bits() != b.score.to_bits())
     {
         return Err("pack image differs from the source layer".into());
     }
@@ -90,10 +88,11 @@ pub(crate) fn load(core: &Lexicon, dir: &Path, packs: &Path, mask: u32) -> Resul
     }
     let fail =
         |detail: &str| LoadError::Parse { source: LoadSource::DataDir, file: FILE.into(), detail: detail.into() };
-    let (mut file, len) =
+    let (file, len) =
         crate::mmap::open_regular_file(&path, Some(MAX_FILE)).map_err(|_| fail("invalid pack image file"))?;
-    let mut bytes = vec![0; len];
-    file.read_exact(&mut bytes).map_err(|_| fail("cannot read pack image"))?;
+    // SAFETY: the checked, read-only file excludes writers and outlives the temporary view.
+    let bytes =
+        unsafe { crate::mmap::TempMapped::from_open_file(&file, len) }.map_err(|_| fail("cannot read pack image"))?;
     decode(&bytes, core, packs).map(Some).map_err(fail)
 }
 
@@ -104,9 +103,14 @@ fn encode(lex: &Lexicon, pack_hash: [u8; 32]) -> Result<Vec<u8>, &'static str> {
     out.extend(lex.core_image_hash().ok_or("missing compiled lexicon")?);
     out.extend(pack_hash);
     let names = l.syl_names.iter().skip(lex.core.syl_names.len()).map(String::as_str).collect::<Vec<_>>().join("\n");
-    for pool in [names.as_bytes(), l.words.as_bytes(), l.key_pool.as_flattened()] {
+    for pool in [names.as_bytes(), l.words.as_bytes()] {
         out.extend((pool.len() as u32).to_le_bytes());
         out.extend(pool);
+    }
+    let keys = l.key_pool.ids();
+    out.extend((keys.len() as u32 * 4).to_le_bytes());
+    for id in keys.iter() {
+        out.extend(id.to_le_bytes());
     }
     out.extend((l.over.len() as u32).to_le_bytes());
     for &(id, _, count) in &l.over {
@@ -114,8 +118,8 @@ fn encode(lex: &Lexicon, pack_hash: [u8; 32]) -> Result<Vec<u8>, &'static str> {
         out.extend(count.to_le_bytes());
     }
     out.extend((l.readings.len() as u32).to_le_bytes());
-    for r in &l.readings {
-        out.extend(r.key_len.to_le_bytes());
+    for (i, r) in l.readings.iter().enumerate() {
+        out.extend((l.key_of(i).len() as u32).to_le_bytes());
         out.extend(r.start.to_le_bytes());
     }
     out.extend((l.ents.len() as u32).to_le_bytes());
@@ -125,11 +129,11 @@ fn encode(lex: &Lexicon, pack_hash: [u8; 32]) -> Result<Vec<u8>, &'static str> {
         out.extend(e.len.to_le_bytes());
         out.extend(e.score.to_le_bytes());
         // Copies identify the core entry; pack rows identify their winner in the layer's word index.
-        let pos = if l.src[i] == u32::MAX {
+        let pos = if let Some(src) = l.source(i) {
+            src as u32
+        } else {
             let word = view.word(lex.core_ents() + i);
             l.by_word.binary_search_by(|&p| view.word(p as usize).cmp(&word)).map_err(|_| "missing pack word")? as u32
-        } else {
-            l.src[i]
         };
         out.extend(pos.to_le_bytes());
         out.push(l.flags[i]);
@@ -204,9 +208,9 @@ fn decode(image: &[u8], base: &Lexicon, packs: &Path) -> ResultImg<Lexicon> {
         }
     }
     let mut layer = Layer {
+        key_pool: LayerKeys::new(core.syl_names.len() + syl_ids.len(), keys.len()),
         syl_ids,
         syl_names,
-        key_pool: keys.to_vec(),
         readings: Vec::with_capacity(fresh.len()),
         over: Vec::with_capacity(replaced.len()),
         over_bits: vec![0; core.n_readings().div_ceil(64)],
@@ -263,7 +267,8 @@ fn decode(image: &[u8], base: &Lexicon, packs: &Path) -> ResultImg<Lexicon> {
             return Err("duplicate core reading");
         }
         prev = Some(key);
-        layer.readings.push(Reading { key_off: key_off as u32, key_len: len as u32, start: start as u32 });
+        layer.readings.push(LayerReading { key_off: key_off as u32, start: start as u32 });
+        layer.key_pool.extend(&ids);
         key_off += len;
         let h = key_hash(&ids);
         layer.filter[h / 64] |= 1 << (h % 64);
@@ -274,6 +279,8 @@ fn decode(image: &[u8], base: &Lexicon, packs: &Path) -> ResultImg<Lexicon> {
     }
     decode_entries(&cv, &mut layer, entries)?;
     decode_words(&cv, &mut layer, entries, winners)?;
+    layer.src.truncate(at);
+    layer.src.shrink_to_fit();
     lex.layer = Some(layer);
     Ok(lex)
 }
@@ -283,8 +290,10 @@ fn decode_entries(cv: &CoreStartupView<'_>, l: &mut Layer, entries: &[[u8; 21]])
         (cv.range(r as usize), cv.reading(r as usize).key_len, start as usize..(start + n) as usize)
     });
     let fresh = l.readings.iter().enumerate().map(|(i, r)| {
-        let end = l.readings.get(i + 1).map_or(entries.len(), |next| next.start as usize);
-        (0..0, r.key_len, r.start as usize..end)
+        let next = l.readings.get(i + 1);
+        let end = next.map_or(entries.len(), |next| next.start as usize);
+        let key_end = next.map_or_else(|| l.key_pool.ids().len() as u32, |next| next.key_off);
+        (0..0, key_end - r.key_off, r.start as usize..end)
     });
     let mut seen = Vec::new();
     for (range, key_len, group) in replaced.chain(fresh) {

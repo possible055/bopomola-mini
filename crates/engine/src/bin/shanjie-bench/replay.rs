@@ -92,7 +92,7 @@ struct Work {
 
 impl Work {
     fn commit_key(self) -> Key {
-        Key::new(if self.layout == Layout::Pinyin { KeyKind::Space } else { KeyKind::Enter })
+        Key::new(if self.layout == Layout::Standard { KeyKind::Enter } else { KeyKind::Space })
     }
 }
 
@@ -360,7 +360,7 @@ fn commit_row(eng: &mut Engine, row: &Row, work: Work, record: &mut Record<'_>) 
     {
         return Err("Pinyin input was not fully accepted".into());
     }
-    record.key(eng, work.commit_key(), if work.layout == Layout::Pinyin { b'S' } else { b'E' })
+    record.key(eng, work.commit_key(), if work.layout == Layout::Standard { b'E' } else { b'S' })
 }
 
 fn candidate_cases(eng: &mut Engine, work: Work) -> Result<Vec<CandidateCase>, String> {
@@ -368,12 +368,16 @@ fn candidate_cases(eng: &mut Engine, work: Work) -> Result<Vec<CandidateCase>, S
     let mut cases = Vec::with_capacity(CASES.len());
     for (index, (syllables, pinyin)) in CASES.into_iter().enumerate() {
         let case = index + 1;
-        let opened = if work.layout == Layout::Pinyin {
-            compose_row(eng, "", pinyin.chars().collect(), work, &mut Record::Warmup)?;
-            eng.current_output()
-        } else {
-            compose_row(eng, "", script::keys(syllables.split_whitespace())?, work, &mut Record::Warmup)?;
+        let keys = match work.layout {
+            Layout::Pinyin => pinyin.chars().collect(),
+            Layout::Flypy => script::shuangpin_keys(syllables.split_whitespace())?,
+            _ => script::keys(syllables.split_whitespace())?,
+        };
+        compose_row(eng, "", keys, work, &mut Record::Warmup)?;
+        let opened = if work.layout == Layout::Standard {
             eng.key(Key::new(KeyKind::Down)).map_err(|e| format!("candidate window: {e:?}"))?
+        } else {
+            eng.current_output()
         };
         if opened.selected.is_none() || opened.candidates.len() < 2 {
             return Err(format!("candidate case {case}: expected an open list with at least two candidates"));
@@ -465,6 +469,7 @@ pub(crate) fn run_replay(args: &[String]) -> Result<(), String> {
     let mut rerank = RerankMode::Each;
     let mut rerank_cache = true;
     let mut stepped = false;
+    let mut shuangpin = false;
 
     let mut it = args.iter();
     while let Some(arg) = it.next() {
@@ -474,6 +479,7 @@ pub(crate) fn run_replay(args: &[String]) -> Result<(), String> {
             "--dll" => dll_path = Some(PathBuf::from(val()?)),
             "--cache-dir" => cache_dir = Some(PathBuf::from(val()?)),
             "--dataset" => dataset_spec = val()?,
+            "--shuangpin" => shuangpin = true,
             "--sentences" => sentences = parse_sentences(&val()?)?,
             "--rerank" => rerank = RerankMode::parse(&val()?)?,
             "--no-rerank-cache" => rerank_cache = false,
@@ -517,13 +523,15 @@ pub(crate) fn run_replay(args: &[String]) -> Result<(), String> {
     };
 
     let script = load_script(&dataset_spec, sentences)?;
+    let script = if shuangpin { script.into_shuangpin()? } else { script };
     let (layout_name, output_script) = match script.layout {
+        Layout::Flypy => ("shuangpin", "zh-Hant"),
         Layout::Standard => ("zhuyin", "zh-Hant"),
         #[cfg(windows)]
         Layout::Pinyin => ("pinyin", "zh-Hans"),
         #[cfg(not(windows))]
         Layout::Pinyin => return Err("Simplified Pinyin replay requires the Windows host converter".into()),
-        _ => return Err("unsupported benchmark layout".into()),
+        Layout::Eten => return Err("unsupported benchmark layout".into()),
     };
     let work = Work { layout: script.layout, pred: pred_mode, rerank, rerank_cache };
     let rows = &script.rows;
@@ -552,6 +560,8 @@ pub(crate) fn run_replay(args: &[String]) -> Result<(), String> {
         Ok::<_, String>(eng)
     };
     let mut eng = new_engine()?;
+    let engine_ready_ms = t_load.elapsed().as_secs_f64() * 1e3;
+    let mem_engine_ready = sample_mem();
 
     set_debug_trace_enabled(false);
     for _ in 0..warmup {
@@ -569,7 +579,7 @@ pub(crate) fn run_replay(args: &[String]) -> Result<(), String> {
                 .try_for_each(|(index, row)| commit_row(&mut eng, row, work, &mut Record::Timed(&mut *pass, index)))
         })?
     };
-    let memory = Memory::sample(mem_after_load, || eng.trim_memory());
+    let memory = Memory::sample(mem_after_load, || eng.trim_memory())?;
     drop(eng);
     wait_for_turn(stepped)?;
 
@@ -639,7 +649,12 @@ pub(crate) fn run_replay(args: &[String]) -> Result<(), String> {
         .obj("host", host.to_json())
         .obj("artifacts", artifacts)
         .obj("config", config)
-        .obj("metrics", metrics_json(load_ms, &passes, &memory))
+        .obj(
+            "metrics",
+            metrics_json(load_ms, &passes, &memory)
+                .f64("engine_ready_ms", engine_ready_ms)
+                .obj("mem_engine_ready", mem_engine_ready.to_json()),
+        )
         .obj("diagnostics", JsonObj::new().obj("rerank_trace", trace.to_json()))
         .obj("accuracy", accuracy)
         .obj("correctness", correctness)

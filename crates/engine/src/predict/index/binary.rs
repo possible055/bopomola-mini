@@ -470,16 +470,14 @@ fn check_rd_to_lex(rd: U32View<'_>, base: &crate::LexStartupView<'_>, t: &SylTab
 
 /// The entries against the lexicon and the model (`rd_to_lex` checked before): the fields' ranges, the index order (not strict: two rows of one
 /// word under one reading may tie), each model id the model's own for the word, and per reading the words the lexicon lists under it, each as
-/// often (so a word has exactly the entries the build gives it, which bounds the chains `LpzCore::build` walks). The sum of the first
-/// syllables' character counts over the entries is returned for the buckets' check. O(N + W + V) but for the readings with several entries,
-/// whose words are sorted; the allocations are sized by the sections' lengths and the lexicon's word count.
+/// often. Keep the first syllables for the bucket and model checks.
 fn check_ents(
     ents: EntsView<'_>,
     rd: U32View<'_>,
     base: &crate::LexStartupView<'_>,
     sv: &crate::lm::LmStartupView<'_>,
     t: &SylTables,
-) -> R<u64> {
+) -> R<(Vec<u32>, u64)> {
     use crate::predict::PagedU32;
     use PredidxError as E;
     let (n_rd, n_words) = (rd.len(), base.core_word_count());
@@ -487,6 +485,7 @@ fn check_ents(
     // instead of a search of the model's per entry. Stored in 1 MiB pages (`PagedU32`) so transient startup allocations stay below macOS `Malloc Large`.
     let wids = PagedU32::from_iter_len(n_words, sv.word_ids_iter((0..n_words as u32).map(|w| base.word_by_wix(w))));
     let mut ends = PagedU32::new(n_rd, 0);
+    let mut first_syl = Vec::with_capacity(ents.len());
     let (mut first_total, mut prev) = (0u64, None::<Ent>);
     for e in ents.iter() {
         if e.rd as usize >= n_rd {
@@ -498,8 +497,8 @@ fn check_ents(
         if !e.lp.is_finite() {
             return Err(E::EntScore);
         }
-        let r = rd.at(e.rd as usize);
-        if e.wlen == 0 || e.wlen as usize != base.reading_syl_ids(r as usize).len() {
+        let key = base.reading_syl_ids(rd.at(e.rd as usize) as usize);
+        if e.wlen == 0 || e.wlen as usize != key.len() {
             return Err(E::EntWordLen);
         }
         if prev.is_some_and(|p| ent_order(&p, &e) == Ordering::Greater) {
@@ -509,7 +508,9 @@ fn check_ents(
             return Err(E::EntModelId);
         }
         ends.add_assign(e.rd as usize, 1);
-        first_total += t.first_chars_view(base, r).ok_or(E::RdSyllable)?.len() as u64;
+        let sid = key.first().ok_or(E::RdSyllable)?;
+        first_syl.push(sid);
+        first_total += t.syls[sid as usize].as_ref().ok_or(E::RdSyllable)?.chars.len() as u64;
         prev = Some(e);
     }
     drop(wids);
@@ -555,7 +556,7 @@ fn check_ents(
             return Err(E::EntWords);
         }
     }
-    Ok(first_total)
+    Ok((first_syl, first_total))
 }
 
 /// The prefix table (the entries and `rd_to_lex` checked before): the keys and the buckets tile their pools in order; fewer than `MAX_KEYS`
@@ -564,14 +565,7 @@ fn check_ents(
 /// entries of its key, each once, so the sum being that of the whole says every prefix of every entry's first syllable has its key and every
 /// bucket is complete: what loading and every key rely on (`LpzCore::build`'s `parent`, `LayerLpz::build`). O(the buckets' total length);
 /// one key's characters are the only allocation.
-fn check_prefixes(
-    p: PrefixesView<'_>,
-    ents: EntsView<'_>,
-    rd: U32View<'_>,
-    base: &crate::LexStartupView<'_>,
-    t: &SylTables,
-    first_total: u64,
-) -> R<()> {
+fn check_prefixes(p: PrefixesView<'_>, first_syl: &[u32], t: &SylTables, first_total: u64) -> R<()> {
     use PredidxError as E;
     let k = p.len();
     if k >= MAX_KEYS {
@@ -611,14 +605,11 @@ fn check_prefixes(
         }
         let mut last = None;
         for pos in bucket.iter() {
-            if pos as usize >= ents.len() {
-                return Err(E::BucketRange);
-            }
+            let &sid = first_syl.get(pos as usize).ok_or(E::BucketRange)?;
             if last.is_some_and(|l| l >= pos) {
                 return Err(E::BucketOrder);
             }
-            let e = ents.get(pos as usize);
-            if !t.first_chars_view(base, rd.at(e.rd as usize)).is_some_and(|c| c.starts_with(&key)) {
+            if !t.syls[sid as usize].as_ref().is_some_and(|s| s.chars.starts_with(&key)) {
                 return Err(E::BucketMember);
             }
             last = Some(pos);
@@ -709,14 +700,14 @@ fn validate_and_precompute(b: &[u8], base: &Lexicon, lm: &Lm, demote: Option<&De
     let sv = lm.startup_view();
     let t = SylTables::new(base);
     check_rd_to_lex(rd_to_lex, &lv, &t)?;
-    let first_total = check_ents(ents, rd_to_lex, &lv, &sv, &t)?;
-    check_prefixes(prefixes, ents, rd_to_lex, &lv, &t, first_total)?;
+    let (first_syl, first_total) = check_ents(ents, rd_to_lex, &lv, &sv, &t)?;
+    check_prefixes(prefixes, &first_syl, &t, first_total)?;
     let capped_slice = section(SEG_CAPPED_ENTS).as_chunks::<CAPPED_ENT_BYTES>().0;
     let bits_slice = section(SEG_CAP_BITS);
     check_capped(capped_slice, bits_slice, &lv)?;
     let overlay_bits: Vec<u64> = bits_slice.as_chunks::<8>().0.iter().map(|w| u64::from_le_bytes(*w)).collect();
     let (deltas, found) = CappedCore::resolve_demote_le(&lv, capped_slice, demote);
-    let src = order::Source { ents, readings: rd_to_lex, syls: &t.syls, base: &lv };
+    let src = order::Source { ents, readings: rd_to_lex, syls: &t.syls, base: &lv, first_syl: &first_syl };
     let order = src.check(b, segs[SEG_ORDER..].try_into().unwrap(), prefixes, lm.class_slots())?;
     drop(sv);
     drop(lv);

@@ -147,14 +147,33 @@ pub(crate) struct Memory {
     after_load: ProcMem,
     peak: ProcMem,
     after_trim: ProcMem,
+    #[cfg(windows)]
+    after_heap_trim: ProcMem,
+    #[cfg(windows)]
+    heap_trim_us: u64,
 }
 
 impl Memory {
     /// Call right after the measured passes. `trim` releases what the engine can give back.
-    pub(crate) fn sample(after_load: ProcMem, trim: impl FnOnce()) -> Self {
+    pub(crate) fn sample(after_load: ProcMem, trim: impl FnOnce()) -> Result<Self, String> {
         let peak = sample_mem();
         trim();
-        Self { after_load, peak, after_trim: sample_mem() }
+        let after_trim = sample_mem();
+        #[cfg(windows)]
+        let heap_trim_us = {
+            let start = Instant::now();
+            bopomola_winutil::trim_process_heap().map_err(|e| format!("heap trim: {e}"))?;
+            start.elapsed().as_micros() as u64
+        };
+        Ok(Self {
+            after_load,
+            peak,
+            after_trim,
+            #[cfg(windows)]
+            heap_trim_us,
+            #[cfg(windows)]
+            after_heap_trim: sample_mem(),
+        })
     }
 }
 
@@ -168,9 +187,20 @@ pub(crate) fn metrics_json(load_ms: f64, passes: &[Timings], memory: &Memory) ->
         }
     }
     let total_ms = |us: &[u64]| us.iter().sum::<u64>() as f64 / 1e3;
-    let metrics = JsonObj::new().f64("load_ms", load_ms);
+    let mut metrics = JsonObj::new().f64("load_ms", load_ms);
+    if let Some(&first) = passes.first().and_then(|p| p.key_us.first()) {
+        metrics = metrics.u64("first_measured_key_us", first);
+    }
+    #[cfg(windows)]
+    let metrics =
+        metrics.u64("heap_trim_us", memory.heap_trim_us).obj("mem_after_heap_trim", memory.after_heap_trim.to_json());
     let metrics = put_passes(metrics, "rerank_total_ms", passes, |p| total_ms(&p.rerank_us));
     let metrics = put_passes(metrics, "key_total_ms", passes, |p| total_ms(&p.key_us));
+    let metrics = put_passes(metrics, "key_p99_us", passes, |p| {
+        let mut keys = p.key_us.clone();
+        keys.sort_unstable();
+        percentile(&keys, 0.99) as f64
+    });
     let metrics = put_passes(metrics, "pred_total_ms", passes, |p| total_ms(&p.pred_us));
     let metrics = put_passes(metrics, "wall_ms", passes, |p| p.wall_ms);
     put_passes(metrics, "cpu_ms", passes, |p| p.cpu_ms)
@@ -184,6 +214,7 @@ pub(crate) fn metrics_json(load_ms: f64, passes: &[Timings], memory: &Memory) ->
             passes.first().map_or(0, |p| p.pred_at.iter().filter(|(_, _, scored)| *scored).count()),
         )
         .obj("mem_after_load", memory.after_load.to_json())
+        .obj("mem_after_replay", memory.peak.to_json())
         .obj("mem_peak", memory.peak.to_json())
         .obj("mem_after_trim", memory.after_trim.to_json())
         .arr("rerank_jobs", jobs)

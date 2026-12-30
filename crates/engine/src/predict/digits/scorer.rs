@@ -3,7 +3,7 @@ use crate::language::layout::Layout;
 use crate::learn::is_han;
 use crate::lexicon::binary::digits::{COMP_MAX_PD, DigitTable, GAMMA, MAX_BUF, MAX_COMP_PREFIX_CHARS, RHO_COMP, THETA};
 use crate::lm::{CappedLexicon, Ctx, Lm, PlainCtx, Profile, Scoring};
-use crate::predict::digits::legal::{DigitSums, Legal, NO_WORD, tone_mark_of_key};
+use crate::predict::digits::legal::{DigitSums, Legal, tone_mark_of_key};
 use crate::predict::{Index, PSums, Unit, compat_words};
 use std::collections::HashSet;
 use std::sync::Weak;
@@ -221,20 +221,60 @@ impl Scorer<'_> {
 
     /// lpZ: log of the sum, over the words compatible with the tail (candidate order), of P(w | C') with C' the word context `c` (no digit
     /// before: the model's probability, not `word_by_id`'s blend) or the digit context (c, D).
-    ///
-    /// A tail that is one unfinished unit goes through `lp_z_split` (the words the context has seen, plus a per-prefix total); the value is the sum of
-    /// `lp_z_whole` up to the order of the float additions. Any other tail sums its words one by one (`lp_z_whole`).
     pub(crate) fn lp_z(&self, c: &str, digit_ctx: bool, units: &[Unit]) -> f64 {
         self.lp_z_reusing(c, digit_ctx, units, None)
     }
 
     /// `lp_z`, with the kept successor list of the run (`PlainReuse`) when there is one: the same value bit for bit.
     pub(crate) fn lp_z_reusing(&self, c: &str, digit_ctx: bool, units: &[Unit], reuse: Option<&mut PlainReuse>) -> f64 {
-        match self.split_unit(units) {
-            Some(p) if c == "<s>" && reuse.as_ref().is_none_or(|r| !r.off) => self.start_total(p, digit_ctx),
-            Some(p) => self.split_total(self.split_find(c, digit_ctx, p, reuse)),
-            None => self.lp_z_whole(c, digit_ctx, units),
+        if let [u] = units
+            && !u.chars.is_empty()
+            && self.idx.lpz_fast()
+            && let Some(score) = self.lp_z_run(c, digit_ctx, u, reuse)
+        {
+            return score;
         }
+        self.lp_z_whole(c, digit_ctx, units)
+    }
+
+    fn lp_z_run(&self, c: &str, digit_ctx: bool, u: &Unit, reuse: Option<&mut PlainReuse>) -> Option<f64> {
+        if !u.done {
+            let p = &u.chars;
+            return Some(if c == "<s>" && reuse.as_ref().is_none_or(|r| !r.off) {
+                self.start_total(p, digit_ctx)
+            } else {
+                self.split_total(self.split_find(c, digit_ctx, p, reuse))
+            });
+        }
+        let pid = self.idx.pid(&u.chars)?;
+        let unit = self.sums.lookup.closed.get(&(pid, u.tone))?;
+        let prof = usize::from(self.cfg.profile == Some(Profile::Formal));
+        let sums = unit.sums(prof, digit_ctx)?;
+        if digit_ctx {
+            let found = if c == "<s>" {
+                Found::Digit { sums, sum_nd: unit.sum_nd, sum_nv: unit.start_nv, q: self.table.q_count(c) }
+            } else {
+                self.digit_found(c, sums, unit.sum_nd, &unit.wix)
+            };
+            let score = self.split_total(Some(found));
+            return score.is_finite().then_some(score);
+        }
+        let ctx = self.lm.plain_ctx(self.lm.context_of(c));
+        let (mut seen, mut away) = (0.0, 0.0);
+        if c == "<s>" {
+            seen = unit.start_seen[prof];
+            away = unit.start_away[prof];
+        } else {
+            unit.seen_under_unit(self.idx, u, pid, &ctx, |wid, k, lp| {
+                let pb = self.lm.unigram_back(self.cfg, Some(wid), lp);
+                let base = ctx.base(Some(wid), pb);
+                seen += ctx.kept(k) + ctx.back * (pb - base);
+                away += base;
+            });
+        }
+        let total = Self::plain_total(&ctx, sums, seen);
+        // Live entries already exclude replaced readings. Only the seen back-off terms are subtracted.
+        (total > 0.0 && (total + 2.0 * ctx.back * away) / total <= 100.0).then(|| total.log10())
     }
 
     fn start_total(&self, p: &[char], digit_ctx: bool) -> f64 {
@@ -250,13 +290,25 @@ impl Scorer<'_> {
             }))
         } else {
             let ctx = self.lm.plain_ctx(self.lm.context_of("<s>"));
-            let tot = Self::plain_total(ctx, sums, self.sums.start_seen[pid][prof]);
+            let tot = Self::plain_total(&ctx, sums, self.sums.start_seen[pid][prof]);
             if tot > 0.0 { tot.log10() } else { f64::NEG_INFINITY }
         }
     }
 
-    /// `lp_z` summed over the words of the bucket one by one, in candidate order: what `lp_z` was before the split, kept for tails that are not one
-    /// unfinished unit and as the reference the tests compare `lp_z` to.
+    fn digit_found<'a>(&self, c: &str, sums: PSums<'a>, sum_nd: u64, words: &[u32]) -> Found<'a> {
+        let q = self.table.q_count(c);
+        let mut sum_nv = 0;
+        if q.is_some() {
+            for i in self.table.p_run(c) {
+                if words.binary_search(&self.sums.p_wix[i]).is_ok() {
+                    sum_nv += self.table.p_n(i);
+                }
+            }
+        }
+        Found::Digit { sums, sum_nd, sum_nv, q }
+    }
+
+    /// The reference calculation and the path for tails without a precomputed sum.
     pub(crate) fn lp_z_whole(&self, c: &str, digit_ctx: bool, units: &[Unit]) -> f64 {
         if !digit_ctx {
             return lp_z_words(self.lm, self.idx, self.cfg, c, units).0;
@@ -266,14 +318,6 @@ impl Scorer<'_> {
             tot += self.table.p_w_given_vd(&w, c, self.lm.unigram_back(self.cfg, wid, lp));
         }
         if tot > 0.0 { tot.log10() } else { f64::NEG_INFINITY }
-    }
-
-    /// The characters of the unit when `units` is one unfinished unit and the index has its tables.
-    fn split_unit<'u>(&self, units: &'u [Unit]) -> Option<&'u [char]> {
-        match units {
-            [u] if !u.done && !u.chars.is_empty() && self.idx.lpz_fast() => Some(&u.chars),
-            _ => None,
-        }
     }
 
     /// First half of `lp_z` for the unfinished unit `p` (docs/spec/english-mixed.md §7.3 "lpZ 的拆法"): the prefix's sums and the words of the
@@ -297,18 +341,8 @@ impl Scorer<'_> {
         let sums = self.idx.prefix_sums(p, prof)?;
         let pid = self.idx.pid(p)?;
         if digit_ctx {
-            let sum_nd = self.sums.sum_nd[pid as usize];
-            let q = self.table.q_count(c);
-            let mut sum_nv = 0u64;
-            if q.is_some() {
-                for i in self.table.p_run(c) {
-                    let wix = self.sums.p_wix[i];
-                    if wix != NO_WORD && self.idx.word_compat(wix, p) {
-                        sum_nv += self.table.p_n(i);
-                    }
-                }
-            }
-            return Some(Found::Digit { sums, sum_nd, sum_nv, q });
+            let i = pid as usize;
+            return Some(self.digit_found(c, sums, self.sums.sum_nd[i], &self.sums.prefix_words[i]));
         }
         let cx = self.lm.context_of(c);
         let ctx = self.lm.plain_ctx(cx);
@@ -325,7 +359,7 @@ impl Scorer<'_> {
         pid: u32,
         reuse: Option<&mut PlainReuse>,
     ) -> (Vec<(u32, u32, f64)>, bool) {
-        let pick = |wid: u32, k: u32| self.idx.seen_lp(wid, p, pid).map(|lp| (wid, k, lp));
+        let pick = |wid: u32, k: u32| self.idx.seen_lp(wid, p, pid, None).map(|lp| (wid, k, lp));
         let Some(r) = reuse.filter(|r| !r.off) else {
             return (ctx.seen().filter_map(|(w, k)| pick(w, k)).collect(), false);
         };
@@ -333,7 +367,14 @@ impl Scorer<'_> {
             r.hits += 1;
             return (r.kept.iter().filter_map(|&(w, k)| pick(w, k)).collect(), true);
         }
-        let seen: Vec<(u32, u32, f64)> = ctx.seen().filter_map(|(w, k)| pick(w, k)).collect();
+        let seen = match self.sums.lookup.initial.get(&pid) {
+            Some(scores) => {
+                let mut out = Vec::new();
+                scores.seen_under_unit(ctx.seen(), |id, k, lp| out.push((id, k, lp)));
+                out
+            }
+            None => ctx.seen().filter_map(|(w, k)| pick(w, k)).collect(),
+        };
         if p.len() == 1 {
             r.keep(cx, p, &seen);
         }
@@ -361,13 +402,13 @@ impl Scorer<'_> {
                     let pb = self.lm.unigram_back(self.cfg, Some(wid), lp);
                     tot_seen += ctx.kept(k) + ctx.back * (pb - ctx.base(Some(wid), pb));
                 }
-                Self::plain_total(ctx, sums, tot_seen)
+                Self::plain_total(&ctx, sums, tot_seen)
             }
         };
         if tot > 0.0 { tot.log10() } else { f64::NEG_INFINITY }
     }
 
-    fn plain_total(ctx: PlainCtx<'_>, sums: PSums<'_>, tot_seen: f64) -> f64 {
+    fn plain_total(ctx: &PlainCtx<'_>, sums: PSums<'_>, tot_seen: f64) -> f64 {
         let all_b = if ctx.cv.is_some() {
             let (m1, mu) = ctx.mix();
             let mut part = 0.0;

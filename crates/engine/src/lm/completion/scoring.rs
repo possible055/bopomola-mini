@@ -159,8 +159,10 @@ impl<'a> FlypyCompEnv<'a> {
     pub(super) fn boost_delta_of(&self, r_next: &[String], w_next: &str) -> f64 {
         let Some((pos, v)) = self.scfg0.boost else { return 0.0 };
         let Some(rid) = self.base.find(&self.base.ids(r_next)) else { return 0.0 };
-        for p in self.base.range(rid) {
-            if self.capped.word_of(&self.capped.cent(p)) == w_next && pos.binary_search(&p).is_ok() {
+        let range = self.base.range(rid);
+        let start = pos.partition_point(|&p| p < range.start);
+        for &p in pos[start..].iter().take_while(|&&p| p < range.end) {
+            if self.capped.word_of(&self.capped.cent(p)) == w_next {
                 return v;
             }
         }
@@ -231,15 +233,13 @@ impl<'a> FlypyCompEnv<'a> {
         wid: Option<u32>,
         exact_trailing: bool,
     ) -> crate::flypy::FlypyCompletion {
-        let (lp, delta) = if self.scfg0.demote {
-            self.capped.best_lp_delta_with(r_next, w_next, self.colloq).unwrap_or((hit_lp, 0.0))
-        } else {
-            (hit_lp, 0.0)
-        };
+        let entry = if self.scfg0.demote { self.capped.best_entry_with(r_next, w_next, self.colloq) } else { None };
+        let (lp, delta) = entry.map_or((hit_lp, 0.0), |(_, lp, delta)| (lp, delta));
         let d = delta - self.boost_delta_of(r_next, w_next);
         let prob = self.lm.prob_tri(self.scoring, self.cur_tri, self.cur_ctx, wid, pow10(lp));
-        let rd_term = match (self.scfg0.reading, r_next.len()) {
-            (Some(rd), 1) => rd.term(self.base, &r_next[0], w_next),
+        let rd_term = match (self.scfg0.reading, r_next.len(), entry) {
+            (Some(rd), 1, Some((p, _, _))) => self.capped.term_at(rd, p, &r_next[0], w_next),
+            (Some(rd), 1, None) => rd.term(self.base, &r_next[0], w_next),
             _ => 0.0,
         };
         let total_score =

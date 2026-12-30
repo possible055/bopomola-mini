@@ -502,9 +502,18 @@ fn unified_three_way_rule_inertia_and_generation_guard() {
     // 5. Generation guard: a queued PollSession Show is discarded if a newer key/close invalidated the generation.
     let g0 = pres.generation();
     assert!(pres.schedule(g0, RowAction::Replace(Some(row_a.clone()))));
+    assert_eq!(pres.pending_replacement(g0), Some(&row_a));
     pres.invalidate();
     assert!(pres.take_due().is_none(), "stale deferred Show dropped after invalidate");
-    assert!(!pres.schedule(g0, RowAction::Replace(Some(row_a))), "stale generation cannot schedule");
+    assert!(!pres.schedule(g0, RowAction::Replace(Some(row_a.clone()))), "stale generation cannot schedule");
+    let g1 = pres.generation();
+    assert!(pres.schedule(g1, RowAction::Replace(Some(row_a))));
+    assert!(pres.pending_replacement(g0).is_none(), "a previous poll cannot display a newer key's row");
+    for action in [RowAction::Hide, RowAction::KeepWaitingOrHide, RowAction::Replace(None)] {
+        assert!(pres.schedule(g1, action.clone()));
+        assert!(pres.pending_replacement(g1).is_none());
+        assert!(pres.take_due() == Some(action));
+    }
 }
 
 #[test]

@@ -1,5 +1,6 @@
 use crate::engine::{Layout, PINYIN_MAX_LETTERS};
 use crate::eval::sha256_hex;
+use crate::flypy::{ShuangpinScheme, strip_tone};
 use crate::storage::sha256::Sha256;
 use std::collections::HashSet;
 use std::fs;
@@ -123,7 +124,7 @@ impl Row {
     pub fn keys(&self, layout: Layout) -> Result<Vec<char>, String> {
         match layout {
             Layout::Standard => keys(&self.syls),
-            Layout::Pinyin => Ok(self.syls[0].chars().collect()),
+            Layout::Pinyin | Layout::Flypy => Ok(self.syls[0].chars().collect()),
             _ => Err("unsupported benchmark layout".into()),
         }
     }
@@ -161,22 +162,54 @@ impl Script {
             return Err(format!("cannot take {take} sentences from {total} rows"));
         }
         let rows: Vec<Row> = (0..take).map(|i| all[i * total / take].clone()).collect();
-        let mut canon = String::new();
-        if layout == Layout::Pinyin {
-            canon.push_str("pinyin\tzh-Hans\n");
-        }
-        for row in &rows {
-            canon.push_str(&format!("{}|{}|{}\n", row.ctx, row.gold, row.syls.join(" ")));
-        }
         Ok(Self {
             layout,
             name: name.to_string(),
             dataset_sha256: sha256_hex(text.as_bytes()),
             dataset_rows: total,
-            sha256: sha256_hex(canon.as_bytes()),
+            sha256: script_id(layout, &rows),
             rows,
         })
     }
+
+    pub fn into_shuangpin(mut self) -> Result<Self, String> {
+        if self.layout != Layout::Standard {
+            return Err("--shuangpin requires a Zhuyin dataset".into());
+        }
+        for row in &mut self.rows {
+            let input = shuangpin_keys(&row.syls)?;
+            row.syls = vec![input.into_iter().collect()];
+        }
+        self.layout = Layout::Flypy;
+        self.sha256 = script_id(self.layout, &self.rows);
+        Ok(self)
+    }
+}
+
+fn script_id(layout: Layout, rows: &[Row]) -> String {
+    let mut canon = String::from(match layout {
+        Layout::Pinyin => "pinyin\tzh-Hans\n",
+        Layout::Flypy => "shuangpin\tmicrosoft\tzh-Hant\n",
+        _ => "",
+    });
+    for row in rows {
+        canon.push_str(&format!("{}|{}|{}\n", row.ctx, row.gold, row.syls.join(" ")));
+    }
+    sha256_hex(canon.as_bytes())
+}
+
+pub fn shuangpin_keys(syls: impl IntoIterator<Item = impl AsRef<str>>) -> Result<Vec<char>, String> {
+    let scheme = ShuangpinScheme::builtin_microsoft();
+    let mut keys = Vec::new();
+    for syl in syls {
+        let body = strip_tone(syl.as_ref());
+        let ((a, b), _) = scheme
+            .iter_pairs()
+            .find(|(_, bodies)| bodies.contains(&body))
+            .ok_or("dataset syllable has no Microsoft Shuangpin spelling")?;
+        keys.extend([a, b]);
+    }
+    Ok(keys)
 }
 
 fn parse_pinyin(text: &str) -> Result<Vec<Row>, String> {

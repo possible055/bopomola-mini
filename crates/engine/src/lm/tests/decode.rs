@@ -4,6 +4,29 @@ use crate::lm::*;
 use crate::{Error, Lexicon};
 use std::sync::Arc;
 
+#[test]
+fn paths_ending_in_the_same_word_keep_distinct_trigram_scores() {
+    let model = tiny();
+    let mut lm = Lm::parse(&model).unwrap();
+    let tri = test_tri(&model, 0.75, &[((2, 3), 6, &[(3, 6)]), ((3, 3), 6, &[(2, 6)])]);
+    lm.add_tri_for(Profile::Formal, tri).unwrap();
+    let lex = Arc::new(Lexicon::parse("ㄅ a -1\nㄅ b -1\nㄆ b -1\nㄇ a -1\n").unwrap());
+    let capped = CappedLexicon::new(lex, "", &lm, None).unwrap();
+    let out = decode(&capped, &["ㄅ".into(), "ㄆ".into(), "ㄇ".into()], &lm, Profile::Formal, 2).unwrap();
+    let cfg = lm.scoring(Profile::Formal);
+    let score = |first| {
+        lm.word3(cfg, Some("<s>"), "<s>", first, -1.0)
+            + lm.word3(cfg, Some("<s>"), first, "b", -1.0)
+            + lm.word3(cfg, Some(first), "b", "a", -1.0)
+            + lm.eos3(cfg, Some("b"), "a")
+    };
+    assert_eq!(out.len(), 2);
+    for ((actual, words), first) in out.iter().zip(["b", "a"]) {
+        assert_eq!(words, &[first, "b", "a"]);
+        assert_eq!(*actual, score(first));
+    }
+}
+
 /// docs/spec/decoder.md §4.1: one path per (surface, last word). `下來分析` has two segmentations. After
 /// two syllables `下來` alone (-0.66) beats `下 | 來` (-1.24), so a decoder that keeps one path per surface
 /// drops `下 | 來`; but `來 -> 分析` is a seen bigram and `下來 -> 分析` is not, so with `分析` the dropped path wins

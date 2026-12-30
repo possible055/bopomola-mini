@@ -5,6 +5,8 @@ use crate::lm::model::{IdxTab, Lm, LmLayout, NO_CLASS, Successors, io_panic};
 use crate::lm::{Profile, Scoring, pow10, word_term};
 use crate::storage::block_cache::BLOCK_SIZE;
 use crate::trigram::{TriCtx, TriMemo};
+use std::cmp::Ordering;
+use std::ops::Range;
 
 #[cfg(test)]
 thread_local! {
@@ -43,21 +45,40 @@ impl Lm {
             _ => {}
         }
         let wb = w.as_bytes();
-        let (mut lo, mut hi) = (2usize, self.v);
-        if let LmLayout::V1 { fences: Some(fences), .. } = &self.layout {
-            let rows = fences.vocab.narrow(lo..hi, wb);
+        let mut rows = 2..self.v;
+        let fence = match &self.layout {
+            LmLayout::V1 { fences, .. } => fences.as_ref().map(|f| &f.vocab),
+            LmLayout::V2(v2) => {
+                if let Some(raw) = self.raw.bytes() {
+                    return Self::search_words(rows, |i| {
+                        let (start, end) = v2.word_range(crate::le64(raw, v2.voff_off + 4 * i));
+                        raw[start..end].cmp(wb)
+                    });
+                }
+                v2.fences.as_ref().map(|f| &f.vocab)
+            }
+        };
+        if let Some(fence) = fence {
+            rows = fence.narrow(rows, wb);
             if let Some(found) = self.word_id_on_page(rows.clone(), wb) {
                 return found;
             }
-            (lo, hi) = (rows.start, rows.end);
         }
+        Self::search_words(rows, |i| {
+            let (start, end) = self.word_byte_range(i);
+            self.raw.cmp_bytes_at(start, end - start, wb)
+        })
+    }
+
+    #[inline]
+    fn search_words(rows: Range<usize>, cmp: impl Fn(usize) -> Ordering) -> Option<u32> {
+        let (mut lo, mut hi) = (rows.start, rows.end);
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            let (start, end) = self.word_byte_range(mid);
-            match self.raw.cmp_bytes_at(start, end - start, wb) {
-                std::cmp::Ordering::Less => lo = mid + 1,
-                std::cmp::Ordering::Greater => hi = mid,
-                std::cmp::Ordering::Equal => return Some(mid as u32),
+            match cmp(mid) {
+                Ordering::Less => lo = mid + 1,
+                Ordering::Greater => hi = mid,
+                Ordering::Equal => return Some(mid as u32),
             }
         }
         None
@@ -65,46 +86,47 @@ impl Lm {
 
     /// `word_id` among the words `rows` of one page, on copies of the page and its word offsets, so no step takes a `BlockCache` lock.
     /// `None` when the offsets are not in a file or a long last word makes the copies too large: the caller then searches in place.
-    fn word_id_on_page(&self, rows: std::ops::Range<usize>, wb: &[u8]) -> Option<Option<u32>> {
-        /// A word's record is at least a two-byte length and one byte.
+    fn word_id_on_page(&self, rows: Range<usize>, wb: &[u8]) -> Option<Option<u32>> {
         const MAX_WORDS: usize = BLOCK_SIZE / 3 + 1;
-        let LmLayout::V1 { voff: IdxTab::Mapped { img, off }, .. } = &self.layout else { return None };
+        let (img, off, base, limit, prefix) = match &self.layout {
+            LmLayout::V1 { voff: IdxTab::Mapped { img, off }, .. } => (img.as_ref(), *off, 0, self.raw.len(), 2),
+            LmLayout::V1 { .. } => return None,
+            LmLayout::V2(v2) => (&self.raw, v2.voff_off, v2.vocab_off, v2.vocab_bytes, 0),
+        };
         let mut offs = [0u8; 4 * (MAX_WORDS + 1)];
         let offs = offs.get_mut(..4 * (rows.len() + 1))?;
         img.read_exact_at(off + 4 * rows.start, offs);
         let offs = offs.as_chunks::<4>().0;
-        let start = u32::from_le_bytes(offs[0]) as usize;
-        let at = |i: usize| u32::from_le_bytes(offs[i]) as usize - start;
+        let at = |i: usize| u32::from_le_bytes(offs[i]) as usize;
+        let (start, end) = (at(0), at(rows.len()));
+        if start > end || end > limit {
+            io_panic();
+        }
         let mut words = [0u8; BLOCK_SIZE + 256];
-        let words = words.get_mut(..at(rows.len()))?;
-        self.raw.read_exact_at(start, words);
-        let (mut lo, mut hi) = (0, rows.len());
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            match words[at(mid) + 2..at(mid + 1)].cmp(wb) {
-                std::cmp::Ordering::Less => lo = mid + 1,
-                std::cmp::Ordering::Greater => hi = mid,
-                std::cmp::Ordering::Equal => return Some(Some((rows.start + mid) as u32)),
-            }
-        }
-        Some(None)
+        let words = words.get_mut(..end - start)?;
+        self.raw.read_exact_at(base + start, words);
+        let offset = |i| at(i).checked_sub(start).unwrap_or_else(|| io_panic());
+        Some(Self::search_words(rows.clone(), |row| {
+            let i = row - rows.start;
+            let word = words.get(offset(i)..offset(i + 1)).and_then(|w| w.get(prefix..)).unwrap_or_else(|| io_panic());
+            word.cmp(wb)
+        }))
     }
 
-    /// The row of `w` among the successors of `ctx`.
+    /// The absolute row and count of `w` among the successors of `ctx`.
     #[inline]
-    pub(in crate::lm) fn find_successor(&self, ctx: Ctx, w: u32) -> Option<usize> {
+    pub(in crate::lm) fn find_successor(&self, ctx: Ctx, w: u32) -> Option<(usize, u32)> {
         match &self.layout {
-            LmLayout::V1 { nxt_off, fences, .. } => {
-                self.raw.find_u32(*nxt_off, ctx.lo..ctx.hi, w, fences.as_ref().map(|f| &f.nxt))
+            LmLayout::V1 { nxt_off, cnt_off, fences, .. } => {
+                let j = self.raw.find_u32(*nxt_off, ctx.lo..ctx.hi, w, fences.as_ref().map(|f| &f.nxt))?;
+                Some((j, self.raw.read_u32_le(cnt_off + 4 * j)))
             }
-            LmLayout::V2(_) => self.successors(ctx).binary_search(&w).ok().map(|i| ctx.lo + i),
-        }
-    }
-
-    pub(in crate::lm) fn edge_count(&self, j: usize) -> u32 {
-        match &self.layout {
-            LmLayout::V1 { cnt_off, .. } => self.raw.read_u32_le(cnt_off + 4 * j),
-            LmLayout::V2(v2) => v2.count(&self.raw, j, self.raw.read_u8(v2.edges_off + 4 * j + 3)),
+            LmLayout::V2(v2) => {
+                let rows = v2.fences.as_ref().map_or(ctx.lo..ctx.hi, |f| f.edges.narrow(ctx.lo..ctx.hi, w));
+                let (i, low) = self.raw.binary_search_low24(v2.edges_off + 4 * rows.start, rows.len(), w).ok()?;
+                let j = rows.start + i;
+                Some((j, v2.count(&self.raw, j, low)))
+            }
         }
     }
 
@@ -157,8 +179,9 @@ impl Lm {
                 }
                 let tot = v2.total(&self.raw, i);
                 let back = if hi - lo >= 16 {
+                    let fence = v2.fences.as_ref().map(|f| &f.hi_idx);
                     let pos =
-                        self.raw.find_u32(v2.hi_idx_off, 0..v2.n_hi_back, word, None).unwrap_or_else(|| io_panic());
+                        self.raw.find_u32(v2.hi_idx_off, 0..v2.n_hi_back, word, fence).unwrap_or_else(|| io_panic());
                     self.raw.read_f64_le(v2.hi_back_off + 8 * pos)
                 } else {
                     let mut bytes = [0; 15 * 4];
@@ -185,7 +208,7 @@ impl Lm {
         if ctx.lo >= ctx.hi {
             return false;
         }
-        self.find_successor(ctx, w).is_some_and(|j| self.edge_count(j) != 0)
+        self.find_successor(ctx, w).is_some_and(|(_, count)| count != 0)
     }
 
     /// P(w | context) with the backoff distribution value `pb` (lm.py `prob`): the one probability function every
@@ -224,10 +247,9 @@ impl Lm {
         let mut seen = false;
         if ctx.lo < ctx.hi
             && let Some(w) = w
-            && let Some(j) = self.find_successor(ctx, w)
+            && let Some((_, k)) = self.find_successor(ctx, w)
         {
             seen = true;
-            let k = self.edge_count(j);
             if k != 0 {
                 return (true, (k as f64 - self.d) / (ctx.tot as f64) + back * pb);
             }
@@ -382,6 +404,30 @@ impl Lm {
         *memo.0.entry(key).or_insert_with(|| t.context(key.0, key.1))
     }
 
+    /// Share one candidate's unmodified term between paths with the same
+    /// model history. Without a stored trigram only the last word matters.
+    pub(in crate::lm) fn beam_term(
+        &self,
+        cfg: Scoring,
+        w: Option<u32>,
+        lp: f64,
+        pb: f64,
+    ) -> impl FnMut(Option<u32>, Option<TriCtx>, Ctx) -> f64 + '_ {
+        let mut recent = [None; 16];
+        move |prev, tri, ctx| {
+            let prev = tri.and(prev);
+            let slot = (ctx.id.unwrap_or(0) ^ prev.unwrap_or(0)) as usize % recent.len();
+            if let Some((u, v, term)) = recent[slot]
+                && (u, v) == (prev, ctx.id)
+            {
+                return term;
+            }
+            let term = self.decode_word_term(cfg.lam, self.prob_tri(cfg, tri, ctx, w, pb), lp);
+            recent[slot] = Some((prev, ctx.id, term));
+            term
+        }
+    }
+
     /// P3(w | u, v) (reference/proto/trigram.py `prob`) with the P2 of this model at `cfg`'s Kneser-Ney beta; `tri` is the context `tri_of` found, `None`
     /// is P2 itself, bit for bit what `prob_c` returns with the side file on.
     pub(in crate::lm) fn prob_tri(&self, cfg: Scoring, tri: Option<TriCtx>, ctx: Ctx, w: Option<u32>, pb: f64) -> f64 {
@@ -511,21 +557,22 @@ impl Lm {
             }
             out
         };
-        let (succ, succ_cnt) = if self.raw.bytes().is_none() && deg > 0 && deg <= MAX_SUCC_MAT {
+        let succ = if self.raw.bytes().is_none() && deg > 0 && deg <= MAX_SUCC_MAT {
             match &self.layout {
-                LmLayout::V1 { nxt_off, cnt_off, .. } => (Some(read_u32_vec(*nxt_off)), Some(read_u32_vec(*cnt_off))),
+                LmLayout::V1 { nxt_off, cnt_off, .. } => Some((read_u32_vec(*nxt_off), read_u32_vec(*cnt_off))),
                 LmLayout::V2(v2) => {
                     let mut edges = read_u32_vec(v2.edges_off);
                     let mut counts = Vec::with_capacity(deg);
+                    let mut overflow = None;
                     for (i, edge) in edges.iter_mut().enumerate() {
-                        counts.push(v2.count(&self.raw, ctx.lo + i, (*edge >> 24) as u8));
+                        counts.push(v2.next_count(&self.raw, ctx.lo + i, (*edge >> 24) as u8, &mut overflow));
                         *edge &= 0x00ff_ffff;
                     }
-                    (Some(edges), Some(counts))
+                    Some((edges, counts))
                 }
             }
         } else {
-            (None, None)
+            None
         };
         let pc_row = if ctx.cv != NO_CLASS {
             self.classes.as_ref().filter(|c| c.raw.bytes().is_none()).map(|c| {
@@ -546,7 +593,7 @@ impl Lm {
         } else {
             None
         };
-        PredCtx { ctx, succ, succ_cnt, pc_row }
+        PredCtx { ctx, succ, pc_row }
     }
 
     pub fn context_of(&self, v: &str) -> Ctx {

@@ -332,7 +332,7 @@ impl Index {
                     for i in iter.filter_map(|w| clv.find_wix(w)) {
                         wanted[i as usize / 64] |= 1 << (i % 64);
                     }
-                    for e in cpart.ents.iter() {
+                    for e in cpart.ents.startup(rd_view.mapping()).iter() {
                         let (at, mask) = (e.wix as usize / 64, 1 << (e.wix % 64));
                         if wanted[at] & mask != 0 {
                             wanted[at] &= !mask;
@@ -415,8 +415,9 @@ impl Index {
             };
             // A word whose core answer sits in a replaced reading: the core's next entry of it has to be looked for.
             let mut again: HashMap<WordBuf<'_>, DigitWord> = HashMap::new();
+            let lex = self.lex.startup_view();
             for &e in &l.ents {
-                let (h, w) = (Hit(e, true), self.hword(Hit(e, true)));
+                let (h, w) = (Hit(e, true), lex.word_by_wix(e.wix));
                 if !contains(&w) || layer.contains_key(w.as_str()) || again.contains_key(w.as_str()) {
                     continue;
                 }
@@ -446,8 +447,10 @@ impl Index {
                     );
                     hit
                 };
-                for e in cpart.ents.iter().filter(|e| wanted(e) && l.dead[e.rd as usize / 64] >> (e.rd % 64) & 1 == 0) {
-                    let w = cpart.word(&e);
+                let view = cpart.rd_to_lex.startup_view();
+                let entries = cpart.ents.startup(view.mapping());
+                for e in entries.iter().filter(|e| wanted(e) && l.dead[e.rd as usize / 64] >> (e.rd % 64) & 1 == 0) {
+                    let w = lex.word_by_wix(e.wix);
                     if let (Some(mine), false) = (again.get(w.as_str()), found.contains(w.as_str())) {
                         found.insert(w.clone());
                         let c = self.digit_word(Hit(e, false));

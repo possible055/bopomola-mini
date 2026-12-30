@@ -292,6 +292,7 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
     let mut onednn_isas: Vec<Option<String>> = vec![None];
     let mut profile = "chat".to_string();
     let mut pred = "off".to_string();
+    let mut shuangpin = false;
     let mut warmup_opt: Option<usize> = None;
     let mut runs_opt: Option<usize> = None;
     let mut out_dir = PathBuf::from("build/bench-results");
@@ -312,6 +313,7 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
             "--dll" => dll_path = Some(PathBuf::from(val()?)),
             "--cache-dir" => cache_dir = Some(PathBuf::from(val()?)),
             "--dataset" => datasets.push(val()?),
+            "--shuangpin" => shuangpin = true,
             "--sentences" => sentences_opt = Some(parse_sentences(&val()?)?),
             "--rerank" => rerank = val()?,
             "--base-exe" => base_exe = Some(PathBuf::from(val()?)),
@@ -338,8 +340,8 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
         }
     }
 
-    if !upstream_exes.is_empty() && pred != "off" {
-        return Err("--upstream-exe measures without prediction; use --pred off".into());
+    if !upstream_exes.is_empty() && pred != "off" && !(shuangpin && pred == "on") {
+        return Err("--upstream-exe supports --pred off or --shuangpin --pred on".into());
     }
 
     let (def_runs, def_sentences, def_m_list, all_isas) = match suite.as_str() {
@@ -498,6 +500,9 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
                 let dll = dll_path.to_string_lossy();
                 let cache = int8_cache.to_string_lossy();
                 let mut args = vec!["replay".to_string()];
+                if shuangpin {
+                    args.push("--shuangpin".into());
+                }
                 let common = [
                     ("--data", &*data),
                     ("--dll", &*dll),
@@ -603,6 +608,9 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
                         let out_file = runs_dir.join(format!("{tag}.json"));
                         let out = out_file.to_string_lossy();
                         let mut args = vec!["--stepped".to_string()];
+                        if shuangpin {
+                            args.extend(["--shuangpin".into(), "--pred".into(), pred.clone()]);
+                        }
                         let options = [
                             ("--data", root.as_ref()),
                             ("--dataset", ds.as_str()),

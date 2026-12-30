@@ -11,6 +11,7 @@ use crate::tsf::com_identity_key;
 use crate::ui::candidate as cand;
 use bopomola_protocol::Out;
 use windows::Win32::UI::TextServices::ITfCompositionSink;
+use windows::Win32::UI::WindowsAndMessaging::GetInputState;
 use windows_core::IUnknownImpl;
 
 /// What one asynchronous edit session of the poll timer sees of TSF and the pipe (`poll::Port`).
@@ -179,18 +180,38 @@ impl TextService_Impl {
         };
         if let (Some(req), Some(c)) = (req, comp) {
             let expected_ui_gen = self.presentation.borrow().generation();
+            let previous_snapshot = self.poller.borrow().last_snapshot();
             let svc = self.to_object();
             let asked = doc::request(&c.ctx, self.tid.get(), doc::ASYNC_WRITE, move |ec| {
                 svc.poll_session(ec, req, expected_ui_gen);
                 Ok(())
             });
-            if asked.is_err()
-                && let Ok(mut p) = self.poller.try_borrow_mut()
-            {
-                p.refused();
+            if asked.is_err() {
+                if let Ok(mut p) = self.poller.try_borrow_mut() {
+                    p.refused();
+                }
+            } else if self.poller.borrow().last_snapshot() != previous_snapshot {
+                self.present_polled_row(expected_ui_gen);
             }
         }
         self.poll_sync();
+    }
+
+    // TF_ES_ASYNCDONTCARE can finish inside RequestEditSession. Only draw after it returns.
+    fn present_polled_row(&self, generation: u64) {
+        if self.active.get()
+            && !self.thread_unfocused.get()
+            && self.null_focus_since_ms.get().is_none()
+            && self.timers.is_armed(timers::TimerKind::Present)
+            && self.presentation.try_borrow().is_ok_and(|pr| {
+                pr.pending_replacement(generation).is_some_and(|show| show.selected.is_none())
+            })
+            // SAFETY: Query only this UI thread. Leave queued input ahead of the timer.
+            && !unsafe { GetInputState() }.as_bool()
+        {
+            self.kill_present_timer();
+            self.flush_presentation();
+        }
     }
 
     pub(in crate::com::service) fn pending_key_session(&self, ec: u32, req: poll::Req, expected_ui_gen: u64) {

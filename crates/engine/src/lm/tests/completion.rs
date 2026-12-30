@@ -701,6 +701,30 @@ fn flypy_candidate_window_spans_colloquial_word_length_when_colloq_is_on() {
 }
 
 #[test]
+fn first_body_recall_keeps_secondary_readings_and_layer_words_but_not_unrelated_homographs() {
+    let lex = Lexicon::parse("ㄏㄤˊ 行 -1\nㄒㄧㄥˊ 行 -3\nㄏㄤˊ-ㄌㄧㄝˋ 行列 -2\nㄒㄧㄥˊ-ㄉㄨㄥˋ 行動 -2\n").unwrap();
+    let pack = "ㄒㄧㄥˊ-ㄓㄨㄤˋ\t形狀\t-2\tacg\n";
+    let lex = Arc::new(lex.with_layer(pack).unwrap());
+    let lm = Lm::parse(&super::fixtures::lm_bytes(
+        &["<s>", "</s>", "形狀", "行", "行列", "行動"],
+        &[0, 0, 3, 5, 5, 3],
+        &[(0, 10, &[(2, 1), (3, 3), (4, 4), (5, 2)])],
+    ))
+    .unwrap();
+    let capped = CappedLexicon::with_packs(lex, pack, pack, &lm, None).unwrap();
+    let idx = capped.predict_index(&lm);
+    let ctx = lm.plain_ctx(lm.context_of("<s>"));
+    let tl = capped.base().toneless();
+    let mut hits = Vec::new();
+    idx.for_matching_successors(1..=2, tl, &[tl.body_id("ㄒㄧㄥ").unwrap()], &ctx, |id, count, hit| {
+        assert_eq!(idx.reading_names(hit)[0], "ㄒㄧㄥˊ");
+        hits.push((id, count));
+    });
+    hits.sort_unstable();
+    assert_eq!(hits, [(2, 1), (3, 3), (5, 2)]);
+}
+
+#[test]
 fn flypy_completions_finds_trailing_match_beyond_256_prefixes() {
     let ms = crate::flypy::ShuangpinScheme::builtin_microsoft();
     let mut lines = String::new();

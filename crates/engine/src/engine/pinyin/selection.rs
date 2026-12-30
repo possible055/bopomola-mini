@@ -202,10 +202,7 @@ impl Engine {
                 crate::pinyin::zhuyin::to_zhuyin(p).is_some() || crate::pinyin::abbr::abbr_symbols(p).is_some()
             };
             let is_tail = |p: &str| is_syl(p) || inv.iter().any(|s| s.starts_with(p));
-            let cut_end = match crate::pinyin::segment::segmentations_tail(&st.letters, &is_syl, &is_tail, 1)
-                .into_iter()
-                .next()
-            {
+            let cut_end = match crate::pinyin::segment::first_cut(&st.letters, &is_syl, &is_tail) {
                 Some(pieces) => pieces
                     .last()
                     .filter(|last| !is_syl(last))

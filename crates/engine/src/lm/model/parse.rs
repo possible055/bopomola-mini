@@ -1,4 +1,4 @@
-use super::{IdxTab, Lm, LmFences, LmLayout, LmV2Layout, MAGIC_V1, MAGIC_V2, TriSlot};
+use super::{IdxTab, Lm, LmFences, LmLayout, LmV2Fences, LmV2Layout, MAGIC_V1, MAGIC_V2, TriSlot};
 use crate::lm::{LmError, le_f64, le_u32, le_u64};
 use crate::lmidx::{self, LmIdxError};
 use crate::storage::backing::StagedBytes;
@@ -476,6 +476,23 @@ impl Lm {
             if seen != c || pt != not || pc != noc || ph != nhb {
                 return Err(LmError::Format);
             }
+            let fences = matches!(raw, StagedBytes::Staged { .. }).then(|| {
+                let index = |off, n| Fence::new(off, 4, n, |i| le_u32(b, off + 4 * i));
+                let offset = |i| vocab_off + le_u32(b, voff_off + 4 * i) as usize;
+                let words = (2..v).filter_map(|i| {
+                    let (start, end) = (offset(i), offset(i + 1));
+                    // Long keys stay on disk; the wider search interval is still sorted.
+                    (end - start <= 256).then(|| (i as u32, start, &b[start..end]))
+                });
+                Box::new(LmV2Fences {
+                    vocab: StrFence::new(words),
+                    edges: Fence::new(edges_off, 4, e, |j| le_u32(b, edges_off + 4 * j) & 0x00ff_ffff),
+                    uni_ov: index(uni_ov_idx_off, nou),
+                    tot_ov: index(tot_ov_idx_off, not),
+                    cnt_ov: index(cnt_ov_idx_off, noc),
+                    hi_idx: index(hi_idx_off, nhb),
+                })
+            });
             let layout = LmV2Layout {
                 voff_off,
                 vocab_off,
@@ -496,6 +513,7 @@ impl Lm {
                 hi_idx_off,
                 hi_back_off,
                 n_hi_back: nhb,
+                fences,
             };
             (v, c, e, n, eos, d, layout, sha256_hex(b))
         };

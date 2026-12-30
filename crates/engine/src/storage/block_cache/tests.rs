@@ -225,16 +225,25 @@ fn binary_search_u24_u32_u64_straddling_4096_boundaries() {
             for &v in &vals {
                 data.extend_from_slice(&v.to_le_bytes());
             }
+            let packed_off = data.len();
+            for (i, &v) in vals.iter().enumerate() {
+                data.extend_from_slice(&(v | u32::from(255 - i as u8) << 24).to_le_bytes());
+            }
             data.extend_from_slice(&[0xBB; 11]);
             let p = dir.join(format!("u32_{base_off}_{n}.bin"));
             std::fs::write(&p, &data).unwrap();
             let bf = open_block_file(&p);
+            let packed = MappedBytes::Cached(bf.clone());
             for (i, &v) in vals.iter().enumerate() {
                 assert_eq!(bf.binary_search_u32_le(base_off, n, v), Ok(i));
                 assert_eq!(bf.binary_search_u32_le(base_off, n, v - 1), Err(i));
                 assert_eq!(bf.binary_search_u32_le(base_off, n, v + 1), Err(i + 1));
+                assert_eq!(packed.binary_search_low24(packed_off, n, v), Ok((i, 255 - i as u8)));
+                assert_eq!(packed.binary_search_low24(packed_off, n, v - 1), Err(i));
+                assert_eq!(packed.binary_search_low24(packed_off, n, v + 1), Err(i + 1));
             }
             assert_eq!(bf.binary_search_u32_le(base_off, n, 0), Err(0));
+            assert_eq!(packed.binary_search_low24(packed_off, n, u32::MAX), Err(n));
         }
     }
 

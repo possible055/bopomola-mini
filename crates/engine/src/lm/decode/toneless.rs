@@ -328,19 +328,31 @@ fn decode_segment_toneless_impl<'a>(
         }
     }
 
+    struct Extension<'h, 'w> {
+        score: f64,
+        parent: &'h TonelessHyp<'w>,
+        word: (DecodedWord<'w>, Option<WordAt>, Arc<[String]>),
+        last: Option<u32>,
+    }
+
     enum TCandSlot {
         One(usize),
         Many(Vec<usize>),
     }
     impl TCandSlot {
         #[inline]
-        fn find(&self, cand: &[TonelessHyp<'_>], tri_on: bool, start: &str, before: &str, word: &str) -> Option<usize> {
+        fn find(
+            &self,
+            cand: &[Extension<'_, '_>],
+            tri_on: bool,
+            start: &str,
+            before: &str,
+            word: &str,
+        ) -> Option<usize> {
             let matches = |q: usize| {
-                let ws = &cand[q].words;
-                let w_last = ws.last().map_or("", |x| (x.0).0.as_str());
-                let w_before =
-                    if tri_on { if ws.len() >= 2 { (ws[ws.len() - 2].0).0.as_str() } else { start } } else { "" };
-                w_before == before && w_last == word
+                let ext = &cand[q];
+                let w_before = if tri_on { ext.parent.words.last().map_or(start, |w| (w.0).0.as_str()) } else { "" };
+                w_before == before && (ext.word.0).0.as_str() == word
             };
             match self {
                 Self::One(q) => matches(*q).then_some(*q),
@@ -359,7 +371,7 @@ fn decode_segment_toneless_impl<'a>(
     let mut scratch = String::new();
     for i in (reuse_k + 1)..=n {
         let mut col_lookahead: u8 = 0;
-        let mut cand: Vec<TonelessHyp<'a>> = Vec::new();
+        let mut cand: Vec<Extension<'_, 'a>> = Vec::new();
         let mut idx: HashMap<String, TCandSlot> = HashMap::new();
         for l in 1..=max_l.min(i) {
             if hyps[i - l].is_empty() {
@@ -386,6 +398,7 @@ fn decode_segment_toneless_impl<'a>(
                 let p = item.pos;
                 let dl = if demote && p.is_some() { lex.deltas_in(&item.range) } else { &[] };
                 let (wid, pb0) = (lex.model_id_at(lm, p, &item.word), pow10(item.lp0));
+                let mut base_term = lm.beam_term(cfg, wid, item.lp0, pb0);
                 let (in_word, first) = recur.map_or((0, None), |r| (r.hits(&item.word), item.word.chars().next()));
                 let delta = item.demoted(dl) + item.pen;
                 let delta = match (boost, p) {
@@ -492,16 +505,17 @@ fn decode_segment_toneless_impl<'a>(
                         continue;
                     }
 
-                    let prob = if was_boosted {
-                        lm.prob_learned(h.ctx, wid, pb)
+                    let term = if was_boosted {
+                        lm.decode_word_term(lam, lm.prob_learned(h.ctx, wid, pb), lp)
+                    } else if lp == item.lp0 {
+                        base_term(h.prev, h.tri, h.ctx)
                     } else {
-                        lm.prob_tri(cfg, h.tri, h.ctx, wid, pb)
+                        lm.decode_word_term(lam, lm.prob_tri(cfg, h.tri, h.ctx, wid, pb), lp)
                     };
-                    let term = lm.decode_word_term(lam, prob, lp);
                     if let Some(m) = sinit_mark.as_mut()
                         && lp > item.lp0
                     {
-                        m.1 = term - lm.decode_word_term(lam, lm.prob_tri(cfg, h.tri, h.ctx, wid, pb0), item.lp0);
+                        m.1 = term - base_term(h.prev, h.tri, h.ctx);
                     }
                     let delta = match (recur, first, h.surface.chars().next_back()) {
                         (Some(r), Some(f), Some(last_ch)) => {
@@ -521,30 +535,24 @@ fn decode_segment_toneless_impl<'a>(
                         Some(q) if sc.partial_cmp(&cand[q].score) != Some(std::cmp::Ordering::Greater) => {}
                         found => {
                             let arc = r_arc.get_or_insert_with(|| Arc::<[String]>::from(item.r_span.as_slice()));
-                            let mut words = h.words.clone();
-                            words.push((
-                                (item.word.clone(), lp, delta, l, item.sound, sinit_mark, false),
-                                at,
-                                Arc::clone(arc),
-                            ));
-                            let surface = scratch.clone();
                             if found.is_none() {
                                 let q = cand.len();
                                 match idx.get_mut(scratch.as_str()) {
                                     Some(slot) => slot.push(q),
                                     None => {
-                                        idx.insert(surface.clone(), TCandSlot::One(q));
+                                        idx.insert(scratch.clone(), TCandSlot::One(q));
                                     }
                                 }
                             }
-                            let nh = TonelessHyp {
+                            let nh = Extension {
                                 score: sc,
-                                surface,
-                                words,
-                                prev: h.last,
+                                parent: h,
+                                word: (
+                                    (item.word.clone(), lp, delta, l, item.sound, sinit_mark, false),
+                                    at,
+                                    Arc::clone(arc),
+                                ),
                                 last: wid,
-                                ctx: lm.ctx_of(None),
-                                tri: None,
                             };
                             match found {
                                 Some(q) => cand[q] = nh,
@@ -556,24 +564,24 @@ fn decode_segment_toneless_impl<'a>(
             }
         }
         for &(_, han, r_span) in mixed.iter().flat_map(|m| m.0).filter(|e| e.0 == i) {
-            let Some(s) =
-                cand.iter().filter(|h| h.words.first().is_some_and(|w| !w.0.6)).map(|h| h.score).max_by(f64::total_cmp)
+            let Some(s) = cand
+                .iter()
+                .filter(|h| !h.parent.words.first().unwrap_or(&h.word).0.6)
+                .map(|h| h.score)
+                .max_by(f64::total_cmp)
             else {
                 continue;
             };
             let sc = s + mixed.map_or(0.0, |m| m.1);
-            let nh = TonelessHyp {
+            let nh = Extension {
                 score: sc,
-                surface: han.to_string(),
-                words: vec![(
+                parent: &hyps[0][0],
+                word: (
                     (crate::WordBuf::Borrowed(han), sc, 0.0, i, false, None, true),
                     None,
                     Arc::<[String]>::from(r_span),
-                )],
-                prev: start_id,
+                ),
                 last: lex.model_id(lm, han),
-                ctx: lm.ctx_of(None),
-                tri: None,
             };
             let before = if tri_on { start } else { "" };
             match idx.get(han).and_then(|s| s.find(&cand, tri_on, start, before, han)) {
@@ -591,12 +599,26 @@ fn decode_segment_toneless_impl<'a>(
                 }
             }
         }
-        cand.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
-        cand.truncate(beam);
-        for h in &mut cand {
-            h.ctx = lm.ctx_of(h.last);
-            h.tri = lm.tri_of(cfg, h.prev, h.last, &mut memo);
-        }
+        let cand: Vec<_> = super::beam_indices(&cand, beam, |e| e.score)
+            .into_iter()
+            .map(|i| {
+                let ext = &cand[i];
+                let mut words = Vec::with_capacity(ext.parent.words.len() + 1);
+                words.extend_from_slice(&ext.parent.words);
+                let surface = [ext.parent.surface.as_str(), ext.word.0.0.as_str()].concat();
+                words.push(ext.word.clone());
+                let prev = ext.parent.last;
+                TonelessHyp {
+                    score: ext.score,
+                    surface,
+                    words,
+                    prev,
+                    last: ext.last,
+                    ctx: lm.ctx_of(ext.last),
+                    tri: lm.tri_of(cfg, prev, ext.last, &mut memo),
+                }
+            })
+            .collect();
         if tcache_open && let Some((cache, _, _)) = toneless_cache.as_mut() {
             let all_kept = cand.iter().all(|h| h.words.iter().all(|(_, at, _)| at.is_some()));
             if all_kept {

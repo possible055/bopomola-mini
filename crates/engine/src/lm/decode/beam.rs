@@ -209,19 +209,34 @@ pub(super) fn decode_segment_impl<'a>(
             cache.after = cur_after.map(str::to_string);
         }
     }
+    struct Extension<'h, 'w> {
+        score: f64,
+        parent: &'h Hyp<'w>,
+        word: DecodedWord<'w>,
+        pos: Option<usize>,
+        reading: Option<usize>,
+        last: Option<u32>,
+        boosted: bool,
+    }
+
     enum CandSlot {
         One(usize),
         Many(Vec<usize>),
     }
     impl CandSlot {
         #[inline]
-        fn find(&self, cand: &[Hyp<'_>], tri_on: bool, start: &str, before: &str, word: &str) -> Option<usize> {
+        fn find(
+            &self,
+            cand: &[Extension<'_, '_>],
+            tri_on: bool,
+            start: &str,
+            before: &str,
+            word: &str,
+        ) -> Option<usize> {
             let matches = |q: usize| {
-                let ws = &cand[q].words;
-                let w_last = ws.last().map_or("", |x| x.0.as_str());
-                let w_before =
-                    if tri_on { if ws.len() >= 2 { ws[ws.len() - 2].0.as_str() } else { start } } else { "" };
-                w_before == before && w_last == word
+                let ext = &cand[q];
+                let w_before = if tri_on { ext.parent.words.last().map_or(start, |w| w.0.as_str()) } else { "" };
+                w_before == before && ext.word.0.as_str() == word
             };
             match self {
                 Self::One(q) => matches(*q).then_some(*q),
@@ -239,7 +254,7 @@ pub(super) fn decode_segment_impl<'a>(
     let mut scratch = String::new();
     for i in (reuse_k + 1)..=n {
         let mut col_lookahead: u8 = 0;
-        let mut cand: Vec<Hyp<'a>> = Vec::new();
+        let mut cand: Vec<Extension<'_, 'a>> = Vec::new();
         // One path per (surface, before, last word): keyed by `surface` so lookups probe with `&str` (zero String alloc).
         let mut idx: HashMap<String, CandSlot> = HashMap::new();
         // Exact beam-th best score among distinct slots currently in `cand`: any score strictly `< floor` cannot enter top `beam`.
@@ -397,6 +412,7 @@ pub(super) fn decode_segment_impl<'a>(
                     let raised = lift.is_some_and(|x| x.2);
                     let lp0 = lift.filter(|x| x.2).map_or(lp0, |x| x.1);
                     let (wid, pb0) = (lex.model_id_at(lm, p, &word), pow10(lp0));
+                    let mut base_term = lm.beam_term(cfg, wid, lp0, pb0);
                     // Context recurrence (docs/spec/decoder.md §4.6): the pairs inside the word, once per word.
                     let (in_word, first) = recur.map_or((0, None), |r| (r.hits(&word), word.chars().next()));
                     // The tolerance penalty rides in the delta (subtracted from the word's term, kept in the path), so that
@@ -458,18 +474,19 @@ pub(super) fn decode_segment_impl<'a>(
                         }
                         // docs/spec/decoder.md §3.3 (the learned-boost exception): a boosted entry skips the Kneser-Ney substitution (its boosted pb would be replaced
                         // by N'/sum(N') and the boost would shrink to the (1 - lam) * lp part); every other entry is scored as before.
-                        let prob = if was_boosted {
-                            lm.prob_learned(h.ctx, wid, pb)
+                        let term = if was_boosted {
+                            lm.decode_word_term(lam, lm.prob_learned(h.ctx, wid, pb), lp)
+                        } else if lp == lp0 {
+                            base_term(h.prev, h.tri, h.ctx)
                         } else {
-                            lm.prob_tri(cfg, h.tri, h.ctx, wid, pb)
+                            lm.decode_word_term(lam, lm.prob_tri(cfg, h.tri, h.ctx, wid, pb), lp)
                         };
-                        let term = lm.decode_word_term(lam, prob, lp);
                         // A lifted word: what the lift added to its term, against the same word unlifted (lp0 and the probability from its pb), the
                         // only thing that separates the path's score from its `Sinit::Off` score.
                         if let Some(m) = sinit_mark.as_mut()
                             && lp > lp0
                         {
-                            m.1 = term - lm.decode_word_term(lam, lm.prob_tri(cfg, h.tri, h.ctx, wid, pb0), lp0);
+                            m.1 = term - base_term(h.prev, h.tri, h.ctx);
                         }
                         // The reading term (R1) rides on every path of every `Sinit` mode, a lifted word included (`was_boosted` is set only by a learned boost):
                         // it is the same in the lifted and the unlifted score, so the marker's gain above is the whole difference.
@@ -495,23 +512,6 @@ pub(super) fn decode_segment_impl<'a>(
                         match found {
                             Some(q) if sc.partial_cmp(&cand[q].score) != Some(std::cmp::Ordering::Greater) => {}
                             found => {
-                                let mut words = h.words.clone();
-                                words.push((word.clone(), lp, delta, l, src.sound, sinit_mark, false));
-                                let word_pos = if zcache_open {
-                                    let mut wp = h.word_pos.clone();
-                                    wp.push(p);
-                                    wp
-                                } else {
-                                    Vec::new()
-                                };
-                                let word_readings = if let Some(r_idx) = src.reading_idx {
-                                    let mut wr = h.word_readings.clone();
-                                    wr.push(r_idx);
-                                    wr
-                                } else {
-                                    Vec::new()
-                                };
-                                let surface = scratch.clone();
                                 let slot_idx = match found {
                                     Some(q) => q,
                                     None => {
@@ -519,22 +519,19 @@ pub(super) fn decode_segment_impl<'a>(
                                         match idx.get_mut(scratch.as_str()) {
                                             Some(slot) => slot.push(q),
                                             None => {
-                                                idx.insert(surface.clone(), CandSlot::One(q));
+                                                idx.insert(scratch.clone(), CandSlot::One(q));
                                             }
                                         }
                                         q
                                     }
                                 };
-                                let nh = Hyp {
+                                let nh = Extension {
                                     score: sc,
-                                    surface,
-                                    words,
-                                    word_pos,
-                                    word_readings,
-                                    prev: h.last,
+                                    parent: h,
+                                    word: (word.clone(), lp, delta, l, src.sound, sinit_mark, false),
+                                    pos: p,
+                                    reading: src.reading_idx,
                                     last: wid,
-                                    ctx: lm.ctx_of(None),
-                                    tri: None,
                                     boosted: h.boosted || was_boosted,
                                 };
                                 match found {
@@ -571,20 +568,22 @@ pub(super) fn decode_segment_impl<'a>(
         // as the last word (unknown to the model unless it is one model word) and the start word before it. It has the merge key of the same word reached
         // the ordinary way and, scoring higher, takes its place.
         for &(_, han) in mixed.iter().flat_map(|m| m.0).filter(|e| e.0 == i) {
-            let Some(s) = cand.iter().filter(|h| !h.words[0].6).map(|h| h.score).max_by(f64::total_cmp) else {
+            let Some(s) = cand
+                .iter()
+                .filter(|h| !h.parent.words.first().unwrap_or(&h.word).6)
+                .map(|h| h.score)
+                .max_by(f64::total_cmp)
+            else {
                 continue;
             };
             let sc = s + mixed.map_or(0.0, |m| m.1);
-            let nh = Hyp {
+            let nh = Extension {
                 score: sc,
-                surface: han.to_string(),
-                words: vec![(crate::WordBuf::Borrowed(han), sc, 0.0, i, false, None, true)],
-                word_pos: Vec::new(),
-                word_readings: Vec::new(),
-                prev: start_id,
+                parent: &hyps[0][0],
+                word: (crate::WordBuf::Borrowed(han), sc, 0.0, i, false, None, true),
+                pos: None,
+                reading: None,
                 last: lex.model_id(lm, han),
-                ctx: lm.ctx_of(None),
-                tri: None,
                 boosted: false,
             };
             match idx.get(han).and_then(|s| s.find(&cand, tri_on, start, if tri_on { start } else { "" }, han)) {
@@ -592,12 +591,41 @@ pub(super) fn decode_segment_impl<'a>(
                 None => cand.push(nh),
             }
         }
-        cand.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
-        cand.truncate(beam);
-        for h in &mut cand {
-            h.ctx = lm.ctx_of(h.last);
-            h.tri = lm.tri_of(cfg, h.prev, h.last, &mut memo);
-        }
+        let cand: Vec<_> = super::beam_indices(&cand, beam, |e| e.score)
+            .into_iter()
+            .map(|i| {
+                let ext = &cand[i];
+                let parent = ext.parent;
+                let mut words = Vec::with_capacity(parent.words.len() + 1);
+                words.extend_from_slice(&parent.words);
+                let surface = [parent.surface.as_str(), ext.word.0.as_str()].concat();
+                words.push(ext.word.clone());
+                let mut word_pos = Vec::new();
+                if zcache_open {
+                    word_pos.reserve_exact(parent.word_pos.len() + 1);
+                    word_pos.extend_from_slice(&parent.word_pos);
+                    word_pos.push(ext.pos);
+                }
+                let mut word_readings = Vec::new();
+                if let Some(reading) = ext.reading {
+                    word_readings.reserve_exact(parent.word_readings.len() + 1);
+                    word_readings.extend_from_slice(&parent.word_readings);
+                    word_readings.push(reading);
+                }
+                Hyp {
+                    score: ext.score,
+                    surface,
+                    words,
+                    word_pos,
+                    word_readings,
+                    prev: parent.last,
+                    last: ext.last,
+                    ctx: lm.ctx_of(ext.last),
+                    tri: lm.tri_of(cfg, parent.last, ext.last, &mut memo),
+                    boosted: ext.boosted,
+                }
+            })
+            .collect();
         if zcache_open && let Some((cache, _)) = zhuyin_cache.as_mut() {
             let all_trackable = cand.iter().all(|h| h.word_pos.len() == h.words.len());
             if all_trackable {

@@ -29,8 +29,14 @@ fn failed<E>(what: &str) -> impl FnOnce(E) -> String {
     move |_| format!("{what} failed")
 }
 
-/// The settings of upstream's Windows host on a new installation, with prediction off as in the Mini cells.
-fn load_engine(root: &Path, profile: Profile, mode: AssetMode, layout: Layout, legacy: bool) -> Result<Engine, String> {
+fn load_engine(
+    root: &Path,
+    profile: Profile,
+    mode: AssetMode,
+    layout: Layout,
+    legacy: bool,
+    prediction: bool,
+) -> Result<Engine, String> {
     let data = root.join("data");
     let packs = data.join("packs");
     let mut e =
@@ -57,7 +63,7 @@ fn load_engine(root: &Path, profile: Profile, mode: AssetMode, layout: Layout, l
     e.set_candidate_forward(false).map_err(failed("set_candidate_forward"))?;
     e.set_rerank(true).map_err(failed("set_rerank"))?;
     e.set_rerank_level(RerankLevel::Standard).map_err(failed("set_rerank_level"))?;
-    e.set_prediction(false).map_err(failed("set_prediction"))?;
+    e.set_prediction(prediction).map_err(failed("set_prediction"))?;
     e.set_candidate_vertical(true).map_err(failed("set_candidate_vertical"))?;
     e.set_fuzzy(0).map_err(failed("set_fuzzy"))?;
     e.set_tone3(true).map_err(failed("set_tone3"))?;
@@ -113,6 +119,7 @@ fn commit_row(
     row: &Row,
     layout: bopomola_engine::engine::Layout,
     each: bool,
+    prediction: bool,
     timed: Option<(&mut Timings, usize)>,
 ) -> Result<String, String> {
     let mut sink = Sink { timed, commit: String::new() };
@@ -127,9 +134,22 @@ fn commit_row(
         if each || event == last {
             sink.rerank(eng, event)?;
         }
+        if prediction && let Some(job) = eng.take_pred_job() {
+            let start = Instant::now();
+            let result = job.run();
+            if let Some((timings, row)) = &mut sink.timed {
+                timings.pred_us.push(start.elapsed().as_micros() as u64);
+                timings.pred_at.push((*row, event, result.model_scored()));
+            }
+            if let Some(output) = eng.apply_pred_job(result).map_err(failed("apply_pred_job"))?
+                && sink.timed.is_none()
+            {
+                sink.commit.push_str(&output.commit);
+            }
+        }
     }
-    let pinyin = layout == bopomola_engine::engine::Layout::Pinyin;
-    sink.key(eng, Key::new(if pinyin { KeyKind::Space } else { KeyKind::Enter }))?;
+    let zhuyin = layout == bopomola_engine::engine::Layout::Standard;
+    sink.key(eng, Key::new(if zhuyin { KeyKind::Enter } else { KeyKind::Space }))?;
     Ok(sink.commit)
 }
 
@@ -147,6 +167,8 @@ fn run() -> Result<(), String> {
     let mut runs = 3usize;
     let mut out = None;
     let mut stepped = false;
+    let mut shuangpin = false;
+    let mut pred = "off".to_string();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut it = args.iter();
@@ -155,6 +177,8 @@ fn run() -> Result<(), String> {
         match arg.as_str() {
             "--data" => root = val()?.into(),
             "--dataset" => dataset = val()?.into(),
+            "--shuangpin" => shuangpin = true,
+            "--pred" => pred = val()?,
             "--variants" => variants = Some(PathBuf::from(val()?)),
             "--sentences" => {
                 sentences = match val()?.as_str() {
@@ -194,8 +218,19 @@ fn run() -> Result<(), String> {
     }
 
     let script = Script::load(&dataset, sentences)?;
+    let script = if shuangpin { script.into_shuangpin()? } else { script };
     let pinyin = script.layout == bopomola_engine::engine::Layout::Pinyin;
-    let layout = if pinyin { Layout::Pinyin } else { Layout::Standard };
+    let (layout, layout_name) = match script.layout {
+        bopomola_engine::engine::Layout::Pinyin => (Layout::Pinyin, "pinyin"),
+        bopomola_engine::engine::Layout::Flypy => (Layout::Flypy, "shuangpin"),
+        bopomola_engine::engine::Layout::Standard => (Layout::Standard, "zhuyin"),
+        _ => return Err("unsupported benchmark layout".into()),
+    };
+    let prediction = match pred.as_str() {
+        "off" => false,
+        "on" if shuangpin => true,
+        _ => return Err("upstream supports --pred off or --shuangpin --pred on".into()),
+    };
     let data_version = std::fs::read_to_string(root.join("version.txt")).map_err(failed("read version.txt"))?;
     let data_version = data_version.trim();
     let legacy = match data_version {
@@ -217,20 +252,20 @@ fn run() -> Result<(), String> {
     let applied = configure_process(&host, affinity, 1)?;
 
     let start = Instant::now();
-    let mut eng = load_engine(&root, engine_profile, mode, layout, legacy)?;
+    let mut eng = load_engine(&root, engine_profile, mode, layout, legacy, prediction)?;
     let load_ms = start.elapsed().as_secs_f64() * 1e3;
     let after_load = sample_mem();
     for _ in 0..warmup {
         for row in &script.rows {
-            commit_row(&mut eng, row, script.layout, each, None)?;
+            commit_row(&mut eng, row, script.layout, each, prediction, None)?;
         }
     }
     let passes = measure_passes(runs, stepped, |pass| {
         script.rows.iter().enumerate().try_for_each(|(index, row)| {
-            commit_row(&mut eng, row, script.layout, each, Some((&mut *pass, index))).map(drop)
+            commit_row(&mut eng, row, script.layout, each, prediction, Some((&mut *pass, index))).map(drop)
         })
     })?;
-    let memory = Memory::sample(after_load, || eng.trim_memory());
+    let memory = Memory::sample(after_load, || eng.trim_memory())?;
     drop(eng);
     wait_for_turn(stepped)?;
 
@@ -247,10 +282,10 @@ fn run() -> Result<(), String> {
     } else {
         None
     };
-    let mut eng = load_engine(&root, engine_profile, mode, layout, legacy)?;
+    let mut eng = load_engine(&root, engine_profile, mode, layout, legacy, prediction)?;
     let mut scores = Scores::new(lenient.as_ref());
     for row in &script.rows {
-        let mut text = commit_row(&mut eng, row, script.layout, each, None)?;
+        let mut text = commit_row(&mut eng, row, script.layout, each, prediction, None)?;
         if let Some(converter) = &converter {
             text = converter.convert(&text);
         }
@@ -279,7 +314,7 @@ fn run() -> Result<(), String> {
         "scalar"
     };
     let config = JsonObj::new()
-        .str("layout", if pinyin { "pinyin" } else { "zhuyin" })
+        .str("layout", layout_name)
         .str("script", if pinyin { "zh-Hans" } else { "zh-Hant" })
         .str("learning", "off")
         .str("engine", &label)
@@ -291,7 +326,7 @@ fn run() -> Result<(), String> {
         .str("asset_mode", &asset_mode)
         .str("profile", &profile)
         .str("packs", "default")
-        .str("pred", "off")
+        .str("pred", &pred)
         .str("rerank_mode", if each { "each" } else { "final" })
         .bool("interleaved", stepped)
         .obj("affinity", applied.to_json())
@@ -304,7 +339,12 @@ fn run() -> Result<(), String> {
         .obj("host", host.to_json())
         .obj("artifacts", artifacts)
         .obj("config", config)
-        .obj("metrics", metrics_json(load_ms, &passes, &memory))
+        .obj(
+            "metrics",
+            metrics_json(load_ms, &passes, &memory)
+                .f64("engine_ready_ms", load_ms)
+                .obj("mem_engine_ready", after_load.to_json()),
+        )
         .obj("accuracy", scores.into_json())
         .obj("correctness", JsonObj::new().str("status", "not compared"))
         .finish();

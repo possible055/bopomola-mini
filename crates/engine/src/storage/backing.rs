@@ -284,6 +284,22 @@ impl MappedBytes {
     }
 
     #[inline]
+    pub(crate) fn binary_search_low24(&self, base_off: usize, n: usize, target: u32) -> Result<(usize, u8), usize> {
+        const MASK: u32 = 0x00ff_ffff;
+        if let Some(bytes) = self.bytes() {
+            let rows = bytes
+                .get(base_off..)
+                .and_then(|s| s.as_chunks::<4>().0.get(..n))
+                .unwrap_or_else(|| panic!("{IO_PANIC_MSG}"));
+            return rows.binary_search_by_key(&target, |&c| u32::from_le_bytes(c) & MASK).map(|i| (i, rows[i][3]));
+        }
+        self.block_file()
+            .unwrap()
+            .binary_search_u32_masked::<MASK>(base_off, n, target)
+            .map(|(i, word)| (i, (word >> 24) as u8))
+    }
+
+    #[inline]
     pub(crate) fn binary_search_u64_le(&self, base_off: usize, n: usize, target: u64) -> Result<usize, usize> {
         if let Some(v) = self.bytes() {
             let bytes = n.checked_mul(8).unwrap_or_else(|| panic!("{IO_PANIC_MSG}"));

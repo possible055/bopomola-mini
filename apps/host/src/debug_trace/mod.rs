@@ -94,6 +94,7 @@ pub struct PollTraceEvent<'a> {
     pub acked: u64,
     pub start_ts_us: u64,
     pub dur_us: u64,
+    pub lock_wait_us: u64,
     pub apply_us: u64,
     pub result: &'a str,
     pub applied_kind: &'a str,
@@ -394,6 +395,9 @@ impl DebugTracer {
         o.u64("ctx", e.ctx);
         o.u64("acked", e.acked);
         o.u64("dur_us", e.dur_us);
+        if bopomola_protocol::ids::BENCH_BUILD {
+            o.u64("lock_wait_us", e.lock_wait_us);
+        }
         o.u64("apply_us", e.apply_us);
         o.str("result", e.result);
         o.str("applied_kind", e.applied_kind);
@@ -401,6 +405,17 @@ impl DebugTracer {
         o.bool("pred_pending", e.pred_pending);
         o.u64("preedit_utf16", e.preedit_utf16 as u64);
         o.u64("cand_count", e.cand_count as u64);
+        self.emit(o.finish());
+    }
+
+    pub fn record_bench_warmup(&self, token: u64, outcome: &'static str, rows: usize) {
+        if !bopomola_protocol::ids::BENCH_BUILD || !self.is_enabled() {
+            return;
+        }
+        let mut o = self.base_event("bench_warmup", self.now_us(), "rerank");
+        o.u64("token", token);
+        o.str("outcome", outcome);
+        o.u64("rows", rows as u64);
         self.emit(o.finish());
     }
 
@@ -544,7 +559,7 @@ fn write_stretch(o: &mut JsonObj, st: &StretchTrace) {
         o.f64_arr("ll", ll);
     }
     if let Some(tl) = &st.tinylm
-        && tl.forward_calls > 0
+        && (tl.forward_calls > 0 || (bopomola_protocol::ids::BENCH_BUILD && tl.cached_prefix_hit_rows > 0))
     {
         o.obj("tinylm", |to| write_tinylm(to, tl));
     }

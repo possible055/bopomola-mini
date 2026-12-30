@@ -196,26 +196,26 @@ impl<'a> Successors<'a> {
 
     #[inline]
     pub fn binary_search(&self, key: &u32) -> Result<usize, usize> {
-        if !self.low24 {
-            return self.raw.binary_search_u32_le(self.off, self.len, *key);
+        if self.low24 {
+            self.raw.binary_search_low24(self.off, self.len, *key).map(|(i, _)| i)
+        } else {
+            self.raw.binary_search_u32_le(self.off, self.len, *key)
         }
-        let mut lo = 0;
-        let mut hi = self.len;
-        while lo < hi {
-            let m = lo + (hi - lo) / 2;
-            if (self.raw.read_u32_le(self.off + 4 * m) & 0x00ff_ffff) < *key {
-                lo = m + 1;
-            } else {
-                hi = m;
-            }
-        }
-        if lo < self.len && (self.raw.read_u32_le(self.off + 4 * lo) & 0x00ff_ffff) == *key { Ok(lo) } else { Err(lo) }
     }
 
     #[inline]
     pub fn iter(&self) -> impl Iterator<Item = u32> + '_ {
         U32ChunkIter::new(self.raw, self.off, self.len).map(move |x| if self.low24 { x & 0x00ff_ffff } else { x })
     }
+}
+
+pub(in crate::lm) struct LmV2Fences {
+    pub(in crate::lm) vocab: StrFence,
+    pub(in crate::lm) edges: Fence,
+    uni_ov: Fence,
+    tot_ov: Fence,
+    cnt_ov: Fence,
+    pub(in crate::lm) hi_idx: Fence,
 }
 
 pub(in crate::lm) struct LmV2Layout {
@@ -238,6 +238,7 @@ pub(in crate::lm) struct LmV2Layout {
     pub(in crate::lm) hi_idx_off: usize,
     pub(in crate::lm) hi_back_off: usize,
     pub(in crate::lm) n_hi_back: usize,
+    pub(in crate::lm) fences: Option<Box<LmV2Fences>>,
 }
 
 impl LmV2Layout {
@@ -250,12 +251,20 @@ impl LmV2Layout {
         (self.vocab_off + start, self.vocab_off + end)
     }
 
-    fn resolve_u64(raw: &MappedBytes, i: usize, low: usize, index: usize, values: usize, len: usize) -> u64 {
+    fn resolve_u64(
+        raw: &MappedBytes,
+        i: usize,
+        low: usize,
+        index: usize,
+        values: usize,
+        len: usize,
+        fence: Option<&Fence>,
+    ) -> u64 {
         let byte = raw.read_u8(low + i);
         if byte < 255 {
             return byte as u64;
         }
-        let pos = raw.find_u32(index, 0..len, i as u32, None).unwrap_or_else(|| io_panic());
+        let pos = raw.find_u32(index, 0..len, i as u32, fence).unwrap_or_else(|| io_panic());
         let value = raw.read_u64_le(values + 8 * pos);
         if value < 255 {
             io_panic();
@@ -264,31 +273,73 @@ impl LmV2Layout {
     }
 
     pub(in crate::lm) fn uni(&self, raw: &MappedBytes, i: usize) -> u64 {
-        Self::resolve_u64(raw, i, self.uni_low_off, self.uni_ov_idx_off, self.uni_ov_val_off, self.n_ov_uni)
+        Self::resolve_u64(
+            raw,
+            i,
+            self.uni_low_off,
+            self.uni_ov_idx_off,
+            self.uni_ov_val_off,
+            self.n_ov_uni,
+            self.fences.as_ref().map(|f| &f.uni_ov),
+        )
     }
 
     pub(in crate::lm) fn total(&self, raw: &MappedBytes, i: usize) -> u64 {
-        let total =
-            Self::resolve_u64(raw, i, self.tot_low_off, self.tot_ov_idx_off, self.tot_ov_val_off, self.n_ov_tot);
+        let total = Self::resolve_u64(
+            raw,
+            i,
+            self.tot_low_off,
+            self.tot_ov_idx_off,
+            self.tot_ov_val_off,
+            self.n_ov_tot,
+            self.fences.as_ref().map(|f| &f.tot_ov),
+        );
         if total == 0 {
             io_panic();
         }
         total
     }
 
-    pub(in crate::lm) fn count(&self, raw: &MappedBytes, j: usize, low: u8) -> u32 {
+    fn count_pos(&self, raw: &MappedBytes, j: usize) -> usize {
+        let fence = self.fences.as_ref().map(|f| &f.cnt_ov);
+        raw.find_u32(self.cnt_ov_idx_off, 0..self.n_ov_cnt, j as u32, fence).unwrap_or_else(|| io_panic())
+    }
+
+    #[inline]
+    fn resolve_count(low: u8, overflow: impl FnOnce() -> u32) -> u32 {
         if low == 0 {
             io_panic();
         }
         if low < 255 {
             return low as u32;
         }
-        let pos = raw.find_u32(self.cnt_ov_idx_off, 0..self.n_ov_cnt, j as u32, None).unwrap_or_else(|| io_panic());
-        let count = raw.read_u32_le(self.cnt_ov_val_off + 4 * pos);
+        let count = overflow();
         if count < 255 {
             io_panic();
         }
         count
+    }
+
+    pub(in crate::lm) fn count(&self, raw: &MappedBytes, j: usize, low: u8) -> u32 {
+        Self::resolve_count(low, || raw.read_u32_le(self.cnt_ov_val_off + 4 * self.count_pos(raw, j)))
+    }
+
+    /// For consecutive edges only: validation paired each 255 marker with one overflow in file order.
+    #[inline]
+    pub(in crate::lm) fn next_count<'a>(
+        &self,
+        raw: &'a MappedBytes,
+        j: usize,
+        low: u8,
+        overflow: &mut Option<U32ChunkIter<'a>>,
+    ) -> u32 {
+        Self::resolve_count(low, || {
+            let counts = overflow.get_or_insert_with(|| {
+                let pos = self.count_pos(raw, j);
+                U32ChunkIter::new(raw, self.cnt_ov_val_off + 4 * pos, self.n_ov_cnt - pos)
+            });
+            counts.next().unwrap_or_else(|| io_panic())
+        })
     }
 }
 

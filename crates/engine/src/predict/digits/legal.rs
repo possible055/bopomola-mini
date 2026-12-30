@@ -1,3 +1,4 @@
+use super::lookup::DigitLookup;
 use crate::language::layout::Layout;
 use crate::learn::is_han;
 use crate::lexicon::binary::digits::{DigitTable, SEC_P_INNER, SEC_W, TONE_CHARS};
@@ -5,10 +6,17 @@ use crate::predict::digits::words::DigitWords;
 use crate::predict::index::Index;
 use crate::predict::{Unit, units_of};
 use std::borrow::Borrow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// A row of the count table whose word the lexicon has no entry of.
-pub(super) const NO_WORD: u32 = u32::MAX;
+const NO_WORD: u32 = u32::MAX;
+
+#[derive(Default)]
+pub(super) struct DigitCounts {
+    pub(super) nd: u64,
+    pub(super) start: u64,
+    prefixes: Vec<u32>,
+}
 
 /// What the digit-context `lp_z` reads of the count table over the index, built once per index and table (`DigitCache`): for the `W` rows, per
 /// prefix, Σ N(D->w) over the words compatible with the prefix (an integer, so its order does not matter); and the `wix` of each `W` and `P`
@@ -17,8 +25,10 @@ pub struct DigitSums {
     /// By prefix number (`Index::pid`).
     pub(super) sum_nd: Box<[u64]>,
     pub(super) p_wix: Box<[u32]>,
+    pub(super) prefix_words: Box<[Box<[u32]>]>,
     pub(super) start_nv: Box<[u64]>,
     pub(super) start_seen: Box<[[f64; 2]]>,
+    pub(super) lookup: DigitLookup,
 }
 
 impl DigitSums {
@@ -26,15 +36,16 @@ impl DigitSums {
         let arena = table.read_arena_direct();
         let wix = |w: &str| words.wix(w).unwrap_or(NO_WORD);
         let mut sum_nd = vec![0u64; idx.n_pids()];
-        let mut pids = Vec::new();
+        let mut counts = HashMap::new();
+        let prefixes = idx.word_prefix_lookup();
         table.for_each_row_with_arena(&arena, SEC_W, |w, cnt| {
             let x = wix(w);
             if x != NO_WORD {
-                pids.clear();
-                idx.word_pids(x, &mut pids);
+                let pids = prefixes(x);
                 for &pid in &pids {
                     sum_nd[pid as usize] += cnt;
                 }
+                counts.insert(x, DigitCounts { nd: cnt, prefixes: pids, ..Default::default() });
             }
         });
         let mut p_wix = Vec::with_capacity(table.v().n(SEC_P_INNER));
@@ -42,17 +53,43 @@ impl DigitSums {
         let mut start_nv = vec![0u64; idx.n_pids()];
         table.for_each_row_with_arena(&arena, SEC_P_INNER, |w, cnt| {
             let x = wix(w);
-            if x != NO_WORD && start.contains(&p_wix.len()) {
-                pids.clear();
-                idx.word_pids(x, &mut pids);
-                for &pid in &pids {
-                    start_nv[pid as usize] += cnt;
+            if x != NO_WORD {
+                let word =
+                    counts.entry(x).or_insert_with(|| DigitCounts { prefixes: prefixes(x), ..Default::default() });
+                if start.contains(&p_wix.len()) {
+                    word.start = cnt;
+                    for &pid in &word.prefixes {
+                        start_nv[pid as usize] += cnt;
+                    }
                 }
             }
             p_wix.push(x);
         });
-        let start_seen = if idx.lpz_fast() { idx.sentence_start_sums(lm) } else { Box::default() };
-        DigitSums { sum_nd: sum_nd.into(), p_wix: p_wix.into(), start_nv: start_nv.into(), start_seen }
+        drop(prefixes);
+        let mut start_row = Vec::new();
+        let start_seen = if idx.lpz_fast() { idx.sentence_start_sums(lm, &mut start_row) } else { Box::default() };
+        let lookup = DigitLookup::build(idx, lm, &counts, &start_row);
+        let mut prefix_words = vec![Vec::new(); idx.n_pids()];
+        for (wix, word) in counts {
+            for pid in word.prefixes {
+                prefix_words[pid as usize].push(wix);
+            }
+        }
+        let prefix_words = prefix_words
+            .into_iter()
+            .map(|mut v| {
+                v.sort_unstable();
+                v.into_boxed_slice()
+            })
+            .collect();
+        DigitSums {
+            sum_nd: sum_nd.into(),
+            p_wix: p_wix.into(),
+            prefix_words,
+            start_nv: start_nv.into(),
+            start_seen,
+            lookup,
+        }
     }
 
     #[cfg(test)]
@@ -60,7 +97,12 @@ impl DigitSums {
         vec![
             ("digits: Σ N(D->w) by prefix", self.sum_nd.len() * 8),
             ("digits: wix of the P rows", self.p_wix.len() * 4),
+            (
+                "digits: words by prefix",
+                size_of_val(&*self.prefix_words) + self.prefix_words.iter().map(|v| size_of_val(&**v)).sum::<usize>(),
+            ),
             ("digits: sentence start", self.start_nv.len() * 8 + self.start_seen.len() * 16),
+            ("digits: reading lookup", self.lookup.bytes()),
         ]
     }
 }

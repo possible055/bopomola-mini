@@ -22,6 +22,7 @@ pub fn segmentations(input: &str, is_syl: &dyn Fn(&str) -> bool, limit: usize) -
 
 /// `segmentations`, where the last piece of the whole input may also be a run that `is_tail` accepts (an unfinished syllable while
 /// typing, docs/spec/pinyin.md §2); every other piece must satisfy `is_syl`. Same order and limits as `segmentations`.
+#[cfg(test)]
 pub fn segmentations_tail(
     input: &str,
     is_syl: &dyn Fn(&str) -> bool,
@@ -34,6 +35,19 @@ pub fn segmentations_tail(
         true
     });
     cuts
+}
+
+pub(crate) fn first_cut<'a>(
+    input: &'a str,
+    is_syl: &dyn Fn(&str) -> bool,
+    is_tail: &dyn Fn(&str) -> bool,
+) -> Option<Vec<&'a str>> {
+    let mut cut = None;
+    visit_segmentations(input, is_syl, is_tail, 1, |pieces| {
+        cut = Some(pieces.to_vec());
+        false
+    });
+    cut
 }
 
 #[derive(Clone, Copy, Default)]

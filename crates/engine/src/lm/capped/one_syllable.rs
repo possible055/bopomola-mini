@@ -47,14 +47,12 @@ impl OneSyllable {
             }
 
             // The first plain row determines the score, but the decoder sees the capped order.
-            let entries;
-            let slice = if range.start < core.len() {
-                entries = core.to_vec_with_map(range.clone(), mapped.as_ref());
-                &entries[..]
+            let entries = if range.start < core.len() {
+                core.to_vec_with_map(range.clone(), mapped.as_ref())
             } else {
-                &capped.layer.ents[range.start - core.len()..range.end - core.len()]
+                range.clone().map(|p| capped.cent(p)).collect()
             };
-            for e in slice {
+            for e in entries {
                 let word = lv.str_at(e.off, e.len);
                 if let Some(c) = only_char(&word) {
                     chars.push((c, ids.len() as u32, scores[&c]));

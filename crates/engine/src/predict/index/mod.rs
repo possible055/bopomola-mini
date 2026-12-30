@@ -9,5 +9,5 @@ mod storage;
 pub(crate) use self::core::Hit;
 pub use self::core::IndexCore;
 pub use layer::Index;
-pub(in crate::predict) use layer::{IndexLayer, Merge, Pos};
+pub(in crate::predict) use layer::{Merge, Pos};
 pub(crate) use storage::{ENT_BYTES, Ent, Ents, EntsView, Prefixes, PrefixesView, SylTables, U32View, U32s, ent_order};

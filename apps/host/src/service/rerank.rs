@@ -120,6 +120,10 @@ impl<Q, D> Slots<Q, D> {
         self.queued.is_some() || self.running == Some(self.token)
     }
 
+    pub fn active_warmup(&self) -> Option<u64> {
+        (self.warmup && self.busy()).then_some(self.token)
+    }
+
     /// Only jobs that produce a result can delay a commit or trigger polling.
     pub fn in_flight(&self, owner: Owner) -> bool {
         self.owner == Some(owner) && !self.warmup && self.busy()

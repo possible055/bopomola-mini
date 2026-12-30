@@ -193,7 +193,7 @@ impl Engine {
         &mut self,
         front: &Frontend,
         norm: &str,
-        ranked: &[(Vec<String>, Vec<Unit>)],
+        ranked: &[(Vec<&str>, Vec<Unit>)],
         cache: &mut PatternDecodeCache,
     ) -> Vec<DecodedPath> {
         let mut pool: Vec<DecodedPath> = Vec::new();
@@ -265,7 +265,7 @@ pub(in crate::engine) fn unfinished_tail_cut(
     is_syl: &dyn Fn(&str) -> bool,
     is_tail: &dyn Fn(&str) -> bool,
 ) -> Option<usize> {
-    match crate::pinyin::segment::segmentations_tail(tail, is_syl, is_tail, 1).into_iter().next() {
+    match crate::pinyin::segment::first_cut(tail, is_syl, is_tail) {
         Some(pieces) => pieces
             .last()
             .filter(|last| !is_syl(last))

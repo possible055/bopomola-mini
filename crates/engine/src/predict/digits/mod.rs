@@ -1,4 +1,5 @@
 mod legal;
+mod lookup;
 mod scorer;
 mod words;
 

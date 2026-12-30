@@ -135,6 +135,13 @@ impl<S> Presentation<S> {
         true
     }
 
+    pub fn pending_replacement(&self, expected_gen: u64) -> Option<&S> {
+        match &self.pending {
+            Some((generation, RowAction::Replace(show))) if *generation == expected_gen => show.as_ref(),
+            _ => None,
+        }
+    }
+
     /// Takes the queued deferred presentation on the UI timer tick iff its generation is still current.
     pub fn take_due(&mut self) -> Option<RowAction<S>> {
         let (g, action) = self.pending.take()?;
@@ -233,6 +240,10 @@ pub struct Poller {
 }
 
 impl Poller {
+    pub fn last_snapshot(&self) -> u64 {
+        self.acked
+    }
+
     /// The timer should be running.
     pub fn armed(&self) -> bool {
         self.armed || self.pending_key_until_ms.is_some()

@@ -192,21 +192,9 @@ impl<'a> FlypyCompEnv<'a> {
             return;
         }
         let pctx = self.lm.plain_ctx(self.cur_ctx);
-        let leaf_mask =
-            allowed_bodies.and_then(|bodies| self.idx.first_body_leaf_mask(bodies, |s| self.tl.syl_body(s)));
         let mut single_hits: Vec<(f64, u32, crate::predict::Hit)> = Vec::new();
         let mut multi_hits: Vec<(f64, u32, crate::predict::Hit)> = Vec::new();
-        let mut push_hit = |wid: u32, k: u32| {
-            let Some(hit) = self.idx.best_wid_entry_matching(
-                wid,
-                min_len,
-                max_len,
-                |s| self.tl.syl_body(s),
-                allowed_bodies,
-                leaf_mask.as_ref(),
-            ) else {
-                return;
-            };
+        let push_hit = |wid: u32, k: u32, hit| {
             let sc = pctx.word_kept(self.scoring, wid, k, self.idx.hlp(hit));
             if self.idx.hwlen(hit) == 1 {
                 if single_cap > 0 {
@@ -216,22 +204,30 @@ impl<'a> FlypyCompEnv<'a> {
                 multi_hits.push((sc, wid, hit));
             }
         };
-        if allowed_bodies.is_none() {
-            const PREFILTER_CAP: usize = 512;
-            let mut seen_top: Vec<(u32, u32)> = pctx.seen().filter(|&(wid, _)| wid >= 2).collect();
-            if seen_top.len() > PREFILTER_CAP {
-                seen_top.select_nth_unstable_by(PREFILTER_CAP - 1, |a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-                seen_top.truncate(PREFILTER_CAP);
-            }
-            for (wid, k) in seen_top {
-                push_hit(wid, k);
-            }
+        if let Some(bodies) = allowed_bodies {
+            self.idx.for_matching_successors(min_len..=max_len, self.tl, bodies, &pctx, push_hit);
         } else {
-            for (wid, k) in pctx.seen() {
-                if wid >= 2 {
-                    push_hit(wid, k);
+            const PREFILTER_CAP: usize = 512;
+            let mut seen_top = Vec::with_capacity(PREFILTER_CAP * 2);
+            let rank = |a: &(u32, u32), b: &(u32, u32)| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0));
+            let mut floor = 0;
+            for (wid, count) in pctx.seen() {
+                if wid < 2 || count <= floor {
+                    continue;
+                }
+                seen_top.push((wid, count));
+                if seen_top.len() == PREFILTER_CAP * 2 {
+                    let (_, last, _) = seen_top.select_nth_unstable_by(PREFILTER_CAP - 1, rank);
+                    // Equal counts later in the row lose the tie on the ascending word id.
+                    floor = last.1;
+                    seen_top.truncate(PREFILTER_CAP);
                 }
             }
+            if seen_top.len() > PREFILTER_CAP {
+                seen_top.select_nth_unstable_by(PREFILTER_CAP - 1, rank);
+                seen_top.truncate(PREFILTER_CAP);
+            }
+            self.idx.for_matching_entries(min_len..=max_len, self.tl, None, seen_top, push_hit);
         }
         top_k_sorted(&mut single_hits, single_cap, cmp_bg_hit);
         top_k_sorted(&mut multi_hits, multi_cap, cmp_bg_hit);
@@ -252,25 +248,11 @@ impl<'a> FlypyCompEnv<'a> {
         if self.scfg0.hist_key == crate::learn::SENTINEL || self.env0.ctx.idx.is_none() {
             return;
         }
-        let leaf_mask = self.idx.first_body_leaf_mask(first_bodies, |s| self.tl.syl_body(s));
         let pctx = self.lm.plain_ctx(self.env0.ctx);
         let mut ctx_hits: Vec<(f64, u32, crate::predict::Hit)> = Vec::new();
-        for (wid, k) in pctx.seen() {
-            if wid < 2 {
-                continue;
-            }
-            let Some(hit) = self.idx.best_wid_entry_matching(
-                wid,
-                2,
-                self.base.max_len,
-                |s| self.tl.syl_body(s),
-                Some(first_bodies),
-                leaf_mask.as_ref(),
-            ) else {
-                continue;
-            };
+        self.idx.for_matching_successors(2..=self.base.max_len, self.tl, first_bodies, &pctx, |wid, k, hit| {
             ctx_hits.push((pctx.word_kept(self.scoring, wid, k, self.idx.hlp(hit)), wid, hit));
-        }
+        });
         top_k_sorted(&mut ctx_hits, 16, cmp_bg_hit);
         for (_, _, hit) in ctx_hits {
             let w_next = self.idx.hword(hit);

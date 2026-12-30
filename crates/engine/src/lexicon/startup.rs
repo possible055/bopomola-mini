@@ -1,5 +1,5 @@
 use super::{
-    Core, Ent, KeyIds, Lexicon, Reading, WordBuf, be64_prefix, bit, key_at, key_hash, le32, le64, reading_at, search,
+    Core, Ent, KeyIds, Lexicon, Reading, WordBuf, be64_prefix, bit, key_at, le32, le64, reading_at, search,
     search_range,
 };
 use std::collections::HashSet;
@@ -303,8 +303,7 @@ impl<'a> LexStartupView<'a> {
             self.core.key_of(&self.core.reading(r))
         } else {
             let l = self.lex.layer.as_ref().expect("a layer reading");
-            let rd = &l.readings[r - nr];
-            KeyIds::Slice(&l.key_pool[rd.key_off as usize..(rd.key_off + rd.key_len) as usize])
+            l.key_of(r - nr)
         }
     }
     #[inline]
@@ -357,17 +356,7 @@ impl<'a> LexStartupView<'a> {
         if let Some(r) = self.core.find(ids) {
             return Some(r);
         }
-        let l = self.lex.layer.as_ref()?;
-        let h = key_hash(ids);
-        if l.filter[h / 64] >> (h % 64) & 1 == 0 {
-            return None;
-        }
-        l.readings
-            .binary_search_by(|r| {
-                KeyIds::Slice(&l.key_pool[r.key_off as usize..(r.key_off + r.key_len) as usize]).cmp_ids(ids)
-            })
-            .ok()
-            .map(|i| c.n_readings() + i)
+        self.lex.layer.as_ref()?.find(ids).map(|i| c.n_readings() + i)
     }
     #[inline]
     pub(crate) fn winner(&self, w: &str) -> Option<usize> {

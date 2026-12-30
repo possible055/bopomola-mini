@@ -274,6 +274,7 @@ impl InputService {
     }
 
     pub fn trim_memory(&self, low_memory: bool) -> bool {
+        let activity = self.activity.seq();
         let trace_on = self.tracer.is_enabled();
         let res_before = trace_on.then(sample_process_resources);
         let start_ts_us = if trace_on { self.tracer.now_us() } else { 0 };
@@ -288,6 +289,9 @@ impl InputService {
                 return false;
             }
             slot.engine.trim_memory();
+        }
+        if self.activity.seq() == activity && bopomola_winutil::trim_process_heap().is_err() {
+            crate::startup::report_failure(6, "MemoryTrim", "HeapOptimizeFailed");
         }
         if let (Some(t), Some(before)) = (t0, res_before) {
             let dur_us = t.elapsed().as_micros() as u64;
@@ -731,7 +735,9 @@ impl InputService {
         let start_ts_us = if trace_on { self.tracer.now_us() } else { 0 };
         let t0 = trace_on.then(Instant::now);
         let cfg_gen = self.config.read().unwrap_or_else(PoisonError::into_inner).config_gen;
+        let t_lock = (bopomola_protocol::ids::BENCH_BUILD && trace_on).then(Instant::now);
         let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        let lock_wait_us = t_lock.map_or(0, |t| t.elapsed().as_micros() as u64);
         if slot.owner != Some(me) {
             return Polled { config_gen: cfg_gen, pending: false, pred_pending: false, what: PollResult::Idle };
         }
@@ -756,6 +762,7 @@ impl InputService {
                         acked,
                         start_ts_us,
                         t0,
+                        lock_wait_us,
                         0,
                         "snapshot_resend",
                         "none",
@@ -803,6 +810,7 @@ impl InputService {
                                 acked,
                                 start_ts_us,
                                 t0,
+                                lock_wait_us,
                                 apply_us,
                                 "snapshot",
                                 applied_kind,
@@ -844,6 +852,7 @@ impl InputService {
                 acked,
                 start_ts_us,
                 t0,
+                lock_wait_us,
                 apply_us,
                 res_str,
                 applied_kind,

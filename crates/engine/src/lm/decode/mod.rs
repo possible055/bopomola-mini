@@ -29,6 +29,17 @@ use crate::lm::{CappedLexicon, Ctx, Lm, Scoring};
 use crate::trigram::TriCtx;
 use crate::user_words::{User, UserWords};
 
+fn beam_indices<T>(candidates: &[T], limit: usize, score: impl Fn(&T) -> f64) -> Vec<usize> {
+    if limit == 0 {
+        return Vec::new();
+    }
+    let mut order: Vec<_> = (0..candidates.len()).collect();
+    top_k_sorted(&mut order, limit, |&i, &j| {
+        score(&candidates[j]).partial_cmp(&score(&candidates[i])).unwrap_or(std::cmp::Ordering::Equal).then(i.cmp(&j))
+    });
+    order
+}
+
 /// How a decoded segment ends: the sentence end, or the transition into a fixed word on its right.
 #[derive(Clone, Copy)]
 pub enum End<'a> {

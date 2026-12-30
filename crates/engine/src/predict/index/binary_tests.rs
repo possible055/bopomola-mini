@@ -226,7 +226,7 @@ impl Parts {
 /// shared word lookup; without and with a pack layer over the core (the layer's tables are built from the core's).
 fn queries(t: &Toy, capped: CappedCore) {
     let capped = Arc::new(capped);
-    for layer in [None, Some("ㄅㄚ-ㄇㄚ\t八馬\t-2\tacg\nㄆㄧㄚ\t啪\t-5\tacg\nㄇㄚ\t碼\t-3\tacg\n")] {
+    for layer in [None, Some(QUERY_LAYER)] {
         let lex = match layer {
             None => t.base.clone(),
             Some(text) => Arc::new(t.base.with_layer(text).unwrap()),
@@ -255,6 +255,54 @@ fn queries(t: &Toy, capped: CappedCore) {
             let _ = compat_words(idx, &units);
         }
         let _ = idx.digit_words_shared(&["八", "媽", "打", "啪"].into_iter().collect());
+    }
+}
+
+const QUERY_LAYER: &str = "ㄅㄚ-ㄇㄚ\t八馬\t-2\tacg\nㄆㄧㄚ\t啪\t-5\tacg\nㄇㄚ\t碼\t-3\tacg\n";
+
+fn digit_scores(t: &Toy, capped: &Arc<CappedCore>) {
+    use crate::predict::digits::{DigitSums, DigitTable, PlainReuse, Scorer};
+
+    let table =
+        DigitTable::parse("T\t100\nN\t10\nC\t1\t4\nW\t八\t3\nW\t大\t2\nQ\t<s>\t4\nP\t<s>\t媽\t2\nQ\t媽\t5\nP\t媽\t打\t2\nP\t媽\t八馬\t1\n")
+            .unwrap();
+    for layer in [None, Some(QUERY_LAYER)] {
+        let lex = match layer {
+            None => t.base.clone(),
+            Some(text) => Arc::new(t.base.with_layer(text).unwrap()),
+        };
+        let cl = CappedLexicon::layered(lex, capped.clone(), &t.lm, None).unwrap();
+        let idx = cl.predict_index(&t.lm);
+        let words = idx.digit_words_shared(&table.all_words());
+        let sums = DigitSums::build(&table, idx, &words, &t.lm);
+        let legal = cl.legal(&t.lm);
+        let sc = Scorer {
+            table: &table,
+            lm: &t.lm,
+            idx,
+            legal: &legal,
+            sums: &sums,
+            cfg: t.lm.scoring(crate::lm::Profile::Chat),
+        };
+        let mut reuse = PlainReuse::default();
+        for keys in
+            ["ㄅ", "ㄅㄚ", "ㄅㄚ ", "ㄉㄚ ", "ㄉㄚˇ", "ㄇㄚ ", "ㄇㄚ˙"].into_iter().chain(layer.map(|_| "ㄆㄧㄚ "))
+        {
+            let units = units_of(keys);
+            if !units[0].done {
+                let p = &units[0].chars;
+                let found = sc.split_find("<s>", false, p, Some(&mut reuse));
+                let reference = sc.split_find("<s>", false, p, None);
+                assert_eq!(sc.split_total(found).to_bits(), sc.split_total(reference).to_bits());
+            }
+            for c in ["<s>", "媽"] {
+                for digit in [false, true] {
+                    let got = sc.lp_z(c, digit, &units);
+                    let want = sc.lp_z_whole(c, digit, &units);
+                    assert!((got - want).abs() <= 1e-9);
+                }
+            }
+        }
     }
 }
 
@@ -304,8 +352,9 @@ fn the_small_index_round_trips_and_a_mapped_file_reads_like_the_built_one() {
     let reference =
         CappedLexicon::layered(t.base.clone(), Arc::new(capped_of(&t.base, &t.dir, &t.lm)), &t.lm, None).unwrap();
     let reference = reference.predict_index(&t.lm);
-    let mapped =
-        CappedLexicon::layered(t.base.clone(), Arc::new(t.load(t.image.clone()).unwrap()), &t.lm, None).unwrap();
+    let core = Arc::new(t.load(t.image.clone()).unwrap());
+    digit_scores(&t, &core);
+    let mapped = CappedLexicon::layered(t.base.clone(), core, &t.lm, None).unwrap();
     let mapped = mapped.predict_index(&t.lm);
     for keys in ["ㄅ", "ㄅㄚ ", "ㄅㄚ ㄇ", "ㄇㄚ˙", "ㄉㄚˇ", "ㄉㄚˇㄅ", "ㄅㄇ"] {
         let units = units_of(keys);

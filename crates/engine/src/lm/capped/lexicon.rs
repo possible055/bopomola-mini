@@ -11,10 +11,44 @@ use crate::lm::Lm;
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
-/// The capped entries of the lexicon's layer, laid out like `Lexicon::layer_ents` (each reading re-sorted by the capped score).
+#[derive(Default)]
+struct Changes<T> {
+    /// For each block of 64 entries, the changed slots and the first value they occupy.
+    blocks: Vec<(u64, usize)>,
+    values: Vec<T>,
+}
+
+impl<T: Copy + Eq> Changes<T> {
+    fn between(base: &[crate::Ent], capped: &[crate::Ent], field: impl Fn(&crate::Ent) -> T) -> Self {
+        let mut blocks = Vec::with_capacity(base.len().div_ceil(64));
+        let mut values = Vec::new();
+        for (plain, sorted) in base.chunks(64).zip(capped.chunks(64)) {
+            let start = values.len();
+            let mut mask = 0;
+            for (i, (a, b)) in plain.iter().zip(sorted).enumerate() {
+                if field(a) != field(b) {
+                    mask |= 1 << i;
+                    values.push(field(b));
+                }
+            }
+            blocks.push((mask, start));
+        }
+        values.shrink_to_fit();
+        Self { blocks, values }
+    }
+
+    #[inline]
+    fn get(&self, i: usize, original: T) -> T {
+        let (mask, start) = self.blocks[i / 64];
+        let slot = 1 << (i % 64);
+        if mask & slot == 0 { original } else { self.values[start + (mask & (slot - 1)).count_ones() as usize] }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct CappedLayer {
-    pub(super) ents: Vec<crate::Ent>,
+    scores: Changes<u64>,
+    words: Changes<(u32, u32)>,
     /// `(entry position in the lexicon's numbering, delta)`, sorted.
     pub(super) deltas: Vec<(usize, f64)>,
     /// One bit per layer entry (the index into `Lexicon::layer_ents`): its word is in the capping overlay / its score is not main's capped score.
@@ -22,6 +56,15 @@ pub(super) struct CappedLayer {
     pub(super) pack_bits: Vec<u64>,
     /// One bit per layer entry: its word is in a generated overlay row (the unseen ceiling; empty without one).
     pub(super) ceil_bits: Vec<u64>,
+}
+
+impl CappedLayer {
+    #[inline]
+    fn entry(&self, base: &Lexicon, i: usize) -> crate::Ent {
+        let e = base.layer_ents()[i];
+        let (off, len) = self.words.get(i, (e.off, e.len));
+        crate::Ent { off, len, score: f64::from_bits(self.scores.get(i, e.score.to_bits())) }
+    }
 }
 
 /// The lexicon as decoding sees it: same readings and string pool as the original (shared), with the
@@ -302,11 +345,10 @@ impl CappedLexicon {
         lm: &Lm,
         demote: Option<&Demote>,
     ) -> Option<CappedLexicon> {
-        let src = base.layer_ents().1;
         let class = |i: usize, w: &str| {
             let (row_word, f) = base.layer_cap_class(i, w);
             WordFlags {
-                overlay: row_word || (src[i] != u32::MAX && bit(&core.overlay_bits, src[i] as usize)),
+                overlay: row_word || base.layer_source(i).is_some_and(|p| bit(&core.overlay_bits, p)),
                 pack: f & crate::ROW_EXEMPT != 0,
                 forced: f & crate::ROW_FORCED != 0,
                 generated: false,
@@ -327,19 +369,18 @@ impl CappedLexicon {
         lm: &Lm,
         demote: Option<&Demote>,
     ) -> Option<CappedLexicon> {
-        let src = base.layer_ents().1;
         let words: HashSet<&str> = capping_words(layer_text).collect();
         let pack: HashSet<&str> = col(pack_rows, 1).collect();
         let forced = forced_words(pack_rows);
         let generated: HashSet<&str> =
             if core.unseen_ceil.is_some() { generated_words(layer_text) } else { HashSet::new() };
         let class = |i: usize, w: &str| {
-            let copy = src[i] != u32::MAX;
+            let src = base.layer_source(i);
             WordFlags {
-                overlay: (copy && bit(&core.overlay_bits, src[i] as usize)) || words.contains(w),
+                overlay: src.is_some_and(|p| bit(&core.overlay_bits, p)) || words.contains(w),
                 pack: pack.contains(w),
                 forced: forced.contains(w),
-                generated: (copy && !core.ceil_bits.is_empty() && bit(&core.ceil_bits, src[i] as usize))
+                generated: src.is_some_and(|p| !core.ceil_bits.is_empty() && bit(&core.ceil_bits, p))
                     || generated.contains(w),
             }
         };
@@ -387,7 +428,8 @@ impl CappedLexicon {
         );
         let lv = base.startup_view();
         let n = lv.core_ents();
-        let mut ents = base.layer_ents().0.to_vec();
+        let plain = base.layer_ents();
+        let mut ents = plain.to_vec();
         let mut bits = PartBits::new(ents.len(), has_pack, core.unseen_ceil.is_some());
         let readings: Vec<usize> = base.layer_readings().collect();
         let mut packs = cap_part(
@@ -413,8 +455,17 @@ impl CappedLexicon {
             }
             None => Vec::new(),
         };
+        let scores = Changes::between(plain, &ents, |e| e.score.to_bits());
+        let words = Changes::between(plain, &ents, |e| (e.off, e.len));
         Some((
-            CappedLayer { ents, deltas, overlay_bits: bits.overlay, pack_bits: bits.pack, ceil_bits: bits.ceil },
+            CappedLayer {
+                scores,
+                words,
+                deltas,
+                overlay_bits: bits.overlay,
+                pack_bits: bits.pack,
+                ceil_bits: bits.ceil,
+            },
             packs,
         ))
     }
@@ -470,7 +521,7 @@ impl CappedLexicon {
     #[inline]
     pub(in crate::lm) fn cent(&self, p: usize) -> crate::Ent {
         let n = self.core.ents.len();
-        if p < n { self.core.ents.get(p) } else { self.layer.ents[p - n] }
+        if p < n { self.core.ents.get(p) } else { self.layer.entry(&self.base, p - n) }
     }
 
     /// Top capped entry score of reading `r` (0.0 if empty).
@@ -502,14 +553,23 @@ impl CappedLexicon {
 
     /// `best_lp_delta` with the colloquial rows of `key` too when `colloq` (the switch on; docs/spec/decoder.md §8.7).
     pub fn best_lp_delta_with(&self, key: &[String], word: &str, colloq: bool) -> Option<(f64, f64)> {
+        self.best_entry_with(key, word, colloq).map(|(_, lp, delta)| (lp, delta))
+    }
+
+    pub(in crate::lm) fn best_entry_with(&self, key: &[String], word: &str, colloq: bool) -> Option<(usize, f64, f64)> {
         let main = self.base.find(&self.base.ids(key)).map(|r| self.base.range(r));
-        let mut best: Option<(f64, f64)> = None;
-        for range in main.into_iter().chain(self.base.colloq_range(key).filter(|_| colloq)) {
-            let dl = self.deltas_in(&range);
-            for p in range {
+        let other = if colloq { self.base.colloq_range(key) } else { None };
+        let mut best = None;
+        for range in main.into_iter().chain(other) {
+            for p in range.clone() {
                 let e = self.cent(p);
-                if self.word_of(&e) == word && best.is_none_or(|(b, _)| e.score > b) {
-                    best = Some((e.score, dl.iter().find(|&&(q, _)| q == p).map_or(0.0, |x| x.1)));
+                if best.is_some_and(|(_, score, _)| e.score <= score) {
+                    break;
+                }
+                if self.word_of(&e) == word {
+                    let delta = self.deltas_in(&range).iter().find(|&&(q, _)| q == p).map_or(0.0, |x| x.1);
+                    best = Some((p, e.score, delta));
+                    break;
                 }
             }
         }
@@ -598,7 +658,7 @@ pub(super) fn main_list_with_view(
         _ => (&core.overlay_bits, &core.pack_bits, &core.ceil_bits, 0),
     };
     // The file-score entry at a position of the part: the layer's own list, or the core's image, one entry at a time.
-    let file = |p: usize| if in_layer { base.lex().layer_ents().0[p] } else { base.core_ent(p) };
+    let file = |p: usize| if in_layer { base.lex().layer_ents()[p] } else { base.core_ent(p) };
     let range = range.start - shift..range.end - shift;
     // The bits are set per position; the capped entries permute positions only within a reading, so `range` covers the same bits.
     let mut list: Vec<crate::Ent> = if !pack_bits.is_empty() && range.clone().any(|p| bit(pack_bits, p)) {
@@ -624,7 +684,7 @@ pub(super) fn main_list_with_view(
         l
     } else {
         match layer {
-            Some(l) if in_layer => l.ents[range].to_vec(),
+            Some(l) if in_layer => range.map(|p| l.entry(base.lex(), p)).collect(),
             _ => core.ents.to_vec_with_map(range, ce_tmp),
         }
     };

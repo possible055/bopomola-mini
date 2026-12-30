@@ -1,6 +1,7 @@
 use super::index::*;
 use crate::lm::tests::lm_bytes;
 use crate::lm::{Lm, LmError};
+use crate::storage::backing::AssetMode;
 use crate::storage::sha256::sha256;
 use crate::{le32, le64};
 use std::path::Path;
@@ -343,7 +344,8 @@ fn dense_model_matches_sparse_scores_and_rejects_invalid_embedded_tables() {
             [0, split, 1, 0]
         );
     }
-    for lm in [Lm::parse(&dense).unwrap(), mapped] {
+    let whole = Lm::load_opts_mode(&path, false, false, &[], AssetMode::SpeedFirst).unwrap();
+    for lm in [Lm::parse(&dense).unwrap(), mapped, whole] {
         assert_eq!(lm.identity(), reference.identity());
         let startup = lm.startup_view();
         for word in words.into_iter().chain(["missing"]) {
@@ -360,7 +362,7 @@ fn dense_model_matches_sparse_scores_and_rejects_invalid_embedded_tables() {
             for next in words {
                 let id = reference.word_id(next).unwrap();
                 let found = pred.find_succ(&lm, id);
-                assert_eq!(found, expected.binary_search(&id).ok());
+                assert_eq!(found.map(|(i, _)| i), expected.binary_search(&id).ok());
                 assert_eq!(successors.binary_search(&id), expected.binary_search(&id));
                 assert_eq!(lm.prob(word, next, 0.2).to_bits(), reference.prob(word, next, 0.2).to_bits());
                 assert_eq!(
@@ -381,5 +383,78 @@ fn dense_model_matches_sparse_scores_and_rejects_invalid_embedded_tables() {
         assert_eq!(Lm::parse(&invalid).err(), Some(LmError::Format), "byte {i}");
     }
     assert_eq!(Lm::parse(&dense[..dense.len() - 1]).err(), Some(LmError::Format));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn dense_model_searches_each_successor_run_and_streams_counts_across_pages() {
+    const N: u32 = 2048;
+    let words: Vec<_> = (2..N + 2).map(|i| format!("{i:04}")).collect();
+    let mut dense = b"SJLM0002".to_vec();
+    dense.extend([N + 2, N, (N - 1) * 16 + N, 0].into_iter().flat_map(u32::to_le_bytes));
+    dense.extend([10_000_000u64, 4].into_iter().flat_map(u64::to_le_bytes));
+    dense.extend(0.75f64.to_le_bytes());
+    dense.extend([7 + 4 * N, N, N, N - 1 + N / 2, N].into_iter().flat_map(u32::to_le_bytes));
+    dense.resize(96, 0);
+    dense.extend([0, 3].into_iter().chain((0..=N).map(|i| 7 + 4 * i)).flat_map(u32::to_le_bytes));
+    dense.extend(b"<s></s>");
+    dense.extend(words.concat().as_bytes());
+    dense.extend([0, 0]);
+    dense.extend([255; N as usize]);
+    dense.extend((2..N + 2).flat_map(u32::to_le_bytes));
+    dense.extend((2..N + 2).flat_map(|i| (1000 + i as u64).to_le_bytes()));
+    let last = (N - 1) * 16;
+    dense.extend([0, 0].into_iter().chain((0..N).map(|i| 16 * i)).chain([last + N]).flat_map(u32::to_le_bytes));
+    dense.extend([0, 0]);
+    dense.extend([255; N as usize]);
+    dense.extend((2..N + 2).flat_map(u32::to_le_bytes));
+    let totals = (2..N + 1).map(|i| 1000 + i as u64).chain([3_000_000]);
+    dense.extend(totals.clone().flat_map(u64::to_le_bytes));
+    let edges = (0..N - 1)
+        .flat_map(|i| (2..18).map(move |w| (w, if w == 2 { 300 + i } else { 1 })))
+        .chain((2..N + 2).map(|w| (w, if w % 2 == 0 { 300 + w } else { 1 })));
+    dense.extend(edges.clone().flat_map(|(w, k)| (w | k.min(255) << 24).to_le_bytes()));
+    let overflows = edges.clone().enumerate().filter(|(_, (_, k))| *k >= 255);
+    dense.extend(overflows.clone().flat_map(|(i, _)| (i as u32).to_le_bytes()));
+    dense.extend(overflows.flat_map(|(_, (_, k))| k.to_le_bytes()));
+    dense.extend((2..N + 2).flat_map(u32::to_le_bytes));
+    let mut edges = edges;
+    for (i, total) in totals.enumerate() {
+        let degree = if i == N as usize - 1 { N } else { 16 };
+        let kept: f64 = edges.by_ref().take(degree as usize).map(|(_, k)| k as f64 - 0.75).sum();
+        dense.extend((1.0 - kept / total as f64).to_le_bytes());
+    }
+    let dir = scratch("dense-pages");
+    let path = dir.join("bigram.sjlm");
+    std::fs::write(&path, &dense).unwrap();
+    for mode in [AssetMode::MemoryFirst, AssetMode::SpeedFirst] {
+        let lm = Lm::load_opts_mode(&path, false, false, &[], mode).unwrap();
+        for (i, word) in words.iter().enumerate() {
+            assert_eq!(lm.word_id(word), Some(i as u32 + 2));
+            assert_eq!(lm.count(word), 1002 + i as u64);
+        }
+        assert_eq!(lm.word_id("1024a"), None);
+        for (i, word) in words[..words.len() - 1].iter().enumerate() {
+            let total = 1002.0 + i as f64;
+            assert_eq!(lm.prob(word, "0002", 0.0), (299.25 + i as f64) / total);
+            assert_eq!(lm.prob(word, "0018", 1.0), 1.0 - (303.0 + i as f64) / total);
+        }
+        let word = words.last().unwrap();
+        let ctx = lm.context_of(word);
+        let pred = lm.pred_ctx(word);
+        let plain = lm.plain_ctx(ctx);
+        assert_eq!(
+            plain.seen_in(&[(3, 5), (1023, 1026), (2048, 2055)]).collect::<Vec<_>>(),
+            [(3, 1), (4, 304), (1023, 1), (1024, 1324), (1025, 1), (2048, 2348), (2049, 1)]
+        );
+        let mut seen = plain.seen();
+        for w in 2..N + 2 {
+            let count = if w % 2 == 0 { 300 + w } else { 1 };
+            assert_eq!(seen.next(), Some((w, count)));
+            assert_eq!(pred.find_succ(&lm, w), Some(((w - 2) as usize, count)));
+            assert_eq!(lm.find_successor(ctx, w), Some(((last + w - 2) as usize, count)));
+        }
+        assert_eq!(seen.next(), None);
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -719,7 +719,10 @@ impl Engine {
         };
         capped.set_word_boost(self.word_boost_on, self.word_boost_value);
         // Built now, not at the first key: the index takes hundreds of ms (docs/spec/prediction.md §3.1).
-        capped.predict_index(&lm);
+        let idx = capped.predict_index(&lm);
+        if self.layout == Layout::Flypy {
+            idx.prepare_successors();
+        }
         let capped = capped.with_one_syllable(&lm);
         self.lm = Some(LmState { lm, capped: Arc::new(capped) });
         self.clear_decode_caches();
@@ -729,15 +732,11 @@ impl Engine {
         self.en_cache();
         // Built now, not at the first digit key (a table loaded and a model: the legal tails and the word readings). An engine without `shared` is
         // there to share its parts (`Assets`) and is dropped with its own copy, so it builds them only if a digit key asks.
-        if shared.is_some() {
+        if shared.is_some() && self.layout == Layout::Standard {
             self.digit_env();
         }
-        match self.layout {
-            Layout::Flypy => {
-                let _ = self.lex.toneless();
-            }
-            Layout::Pinyin => self.warm_pinyin(),
-            Layout::Standard | Layout::Eten => {}
+        if self.layout == Layout::Pinyin {
+            self.warm_pinyin();
         }
         Ok(())
     }

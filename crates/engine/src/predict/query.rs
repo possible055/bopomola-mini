@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 const SEEN_STAMP_CAP: usize = 1_048_576;
 
 struct SeenStamp {
-    stamps: Vec<u16>,
-    epoch: u16,
+    stamps: Vec<(u32, u32)>,
+    epoch: u32,
     overflow: HashSet<u32>,
 }
 
@@ -26,7 +26,7 @@ impl SeenStamp {
     fn begin(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         if self.epoch == 0 {
-            self.stamps.fill(0);
+            self.stamps.fill((0, 0));
             self.epoch = 1;
         }
         self.overflow.clear();
@@ -38,16 +38,19 @@ impl SeenStamp {
         if i >= SEEN_STAMP_CAP {
             return self.overflow.insert(wix);
         }
-        if i >= self.stamps.len() {
-            let next = (i + 1).next_power_of_two().min(SEEN_STAMP_CAP);
-            self.stamps.resize(next, 0);
+        let block = i / 32;
+        if block >= self.stamps.len() {
+            self.stamps.resize((block + 1).next_power_of_two(), (0, 0));
         }
-        let slot = &mut self.stamps[i];
-        if *slot == self.epoch {
-            return false;
+        let (stamp, bits) = &mut self.stamps[block];
+        if *stamp != self.epoch {
+            *stamp = self.epoch;
+            *bits = 0;
         }
-        *slot = self.epoch;
-        true
+        let bit = 1 << (i % 32);
+        let new = *bits & bit == 0;
+        *bits |= bit;
+        new
     }
 }
 

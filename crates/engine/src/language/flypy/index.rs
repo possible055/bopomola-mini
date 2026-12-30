@@ -1,7 +1,7 @@
 use super::{FirstKeyBodies, FlySeg, MAX_COMBOS, strip_tone};
 use crate::Lexicon;
 use crate::language::zhuyin::fuzzy;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 /// Compact reading reference inside `TonelessIndex`: bit 31 separates colloquial readings
 /// from standard core/layer readings.
@@ -83,46 +83,42 @@ impl TonelessIndex {
         for s in syl_names {
             syl_to_body.push(intern_body(strip_tone(s)));
         }
-        let n_colloq = lex.n_colloq();
-        let mut colloq_keys: Vec<(Vec<u32>, TonelessSourceId)> = Vec::with_capacity(n_colloq);
-        let mut max_colloq_len = 0usize;
-        for c in 0..n_colloq {
-            let (syls, _) = lex.colloq_entry(c);
-            max_colloq_len = max_colloq_len.max(syls.len());
-            let mut body_ids = Vec::with_capacity(syls.len());
-            for s in &syls {
-                body_ids.push(intern_body(strip_tone(s)));
-            }
-            colloq_keys.push((body_ids, TonelessSourceId::new(c, true)));
+        let lv = lex.startup_view();
+        let n_readings = lex.n_readings();
+        let mut keys = Vec::new();
+        let mut rows = Vec::with_capacity(n_readings + lex.n_colloq());
+        for r in 0..n_readings {
+            let start = keys.len();
+            keys.extend(lv.key_of(r).iter().map(|id| syl_to_body[id as usize]));
+            rows.push((start..keys.len(), TonelessSourceId::new(r, false)));
         }
         let max_std_len = lex.max_len;
-        let max_any_len = max_std_len.max(max_colloq_len);
-
-        let n_readings = lex.n_readings();
-        let mut grouped: BTreeMap<Vec<u32>, Vec<TonelessSourceId>> = BTreeMap::new();
-        for r in 0..n_readings {
-            let mut body_ids = Vec::with_capacity(lex.key_of(r).len());
-            for sid in lex.key_of(r).iter() {
-                body_ids.push(syl_to_body[sid as usize]);
-            }
-            grouped.entry(body_ids).or_default().push(TonelessSourceId::new(r, false));
+        let mut max_any_len = max_std_len;
+        for c in 0..lex.n_colloq() {
+            let (syls, _) = lex.colloq_entry(c);
+            max_any_len = max_any_len.max(syls.len());
+            let start = keys.len();
+            keys.extend(syls.iter().map(|s| intern_body(strip_tone(s))));
+            rows.push((start..keys.len(), TonelessSourceId::new(c, true)));
         }
-        for (body_ids, sid) in colloq_keys {
-            grouped.entry(body_ids).or_default().push(sid);
-        }
+        drop(lv);
 
-        let mut key_pool = Vec::new();
-        let mut buckets = Vec::with_capacity(grouped.len());
-        let mut readings = Vec::new();
-        for (k, rids) in grouped {
+        rows.sort_unstable_by(|(a, x), (b, y)| keys[a.clone()].cmp(&keys[b.clone()]).then(x.0.cmp(&y.0)));
+        let mut key_pool = Vec::with_capacity(keys.len());
+        let mut buckets = Vec::with_capacity(rows.len());
+        let mut readings = Vec::with_capacity(rows.len());
+        for group in rows.chunk_by(|a, b| keys[a.0.clone()] == keys[b.0.clone()]) {
+            let k = &keys[group[0].0.clone()];
             let key_off = u32::try_from(key_pool.len()).expect("toneless key pool fits u32");
-            let key_len = u32::try_from(k.len()).expect("reading length fits u32");
-            key_pool.extend_from_slice(&k);
+            let key_len = u32::try_from(k.len()).expect("toneless key length fits u32");
+            key_pool.extend_from_slice(k);
             let reading_off = u32::try_from(readings.len()).expect("toneless reading list fits u32");
-            let reading_len = u32::try_from(rids.len()).expect("toneless bucket count fits u32");
-            readings.extend_from_slice(&rids);
+            let reading_len = u32::try_from(group.len()).expect("toneless bucket count fits u32");
+            readings.extend(group.iter().map(|r| r.1));
             buckets.push(Bucket { key_off, key_len, reading_off, reading_len });
         }
+        key_pool.shrink_to_fit();
+        buckets.shrink_to_fit();
 
         let mut fuzzy_alts: [HashMap<u32, Vec<u32>>; 16] = std::array::from_fn(|_| HashMap::new());
         for (mask_idx, table) in fuzzy_alts.iter_mut().enumerate().skip(1) {

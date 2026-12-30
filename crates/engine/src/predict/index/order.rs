@@ -1,6 +1,7 @@
 // Adapted from BopoMola v1.4.0 core/src/predidx/order.rs and predict/run.rs (Apache-2.0).
 use super::binary::{Image, PredidxError as E, R};
 use super::{Ent, EntsView, IndexCore, PrefixesView, U32View, U32s};
+use crate::block_cache::LocalBlocks;
 use crate::predict::lpz::{LEAF_MULTI, NO_ENT, PrefixTabHead};
 use crate::predict::{LpzCore, Syl, Unit};
 use crate::{LexStartupView, le32, le64};
@@ -110,40 +111,74 @@ fn unpack(record: &[u8]) -> u64 {
 }
 
 impl Data {
+    fn at_load(&self, width: usize, id: u32, mapping: Option<&[u8]>) -> Option<u64> {
+        let Some(b) = mapping else { return self.lookup(width, id, None) };
+        if id as usize >= self.len / width {
+            return None;
+        }
+        let off = self.off + id as usize * width;
+        Some(unpack(&b[off..off + width])).filter(|&x| x != 0)
+    }
+
     #[inline]
-    fn lookup(&self, width: usize, id: u32) -> Option<u64> {
+    fn lookup(&self, width: usize, id: u32, local: Option<&mut LocalBlocks>) -> Option<u64> {
         if id as usize >= self.len / width {
             return None;
         }
         let off = self.off + id as usize * width;
         let mut bytes = [0; 8];
-        self.image.read_exact_at(off, &mut bytes[..width]);
+        match (&*self.image, local) {
+            (Image::Cached(file), Some(blocks)) => blocks.read_exact_at(file, off, &mut bytes[..width]),
+            _ => self.image.read_exact_at(off, &mut bytes[..width]),
+        }
         Some(u64::from_le_bytes(bytes)).filter(|&x| x != 0)
     }
 }
 
 impl LpzCore {
     pub(in crate::predict) fn first_at_load(&self, wix: u32, mapping: Option<&[u8]>) -> Option<u32> {
-        let Some(b) = mapping else { return self.first(wix) };
-        let width = self.packing.word;
-        if wix as usize >= self.first_by_wix.len / width {
-            return None;
-        }
-        let off = self.first_by_wix.off + wix as usize * width;
-        (unpack(&b[off..off + width]) as u32).checked_sub(1)
+        self.first_by_wix.at_load(self.packing.word, wix, mapping).map(|v| v as u32 - 1)
+    }
+
+    pub(in crate::predict) fn model_at_load(&self, wid: u32, mapping: Option<&[u8]>) -> Option<(u32, u16)> {
+        self.by_model.at_load(self.packing.model, wid, mapping).map(|v| self.unpack_model(v))
     }
 
     #[inline]
     pub(in crate::predict) fn first(&self, wix: u32) -> Option<u32> {
-        self.first_by_wix.lookup(self.packing.word, wix).map(|v| v as u32 - 1)
+        self.first_by_wix.lookup(self.packing.word, wix, None).map(|v| v as u32 - 1)
     }
 
     #[inline]
     pub(in crate::predict) fn model(&self, wid: u32) -> Option<(u32, u16)> {
-        let v = self.by_model.lookup(self.packing.model, wid)?;
+        self.model_in(wid, None)
+    }
+
+    #[inline]
+    pub(super) fn model_in(&self, wid: u32, local: Option<&mut LocalBlocks>) -> Option<(u32, u16)> {
+        let v = self.by_model.lookup(self.packing.model, wid, local)?;
+        Some(self.unpack_model(v))
+    }
+
+    fn unpack_model(&self, v: u64) -> (u32, u16) {
         let leaf = (v >> self.packing.shift) as u16;
         let pos = (v & ((1 << self.packing.shift) - 1)) as u32 - 1;
-        Some((pos, (leaf >> 1) | ((leaf & 1) << 15)))
+        (pos, (leaf >> 1) | ((leaf & 1) << 15))
+    }
+
+    pub(super) fn visit_model(&self, mapping: Option<&[u8]>, mut visit: impl FnMut(u32, u32, u16)) {
+        let data = &self.by_model;
+        let bytes = match mapping {
+            Some(b) => Cow::Borrowed(&b[data.off..data.off + data.len]),
+            None => data.bytes(),
+        };
+        for (wid, chunk) in bytes.chunks_exact(self.packing.model).enumerate().skip(2) {
+            let v = unpack(chunk);
+            if v != 0 {
+                let (pos, tag) = self.unpack_model(v);
+                visit(wid as u32, pos, tag);
+            }
+        }
     }
 }
 
@@ -185,6 +220,14 @@ fn build_rx(idx: &IndexCore) -> Vec<u8> {
 }
 
 impl IndexCore {
+    pub(in crate::predict) fn first_runs(&self) -> Option<impl Iterator<Item = (u32, U32View<'_>)>> {
+        let order = self.order.as_ref()?;
+        Some(order.first.iter().enumerate().map(|(i, &(sid, start))| {
+            let end = order.first.get(i + 1).map_or(order.rx.len(), |x| x.1);
+            (sid, order.rx.view(start, end - start))
+        }))
+    }
+
     pub(super) fn sections(&self) -> Sections {
         let lpz = &self.lpz;
         let mut chain = Vec::with_capacity(lpz.chain.len() * WIDTHS[CHAIN]);
@@ -269,6 +312,7 @@ pub(super) struct Source<'a> {
     pub(super) readings: U32View<'a>,
     pub(super) syls: &'a [Option<Syl>],
     pub(super) base: &'a LexStartupView<'a>,
+    pub(super) first_syl: &'a [u32],
 }
 
 impl Source<'_> {
@@ -307,11 +351,8 @@ impl Source<'_> {
         let n = self.ents.len();
         let pack = Packing::new(n, lpz.ids.len());
         lpz.packing = pack;
-        let leaf = |e: Ent| {
-            let sid = self.key(e).first().unwrap();
-            let s = self.syls[sid as usize].as_ref().unwrap();
-            lpz.ids[&s.chars] as u16
-        };
+        let by_syl: Vec<_> = self.syls.iter().map(|s| s.as_ref().and_then(|s| lpz.ids.get(&s.chars))).collect();
+        let leaf = |pos: usize| *by_syl[self.first_syl[pos] as usize].expect("checked prefix") as u16;
         let mut linked = vec![false; n];
         let mut next = vec![false; n];
         if chain.len() / WIDTHS[CHAIN] > n {
@@ -326,7 +367,7 @@ impl Source<'_> {
                 return Err(E::WordChain);
             }
             let e = self.ents.get(q as usize);
-            if self.ents.get(p as usize).wix != e.wix || leaf(e) != id {
+            if self.ents.get(p as usize).wix != e.wix || leaf(q as usize) != id {
                 return Err(E::WordChain);
             }
             linked[q as usize] = true;
@@ -363,7 +404,7 @@ impl Source<'_> {
                 model_count += 1;
                 let at = e.wid as usize * pack.model;
                 let multi = next[pos];
-                if unpack(&model[at..at + pack.model]) != pack.record(pos as u32, leaf(e), multi) {
+                if unpack(&model[at..at + pack.model]) != pack.record(pos as u32, leaf(pos), multi) {
                     return Err(E::Lookup);
                 }
             }

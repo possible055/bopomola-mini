@@ -1,7 +1,6 @@
 use super::binary::digits;
 use super::{
-    Ent, KeyIds, Keys, Layer, LexStartupView, Lexicon, ManualSet, Reading, Syls, VariantRow, WordBuf, bit, key_hash,
-    partition, search,
+    Ent, KeyIds, Keys, Layer, LexStartupView, Lexicon, ManualSet, Syls, VariantRow, WordBuf, bit, partition, search,
 };
 use crate::{flypy, learn};
 use std::sync::Arc;
@@ -72,21 +71,24 @@ impl Lexicon {
     pub(crate) fn core_ents(&self) -> usize {
         self.core.n_ents()
     }
-    /// The layer's entries (file scores, each reading best first) and, per entry, the core position it copies (`u32::MAX`: a pack row).
-    pub(crate) fn layer_ents(&self) -> (&[Ent], &[u32]) {
-        self.layer.as_ref().map_or((&[][..], &[][..]), |l| (&l.ents, &l.src))
+    pub(crate) fn layer_ents(&self) -> &[Ent] {
+        self.layer.as_ref().map_or(&[], |l| &l.ents)
+    }
+
+    pub(crate) fn layer_source(&self, i: usize) -> Option<usize> {
+        self.layer.as_ref().expect("a layer").source(i)
     }
     /// Per layer entry (the index into `layer_ents`), what the cap needs of it: whether its word is a word of a layer row, and the
     /// `ROW_*` bits of that word. A copied core entry gets them only when a layer row has its string.
     pub(crate) fn layer_cap_class(&self, i: usize, word: &str) -> (bool, u8) {
         let l = self.layer.as_ref().expect("a layer");
-        if l.src[i] == u32::MAX { (true, l.flags[i]) } else { l.hit.get(word).map_or((false, 0), |&f| (true, f)) }
+        if l.source(i).is_none() { (true, l.flags[i]) } else { l.hit.get(word).map_or((false, 0), |&f| (true, f)) }
     }
     /// The words of the layer's rows (one per row).
     pub fn layer_row_words(&self) -> impl Iterator<Item = &str> + '_ {
         let cw = self.core.pool_len() as u32;
         self.layer.iter().flat_map(move |l| {
-            l.ents.iter().zip(&l.src).filter(|&(_, &s)| s == u32::MAX).map(move |(e, _)| {
+            l.ents.iter().enumerate().filter(|&(i, _)| l.source(i).is_none()).map(move |(_, e)| {
                 if e.len == 0 { "" } else { &l.words[(e.off - cw) as usize..(e.off - cw + e.len) as usize] }
             })
         })
@@ -191,9 +193,7 @@ impl Lexicon {
         if let Some(r) = self.core.find(ids) {
             return Some(r);
         }
-        let l = self.layer.as_ref().filter(|l| bit(&l.filter, key_hash(ids)))?;
-        let at = |x: &Reading| KeyIds::Slice(&l.key_pool[x.key_off as usize..(x.key_off + x.key_len) as usize]);
-        l.readings.binary_search_by(|x| at(x).cmp_ids(ids)).ok().map(|i| self.core.n_readings() + i)
+        self.layer.as_ref()?.find(ids).map(|i| self.core.n_readings() + i)
     }
     pub(crate) fn range(&self, r: usize) -> std::ops::Range<usize> {
         let (c, n) = (&self.core, self.core.n_ents());

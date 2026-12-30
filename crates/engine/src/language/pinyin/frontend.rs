@@ -35,7 +35,7 @@ pub(crate) struct PrefixWordReading {
 }
 
 /// Byte spans `(start, end)` of each piece in `norm` (walking `norm`, skipping `'` and whitespace before each piece).
-pub(crate) fn piece_byte_spans(norm: &str, pieces: &[String]) -> Vec<(usize, usize)> {
+pub(crate) fn piece_byte_spans(norm: &str, pieces: &[&str]) -> Vec<(usize, usize)> {
     let mut out = Vec::with_capacity(pieces.len());
     let mut pos = 0usize;
     for piece in pieces {
@@ -177,7 +177,7 @@ impl Frontend {
         self.partial && self.kind(index, piece, true).is_some()
     }
 
-    pub(crate) fn ranked_norm(&self, index: &PatternIndex, norm: &str) -> Vec<(Vec<String>, Vec<Unit>)> {
+    pub(crate) fn ranked_norm<'a>(&self, index: &PatternIndex, norm: &'a str) -> Vec<(Vec<&'a str>, Vec<Unit>)> {
         let is_piece = |p: &str| self.is_finished_piece(index, p);
         let is_tail = |p: &str| self.is_tail_piece(index, p);
         let mut ranked = Vec::new();
@@ -209,16 +209,15 @@ impl Frontend {
         ranked
             .into_iter()
             .map(|((n, _, _), pieces)| {
-                pieces
-                    .into_iter()
+                let units = pieces
+                    .iter()
                     .enumerate()
                     .map(|(i, piece)| {
-                        let unit = self
-                            .read_unit(index, piece, self.partial && i + 1 == n)
-                            .expect("the segmenter accepted this piece");
-                        (piece.to_owned(), unit)
+                        self.read_unit(index, piece, self.partial && i + 1 == n)
+                            .expect("the segmenter accepted this piece")
                     })
-                    .unzip()
+                    .collect();
+                (pieces, units)
             })
             .collect()
     }

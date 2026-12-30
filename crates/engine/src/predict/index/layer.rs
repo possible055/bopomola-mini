@@ -1,3 +1,5 @@
+use crate::block_cache::LocalBlocks;
+use crate::flypy::TonelessIndex;
 use crate::lm::{CappedLexicon, Lm};
 use crate::predict::index::core::{FirstBodyLeafMask, Hit, IndexCore};
 use crate::predict::index::storage::{ENT_BYTES, Ent, EntsView, U32View, buckets};
@@ -6,7 +8,7 @@ use crate::predict::{Mode, Syl, Unit, parse_syl, syl_in};
 use crate::{KeyIds, Lexicon, WordBuf};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// The layer's part of the index: the readings whose entries the lexicon's layer holds (the core readings it replaces and its own), the same
 /// 24-byte entries, with `wix` in the one numbering over both parts.
@@ -78,7 +80,6 @@ impl IndexLayer {
                 });
             }
         }
-        drop(rd_view);
         drop(sv);
         // Equal in score, word length and reading: the word's bytes decide (the `wix` of the layer's words is not in byte order against the core's).
         ents.sort_by(|a, b| {
@@ -110,9 +111,10 @@ impl IndexLayer {
         by_prefix_keys.shrink_to_fit();
         let by_prefix_pos = by_prefix_pos.into_boxed_slice();
         let mut dead_ents = vec![0u64; core.ents.len().div_ceil(64)];
-        for (i, e) in core.ents.iter().enumerate() {
+        for (i, e) in core.ents.startup(rd_view.mapping()).iter().enumerate() {
             dead_ents[i / 64] |= (dead[e.rd as usize / 64] >> (e.rd % 64) & 1) << (i % 64);
         }
+        drop(rd_view);
         let mut toneless: HashSet<Vec<char>> = syls.iter().flatten().map(|s| s.chars.clone()).collect();
         toneless.shrink_to_fit();
         let lpz = LayerLpz::build(core, &lv, &ents, &syls, &rd_to_lex, &dead_ents, lm);
@@ -129,6 +131,7 @@ pub struct Index {
     pub(in crate::predict) lex: Arc<Lexicon>,
     /// The readings the zhuyin prediction list leaves out (`lm::PredExcl`, the capped core's); `tiered` skips them.
     pub(in crate::predict) excl: Arc<crate::lm::PredExcl>,
+    first_ranges: OnceLock<Vec<Vec<(u32, u32)>>>,
 }
 
 /// The core part's fields are the index's own for a lexicon without a layer (the tests read them so).
@@ -187,6 +190,10 @@ impl EntWindow {
 
     fn new(bucket_len: usize, total_ents: usize) -> Self {
         let chunk_ents = if bucket_len.saturating_mul(64) >= total_ents { Self::MAX_ENTS } else { Self::SPARSE_ENTS };
+        Self::with_chunk(chunk_ents)
+    }
+
+    fn with_chunk(chunk_ents: usize) -> Self {
         Self { start_idx: 0, count: 0, chunk_ents, buf: [0u8; Self::MAX_ENTS * ENT_BYTES] }
     }
 
@@ -482,7 +489,13 @@ impl Index {
     /// The index of `capped` over the core's part `core` (of the same capped core).
     pub(crate) fn over(core: Arc<IndexCore>, capped: &CappedLexicon, lm: &Lm) -> Index {
         let layer = capped.base().has_layer().then(|| IndexLayer::new(&core, capped, lm));
-        Index { core, layer, lex: capped.base().clone(), excl: capped.pred_excl().clone() }
+        Index {
+            core,
+            layer,
+            lex: capped.base().clone(),
+            excl: capped.pred_excl().clone(),
+            first_ranges: OnceLock::new(),
+        }
     }
 
     /// Whether `chars` equals a syllable in `syls` once its tone is stripped (docs/spec/prediction.md §6).
@@ -534,73 +547,146 @@ impl Index {
         self.hsyl_ids(h).iter().map(|s| self.lex.syl_names()[s as usize].clone()).collect()
     }
 
-    /// Precomputes a bitmask of `LpzCore` leaf indices whose syllable body matches sorted `allowed_bodies`.
-    /// Returns `None` when `LpzCore::fast` is off (e.g., small indices without fast prefix tables).
-    pub(crate) fn first_body_leaf_mask(
-        &self,
-        allowed_bodies: &[u32],
-        syl_body: impl Fn(usize) -> Option<u32>,
-    ) -> Option<FirstBodyLeafMask> {
-        let c = &self.core.lpz;
-        if !c.fast {
-            return None;
-        }
-        let mut words = vec![0u64; c.tabs.len().div_ceil(64)];
-        for (s, syl) in self.core.syls.iter().enumerate() {
-            let Some(syl) = syl.as_ref() else { continue };
-            if !syl_body(s).is_some_and(|b| allowed_bodies.binary_search(&b).is_ok()) {
-                continue;
-            }
-            if let Some(&leaf) = c.ids.get(&syl.chars) {
-                let i = leaf as usize;
-                words[i / 64] |= 1u64 << (i % 64);
-            }
-        }
-        Some(FirstBodyLeafMask { words })
+    pub(crate) fn prepare_successors(&self) {
+        self.lex.toneless();
+        self.first_body_ranges();
     }
 
-    /// Best live entry for `wid` whose character length is in `min_len..=max_len` and whose first syllable
-    /// body belongs to sorted `allowed_first_bodies` (when `Some`). Used by Flypy bigram completions.
-    pub(crate) fn best_wid_entry_matching(
+    fn first_body_ranges(&self) -> &[Vec<(u32, u32)>] {
+        self.first_ranges.get_or_init(|| {
+            let lpz = &self.core.lpz;
+            if !lpz.fast {
+                return Vec::new();
+            }
+            let lv = self.lex.startup_view();
+            let view = self.core.rd_to_lex.startup_view();
+            let entries = self.core.ents.startup(view.mapping());
+            let mut by_leaf = vec![Vec::<(u32, u32)>::new(); self.n_pids()];
+            let mut recent = vec![None; by_leaf.len()];
+            // Model IDs follow UTF-8 order. Keep only the bounds of each first character per reading.
+            let mut record = |leaf: usize, ch: char, wid: u32| {
+                if recent[leaf].replace(ch) == Some(ch) {
+                    let (lo, hi) = by_leaf[leaf].last_mut().unwrap();
+                    *lo = (*lo).min(wid);
+                    *hi = (*hi).max(wid + 1);
+                } else {
+                    by_leaf[leaf].push((wid, wid + 1));
+                }
+            };
+            lpz.visit_model(view.mapping(), |wid, mut pos, tag| {
+                let ch = lv.word_by_wix(entries.get(pos as usize).wix).chars().next().expect("indexed word");
+                record((tag & !LEAF_MULTI) as usize, ch, wid);
+                if tag & LEAF_MULTI != 0 {
+                    while let Some((next, id)) = lpz.next_leaf(pos) {
+                        record(id as usize, ch, wid);
+                        pos = next;
+                    }
+                }
+            });
+            if let Some(layer) = &self.layer {
+                let mut by_id: Vec<_> = layer.ents.iter().filter(|e| (2..u32::MAX).contains(&e.wid)).collect();
+                by_id.sort_unstable_by_key(|e| e.wid);
+                for &e in by_id {
+                    let ch = lv.word_by_wix(e.wix).chars().next().expect("layer word");
+                    let r = layer.rd_to_lex[e.rd as usize];
+                    let sid = lv.reading_syl_ids(r as usize).first().expect("indexed reading");
+                    let id = self.pid(&self.syl(sid).unwrap().chars).unwrap();
+                    record(id as usize, ch, e.wid);
+                }
+            }
+            by_leaf
+        })
+    }
+
+    pub(crate) fn for_matching_successors(
         &self,
-        wid: u32,
-        min_len: usize,
-        max_len: usize,
-        syl_body: impl Fn(usize) -> Option<u32>,
-        allowed_first_bodies: Option<&[u32]>,
-        leaf_mask: Option<&FirstBodyLeafMask>,
-    ) -> Option<Hit> {
+        lengths: std::ops::RangeInclusive<usize>,
+        tl: &TonelessIndex,
+        bodies: &[u32],
+        ctx: &crate::lm::PlainCtx<'_>,
+        visit: impl FnMut(u32, u32, Hit),
+    ) {
+        let by_leaf = self.first_body_ranges();
+        if by_leaf.is_empty() {
+            return;
+        }
+        let mut mask = FirstBodyLeafMask { words: vec![0; by_leaf.len().div_ceil(64)] };
+        let mut ranges = Vec::new();
+        for sid in 0..self.lex.syl_names().len() {
+            if !tl.syl_body(sid).is_some_and(|b| bodies.binary_search(&b).is_ok()) {
+                continue;
+            }
+            if let Some(id) = self.syl(sid as u32).and_then(|s| self.pid(&s.chars)) {
+                let i = id as usize;
+                if mask.words[i / 64] & (1 << (i % 64)) == 0 {
+                    mask.words[i / 64] |= 1 << (i % 64);
+                    ranges.extend_from_slice(&by_leaf[i]);
+                }
+            }
+        }
+        ranges.sort_unstable();
+        ranges.dedup_by(|next, prev| {
+            if next.0 > prev.1 {
+                return false;
+            }
+            prev.1 = prev.1.max(next.1);
+            true
+        });
+        self.for_matching_entries(lengths, tl, Some((bodies, mask)), ctx.seen_in(&ranges), visit);
+    }
+
+    /// Visits the best live entry per model ID. Callers rank by score and ID, independent of visit order.
+    pub(crate) fn for_matching_entries(
+        &self,
+        lengths: std::ops::RangeInclusive<usize>,
+        tl: &TonelessIndex,
+        filter: Option<(&[u32], FirstBodyLeafMask)>,
+        row: impl IntoIterator<Item = (u32, u32)>,
+        mut visit: impl FnMut(u32, u32, Hit),
+    ) {
         let c = &self.core.lpz;
         if !c.fast {
-            return None;
+            return;
         }
+        let ents = self.core.ents.view();
+        let mut local = (filter.is_some() && matches!(ents, EntsView::Cached { .. })).then(|| LocalBlocks::new(1));
         let matches = |h: Hit| -> bool {
             let syls = self.hsyl_ids(h);
             if syls.len() != h.0.wlen as usize {
                 return false;
             }
-            match allowed_first_bodies {
-                Some(bodies) => {
-                    syls.first().and_then(|s| syl_body(s as usize)).is_some_and(|b| bodies.binary_search(&b).is_ok())
+            match &filter {
+                Some((bodies, _)) => {
+                    syls.first().and_then(|s| tl.syl_body(s as usize)).is_some_and(|b| bodies.binary_search(&b).is_ok())
                 }
                 None => true,
             }
         };
 
-        let mut best: Option<Hit> = None;
-        if let Some((mut pos, v)) = c.model(wid) {
-            let skip_core = (v & LEAF_MULTI) == 0 && leaf_mask.is_some_and(|m| !m.contains(v));
-            if !skip_core {
+        let mut pending = Vec::new();
+        'successors: for (wid, count) in row {
+            if wid < 2 {
+                continue;
+            }
+            let layer = self.layer.as_ref().filter(|l| l.lpz.has_wid(wid));
+            let mut best: Option<Hit> = None;
+            if let Some((mut pos, v)) = c.model_in(wid, local.as_mut()) {
+                let mut leaf = v & !LEAF_MULTI;
                 loop {
                     let dead =
                         self.layer.as_ref().is_some_and(|l| l.dead_ents[pos as usize / 64] >> (pos % 64) & 1 == 1);
-                    if !dead {
-                        let h = Hit(self.core.ents.get(pos as usize), false);
-                        let wlen = h.0.wlen as usize;
-                        if !(min_len..=max_len).contains(&wlen) {
+                    if !dead && filter.as_ref().is_none_or(|(_, m)| m.contains(leaf)) {
+                        // The validated core stores the full leaf and reading length. Only layer overlaps need
+                        // an immediate score comparison; other hits can be read together in file order.
+                        if local.is_some() && layer.is_none() {
+                            pending.push((pos, count));
+                            continue 'successors;
+                        }
+                        let h = Hit(ents.get(pos as usize), false);
+                        if !lengths.contains(&(h.0.wlen as usize)) {
                             break;
                         }
-                        if matches(h) {
+                        if self.core.ents.is_mapped() || matches(h) {
                             best = Some(h);
                             break;
                         }
@@ -608,29 +694,47 @@ impl Index {
                     if v & LEAF_MULTI == 0 {
                         break;
                     }
-                    match c.next(pos) {
-                        Some(n) => pos = n,
-                        None => break,
+                    let Some((next, id)) = c.next_leaf(pos) else { break };
+                    pos = next;
+                    leaf = id as u16;
+                }
+            }
+            if let Some(l) = layer {
+                for i in l.lpz.of_wid(wid) {
+                    let h = Hit(l.ents[i as usize], true);
+                    let wlen = h.0.wlen as usize;
+                    if !lengths.contains(&wlen) {
+                        break;
+                    }
+                    if matches(h) {
+                        if best.is_none_or(|b| h.0.lp > b.0.lp) {
+                            best = Some(h);
+                        }
+                        break;
                     }
                 }
             }
+            if let Some(hit) = best {
+                visit(wid, count, hit);
+            }
         }
-        if let Some(l) = self.layer.as_ref().filter(|l| l.lpz.has_wid(wid)) {
-            for i in l.lpz.of_wid(wid) {
-                let h = Hit(l.ents[i as usize], true);
-                let wlen = h.0.wlen as usize;
-                if !(min_len..=max_len).contains(&wlen) {
-                    break;
-                }
-                if matches(h) {
-                    if best.is_none_or(|b| h.0.lp > b.0.lp) {
-                        best = Some(h);
-                    }
-                    break;
+
+        if let EntsView::Cached { file, off, n } = ents {
+            // At least four hits per 32 KiB window on average: stream instead of evicting hot model blocks.
+            let mut window = (pending.len() >= n.div_ceil(EntWindow::MAX_ENTS / 4)).then(|| {
+                pending.sort_unstable();
+                Box::new(EntWindow::with_chunk(EntWindow::MAX_ENTS))
+            });
+            for (pos, count) in pending {
+                let e = match &mut window {
+                    Some(w) => w.get_or_refill(file, off, n, pos as usize),
+                    None => ents.get(pos as usize),
+                };
+                if lengths.contains(&(e.wlen as usize)) {
+                    visit(e.wid, count, Hit(e, false));
                 }
             }
         }
-        best
     }
 
     pub(crate) fn primary_wid_entry(&self, wid: u32) -> Option<(String, f64, Vec<String>)> {

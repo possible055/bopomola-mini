@@ -541,6 +541,7 @@ pub fn drive(args: &[String]) -> Result<(), String> {
     if script.layout == bopomola_engine::engine::Layout::Pinyin && !initial.committed.contains('气') {
         return Err("Pinyin warm-up did not confirm simplified output".into());
     }
+    let first_key = initial.keys.first().ok_or("missing first warm-up key")?.clone();
     drop(initial);
     // SAFETY: the current process's pseudo handle.
     let app = unsafe { GetCurrentProcess() };
@@ -561,6 +562,7 @@ pub fn drive(args: &[String]) -> Result<(), String> {
     let memory = memory(host.0)?;
     let result = json!({
         "script_sha256": script.sha256,
+        "first_key": first_key,
         "wall_ms": wall.as_secs_f64() * 1e3,
         "host_cpu_ms": cpu_ms(host.0)? - cpu.0,
         "app_cpu_ms": cpu_ms(app)? - cpu.1,

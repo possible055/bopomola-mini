@@ -1,6 +1,6 @@
 use super::{
-    Core, Ent, Error, Lexicon, MANUAL_TAG, ManualSet, NEXT_LEXICON_ID, OverlayLayer, Reading, WordBuf, gallop,
-    overlay_row,
+    Core, Ent, Error, KeyIds, Lexicon, MANUAL_TAG, ManualSet, NEXT_LEXICON_ID, OverlayLayer, WordBuf, gallop,
+    overlay_row, search,
 };
 use crate::{lm, tone3};
 use std::collections::{HashMap, HashSet};
@@ -16,17 +16,16 @@ pub(crate) struct Layer {
     /// space, `Core::colloq_syls`), and every syllable name (the core's, then these) when there is one.
     pub(crate) syl_ids: HashMap<String, u32>,
     pub(crate) syl_names: Vec<String>,
-    /// The keys of `readings`, each id as its 4 little-endian bytes (what `KeyIds` reads, like the core's pool).
-    pub(crate) key_pool: Vec<[u8; 4]>,
+    pub(super) key_pool: LayerKeys,
     /// The readings only the packs have, sorted by syllable ids; `start` is an offset into `ents`.
-    pub(crate) readings: Vec<Reading>,
+    pub(super) readings: Vec<LayerReading>,
     /// The core readings this layer replaces: (core reading index, start in `ents`, entry count), sorted by reading index; their entries come first in `ents`.
     pub(crate) over: Vec<(u32, u32, u32)>,
     /// One bit per core reading: it is in `over`.
     pub(crate) over_bits: Vec<u64>,
     /// Entries of `over`'s readings, then of `readings`. `off` below the core's pool length points into the core's pool, else into `words`.
     pub(crate) ents: Vec<Ent>,
-    /// Per entry of `ents`: the core entry position it copies, `u32::MAX` for a pack row.
+    /// Only replaced readings can contain copies. New readings omit their all-`u32::MAX` suffix.
     pub(crate) src: Vec<u32>,
     pub(crate) words: String,
     /// by_word winners (entry positions in the view's numbering) of every word whose winner the layer decides, sorted by word bytes.
@@ -51,6 +50,66 @@ pub(crate) struct Layer {
     /// A filter over the keys of `readings` (one bit per `key_hash`, `FILTER_BITS` bits): a span that is no core reading and misses here is no
     /// reading at all, without the search. Most spans the decoder tries are no reading.
     pub(crate) filter: Vec<u64>,
+}
+
+#[derive(PartialEq)]
+pub(super) struct LayerReading {
+    pub(super) key_off: u32,
+    pub(super) start: u32,
+}
+
+#[derive(PartialEq)]
+pub(super) enum LayerKeys {
+    Narrow(Vec<u16>),
+    Wide(Vec<[u8; 4]>),
+}
+
+impl LayerKeys {
+    pub(super) fn new(syllables: usize, capacity: usize) -> Self {
+        if syllables <= u16::MAX as usize + 1 {
+            Self::Narrow(Vec::with_capacity(capacity))
+        } else {
+            Self::Wide(Vec::with_capacity(capacity))
+        }
+    }
+
+    pub(super) fn extend(&mut self, ids: &[u32]) {
+        match self {
+            Self::Narrow(v) => v.extend(ids.iter().map(|&id| u16::try_from(id).expect("narrow syllable id"))),
+            Self::Wide(v) => v.extend(ids.iter().map(|id| id.to_le_bytes())),
+        }
+    }
+
+    pub(super) fn ids(&self) -> KeyIds<'_> {
+        match self {
+            Self::Narrow(v) => KeyIds::Narrow(v),
+            Self::Wide(v) => KeyIds::Slice(v),
+        }
+    }
+}
+
+impl Layer {
+    #[inline]
+    pub(super) fn key_of(&self, i: usize) -> KeyIds<'_> {
+        let start = self.readings[i].key_off as usize;
+        let end = self.readings.get(i + 1).map_or_else(|| self.key_pool.ids().len(), |r| r.key_off as usize);
+        match &self.key_pool {
+            LayerKeys::Narrow(v) => KeyIds::Narrow(&v[start..end]),
+            LayerKeys::Wide(v) => KeyIds::Slice(&v[start..end]),
+        }
+    }
+
+    pub(super) fn find(&self, ids: &[u32]) -> Option<usize> {
+        if !bit(&self.filter, key_hash(ids)) {
+            return None;
+        }
+        search(self.readings.len(), |i| self.key_of(i).cmp_ids(ids)).ok()
+    }
+
+    #[inline]
+    pub(super) fn source(&self, i: usize) -> Option<usize> {
+        self.src.get(i).filter(|&&p| p != u32::MAX).map(|&p| p as usize)
+    }
 }
 
 pub(crate) const ROW_EXEMPT: u8 = 1;
@@ -185,7 +244,7 @@ impl<'a> LayerBuilder<'a> {
         let l = self.layer.get_or_insert_with(|| Layer {
             syl_ids: HashMap::new(),
             syl_names: Vec::new(),
-            key_pool: Vec::new(),
+            key_pool: LayerKeys::Narrow(Vec::new()),
             readings: Vec::new(),
             over: Vec::new(),
             over_bits: vec![0; core.n_readings().div_ceil(64)],
@@ -353,14 +412,13 @@ impl<'a> LayerBuilder<'a> {
             l.over_bits[r / 64] |= 1 << (r % 64);
         }
         let mut max_len = core.max_len;
+        let n_keys = fresh.iter().map(|g| key(g[0]).len()).sum();
+        l.key_pool = LayerKeys::new(core.syl_names.len() + new_names.len(), n_keys);
+        l.readings.reserve_exact(fresh.len());
         for g in fresh {
             let k = key(g[0]);
-            l.readings.push(Reading {
-                key_off: l.key_pool.len() as u32,
-                key_len: k.len() as u32,
-                start: l.ents.len() as u32,
-            });
-            l.key_pool.extend(k.iter().map(|i| i.to_le_bytes()));
+            l.readings.push(LayerReading { key_off: l.key_pool.ids().len() as u32, start: l.ents.len() as u32 });
+            l.key_pool.extend(k);
             let h = key_hash(k);
             l.filter[h / 64] |= 1 << (h % 64);
             max_len = max_len.max(k.len());
@@ -466,12 +524,10 @@ impl<'a> LayerBuilder<'a> {
         if !new_names.is_empty() {
             l.syl_names = core.syl_names.iter().cloned().chain(new_names).collect();
         }
-        // H4: release doubling slack on all immutable layer buffers.
         l.ents.shrink_to_fit();
+        l.src.truncate(l.readings.first().map_or(l.ents.len(), |r| r.start as usize));
         l.src.shrink_to_fit();
         l.words.shrink_to_fit();
-        l.readings.shrink_to_fit();
-        l.key_pool.shrink_to_fit();
         l.over.shrink_to_fit();
         l.by_word.shrink_to_fit();
         l.flags.shrink_to_fit();

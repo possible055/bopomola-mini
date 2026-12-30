@@ -403,36 +403,45 @@ impl BlockFile {
 
     /// Binary search over `n` sorted little-endian `u32` values at `base_off`.
     pub(crate) fn binary_search_u32_le(&self, base_off: usize, n: usize, target: u32) -> Result<usize, usize> {
+        self.binary_search_u32_masked::<{ u32::MAX }>(base_off, n, target).map(|(i, _)| i)
+    }
+
+    pub(crate) fn binary_search_u32_masked<const MASK: u32>(
+        &self,
+        base_off: usize,
+        n: usize,
+        target: u32,
+    ) -> Result<(usize, u32), usize> {
         const ELEM: usize = 4;
         self.check_table_range(base_off, n, ELEM);
         let (mut lo, mut hi) = (0usize, n);
         while lo < hi {
             let lo_byte = base_off + lo * ELEM;
-            let last_byte = base_off + hi * ELEM - 1;
-            if (lo_byte >> BLOCK_SHIFT) == (last_byte >> BLOCK_SHIFT) {
-                let block_idx = (lo_byte as u64) >> BLOCK_SHIFT;
-                let start_in_blk = lo_byte & (BLOCK_SIZE - 1);
-                let end_in_blk = (last_byte & (BLOCK_SIZE - 1)) + 1;
-                return self
-                    .with_block(block_idx, |blk| {
-                        if end_in_blk > blk.len() {
-                            return Err(BlockError::Io);
-                        }
-                        let chunks = blk[start_in_blk..end_in_blk].as_chunks::<4>().0;
-                        let r = chunks.binary_search_by_key(&target, |&c| u32::from_le_bytes(c));
-                        Ok(match r {
-                            Ok(i) => Ok(lo + i),
-                            Err(i) => Err(lo + i),
-                        })
+            let last_start = base_off + (hi - 1) * ELEM;
+            let start = lo_byte & (BLOCK_SIZE - 1);
+            if lo_byte >> BLOCK_SHIFT == last_start >> BLOCK_SHIFT && start + ELEM <= BLOCK_SIZE {
+                let fit = (hi - lo).min((BLOCK_SIZE - start) / ELEM);
+                let result = self
+                    .with_block((lo_byte >> BLOCK_SHIFT) as u64, |blk| {
+                        let chunks = blk[start..start + fit * ELEM].as_chunks::<4>().0;
+                        chunks
+                            .binary_search_by_key(&target, |&c| u32::from_le_bytes(c) & MASK)
+                            .map(|i| (i, u32::from_le_bytes(chunks[i])))
                     })
-                    .and_then(|r| r)
                     .unwrap_or_else(|_| panic!("{IO_PANIC_MSG}"));
+                match result {
+                    Ok((i, word)) => return Ok((lo + i, word)),
+                    Err(i) if i < fit || lo + i == hi => return Err(lo + i),
+                    // Only the last row straddles the page. Read it after releasing the shard lock.
+                    Err(i) => lo += i,
+                }
             }
             let mid = lo + (hi - lo) / 2;
-            match self.read_u32_le(base_off + mid * ELEM).cmp(&target) {
+            let word = self.read_u32_le(base_off + mid * ELEM);
+            match (word & MASK).cmp(&target) {
                 Ordering::Less => lo = mid + 1,
                 Ordering::Greater => hi = mid,
-                Ordering::Equal => return Ok(mid),
+                Ordering::Equal => return Ok((mid, word)),
             }
         }
         Err(lo)

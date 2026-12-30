@@ -2,6 +2,7 @@ use super::rerank::{Owner, Slots};
 use crate::debug_trace::{DebugTracer, JobTraceMeta, sample_cpu};
 use bopomola_engine::api::{BackgroundJob, JobResult, PredTrace, RerankOutcome, RerankTrace};
 use bopomola_engine::engine::RerankWarmup;
+use bopomola_protocol::ids::BENCH_BUILD;
 use bopomola_winutil::guard;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -117,11 +118,32 @@ impl BackgroundWorker {
                     let tj = match work {
                         Work::Job(tj) => tj,
                         Work::Warmup(warmup) => {
-                            if !guard::run(false, || warmup.run_cancellable(Arc::clone(&live_worker), token).is_ok()) {
+                            let run = || {
+                                guard::run(false, || warmup.run_cancellable(Arc::clone(&live_worker), token).is_ok())
+                            };
+                            let (ok, stats) = if BENCH_BUILD && t_worker.is_enabled() {
+                                bopomola_engine::tinylm::trace::scope(run)
+                            } else {
+                                (run(), None)
+                            };
+                            if !ok {
                                 crate::startup::report_failure(6, "RerankWarmup", "RunFailed");
                             }
                             let mut state = s2.0.lock().unwrap_or_else(PoisonError::into_inner);
+                            let current = state.slots.token() == token;
                             drop(state.slots.finish_tracked(token, None));
+                            drop(state);
+                            if current && let Some(stats) = stats {
+                                let rows = stats.prefix_rows + stats.cached_prefix_hit_rows;
+                                let outcome = if !ok {
+                                    "failed"
+                                } else if rows == 0 {
+                                    "skipped"
+                                } else {
+                                    "completed"
+                                };
+                                t_worker.record_bench_warmup(token, outcome, rows);
+                            }
                             continue;
                         }
                     };
@@ -208,7 +230,10 @@ impl BackgroundWorker {
         Self { active, tracer }
     }
 
-    fn drop_old(&self, mut old: super::rerank::Dropped<Work, JobResult>, reason: &str) {
+    fn drop_old(&self, mut old: super::rerank::Dropped<Work, JobResult>, warmup: Option<u64>, reason: &'static str) {
+        if BENCH_BUILD && let Some(token) = warmup {
+            self.tracer.record_bench_warmup(token, reason, 0);
+        }
         if let Some(Work::Job(dropped_q)) = old.take_queued() {
             if self.tracer.is_enabled() {
                 let ev = if dropped_q.is_rerank { "rerank_dropped" } else { "pred_dropped" };
@@ -241,13 +266,14 @@ impl BackgroundWorker {
             is_rerank,
         };
         let (mu, cv) = &*active.shared;
-        let old = {
+        let (old, warmup) = {
             let mut g = mu.lock().unwrap_or_else(PoisonError::into_inner);
+            let warmup = g.slots.active_warmup();
             let old = g.slots.put(owner, generation, Work::Job(tj));
             g.publish_token(&active.live_token, trace_on);
-            old
+            (old, warmup)
         };
-        self.drop_old(old, "replaced_by_new_job");
+        self.drop_old(old, warmup, "replaced_by_new_job");
         cv.notify_all();
         true
     }
@@ -255,48 +281,57 @@ impl BackgroundWorker {
     pub(super) fn warmup(&self, owner: Owner, generation: u64, warmup: RerankWarmup) {
         let Some(active) = &self.active else { return };
         let (mu, cv) = &*active.shared;
-        let old = {
+        let (old, previous, token) = {
             let mut g = mu.lock().unwrap_or_else(PoisonError::into_inner);
             if g.slots.pending(owner) {
                 return;
             }
+            let previous = g.slots.active_warmup();
             let old = g.slots.put_warmup(owner, generation, Work::Warmup(warmup));
             g.publish_token(&active.live_token, false);
-            old
+            (old, previous, g.slots.token())
         };
         drop(old);
+        if BENCH_BUILD {
+            if let Some(previous) = previous {
+                self.tracer.record_bench_warmup(previous, "replaced_by_warmup", 0);
+            }
+            self.tracer.record_bench_warmup(token, "queued", 0);
+        }
         cv.notify_one();
     }
 
     pub(super) fn discard(&self) {
         let Some(active) = &self.active else { return };
         let (mu, cv) = &*active.shared;
-        let old = {
+        let (old, warmup) = {
             let mut g = mu.lock().unwrap_or_else(PoisonError::into_inner);
+            let warmup = g.slots.active_warmup();
             let old = g.slots.discard();
             g.publish_token(&active.live_token, self.tracer.is_enabled());
-            old
+            (old, warmup)
         };
-        self.drop_old(old, "discarded");
+        self.drop_old(old, warmup, "discarded");
         cv.notify_all();
     }
 
     pub(super) fn discard_if_stale(&self, owner: Owner, live_gen: u64) {
         let Some(active) = &self.active else { return };
         let (mu, cv) = &*active.shared;
-        let (old, changed) = {
+        let (old, changed, warmup) = {
             let mut g = mu.lock().unwrap_or_else(PoisonError::into_inner);
             let prev = g.slots.token();
+            let warmup = g.slots.active_warmup();
             let old = g.slots.discard_if_stale(owner, live_gen);
             let cur = g.slots.token();
             let changed = cur != prev;
             if changed {
                 g.publish_token(&active.live_token, self.tracer.is_enabled());
             }
-            (old, changed)
+            (old, changed, warmup)
         };
-        self.drop_old(old, "stale_generation");
         if changed {
+            self.drop_old(old, warmup, "stale_generation");
             cv.notify_all();
         }
     }
