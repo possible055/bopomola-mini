@@ -59,7 +59,7 @@ fn temp_mapped_from_open_file_drop_preserves_file_for_positioned_io() {
 }
 
 #[test]
-fn temp_mapped_no_fd_leak_across_512_open_and_failure_paths() {
+fn temp_mapped_releases_its_file_across_repeated_open_and_failure_paths() {
     let dir = temp_dir("temp-fdleak");
     let ok = dir.join("ok.bin");
     let empty = dir.join("empty.bin");
@@ -133,7 +133,7 @@ fn staged_mapped_seal_byte_parity() {
 }
 
 #[test]
-fn staged_mapped_no_fd_or_handle_leak_on_drop_and_seal() {
+fn staged_mapped_releases_its_file_on_drop_and_seal() {
     let dir = temp_dir("fdleak");
     let path = dir.join("small.bin");
     let data = b"fd-and-handle-leak-check-payload";
@@ -444,9 +444,9 @@ fn write_synth_lexicon_dir(dir: &Path, lm: &crate::lm::Lm) {
     crate::lexbin::write_atomic(&dir.join(crate::assets::PREDIDX_BIN_FILE), &sjpi).unwrap();
 }
 
-/// Per-loader residency & lazy-hash regression test across all 9 mapped assets on multi-MiB synthetic fixtures.
+/// Each of the 9 assets opens through the block cache, or file-backed, on multi-MiB synthetic fixtures. Resident pages are not measured here.
 #[test]
-fn all_nine_loaders_drop_resident_pages_synthetic() {
+fn all_nine_loaders_open_block_cached_or_file_backed() {
     let dir = temp_dir("all9-synth");
     let v = 393_216usize; // ~6.5 MiB bigram, ~3.75 MiB classes, ~1.5 MiB kn, ~1.5 MiB sjli
     let model_bytes = synth_sjlm(v);

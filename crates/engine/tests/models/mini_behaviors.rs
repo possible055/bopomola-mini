@@ -1,8 +1,9 @@
 use super::{Engine, Key, KeyKind, Layout, ResetMode, lex_dir, lm_dir};
-use bopomola_engine::engine::{MOD_CONTROL, MOD_SHIFT, Output};
+use bopomola_engine::Lexicon;
+use bopomola_engine::engine::{MAX_SYLLABLES, MOD_CONTROL, MOD_SHIFT, Output};
 use bopomola_engine::learn::{Record, context_key};
 use bopomola_engine::learn_store::LearnStore;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 pub(super) fn shared_standard_lm() -> &'static bopomola_engine::engine::Shared {
     static SHARED: OnceLock<bopomola_engine::engine::Shared> = OnceLock::new();
@@ -456,5 +457,21 @@ fn mixed_words_keep_their_capital_when_english_starts_in_lower_case() {
         assert!(as_typed.1.starts_with('K') && !as_typed.1.is_ascii(), "{name}: {}", as_typed.1);
         assert_eq!(lowered.1, as_typed.1, "{name}");
         assert_eq!(lowered.0[0], as_typed.0[0], "{name}");
+    }
+}
+
+/// Keep the full ambiguous beam without an LM; the daily smoke case has one word per reading.
+#[test]
+fn an_ambiguous_composition_is_sent_whole_at_the_unit_limit_in_both_key_schemes() {
+    let lex = Arc::new(Lexicon::parse("ㄏㄠˇ 好 -1.0\nㄏㄠˇ 豪 -3.0\n").unwrap());
+    for scheme in [0, 1] {
+        let mut e = Engine::with_lexicon(lex.clone(), Layout::Standard);
+        e.set_key_scheme(scheme).unwrap().unwrap();
+        for ch in "cl3".repeat(MAX_SYLLABLES - 1).chars().chain(['c', 'l']) {
+            assert!(e.key(Key::ch(ch, 0)).unwrap().commit.is_empty());
+        }
+        let last = e.key(Key::ch('3', 0)).unwrap();
+        assert_eq!(last.commit, "好".repeat(MAX_SYLLABLES));
+        assert!(last.preedit.is_empty());
     }
 }

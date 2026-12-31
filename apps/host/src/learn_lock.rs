@@ -112,16 +112,9 @@ mod tests {
     const CHILD_KNOWN_FOLDER_TEST: &str = "learn_lock::tests::child_known_folder_systemroot_only";
     const CHILD_LOCK_TEST: &str = "learn_lock::tests::child_try_acquire_host_lock";
 
-    fn is_exact_child(name: &str) -> bool {
-        let a: Vec<String> = std::env::args().collect();
-        a.iter().any(|x| x == "--exact") && a.iter().any(|x| x == name)
-    }
-
     #[test]
+    #[ignore = "subprocess helper"]
     fn child_known_folder_systemroot_only() {
-        if !is_exact_child(CHILD_KNOWN_FOLDER_TEST) {
-            return;
-        }
         // Must succeed even when the ONLY environment variable is `SystemRoot`.
         assert!(std::env::var_os("LOCALAPPDATA").is_none(), "LOCALAPPDATA must be absent in SystemRoot-only child");
         let p = fs::local_app_data_dir().expect("SHGetKnownFolderPath must succeed with SystemRoot-only environment");
@@ -137,7 +130,7 @@ mod tests {
         let out = Command::new(std::env::current_exe().expect("current_exe"))
             .env_clear()
             .env("SystemRoot", sys_root)
-            .args(["--exact", CHILD_KNOWN_FOLDER_TEST, "--nocapture"])
+            .args(["--ignored", "--exact", CHILD_KNOWN_FOLDER_TEST, "--nocapture"])
             .output()
             .expect("spawn SystemRoot-only child");
         assert!(
@@ -150,10 +143,8 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "subprocess helper"]
     fn child_try_acquire_host_lock() {
-        if !is_exact_child(CHILD_LOCK_TEST) {
-            return;
-        }
         let base = PathBuf::from(std::env::var_os(CHILD_LOCK_ENV).expect("lock base env"));
         match acquire_in_base(&base, "ShanjieLockTest") {
             LockOutcome::Acquired { .. } => println!("LOCK_RESULT=ACQUIRED"),
@@ -181,7 +172,7 @@ mod tests {
         // While parent holds `lock`, child process MUST observe `AlreadyHeld`.
         let out1 = Command::new(std::env::current_exe().expect("current_exe"))
             .env(CHILD_LOCK_ENV, &base)
-            .args(["--exact", CHILD_LOCK_TEST, "--nocapture"])
+            .args(["--ignored", "--exact", CHILD_LOCK_TEST, "--nocapture"])
             .output()
             .expect("spawn child 1");
         assert!(out1.status.success());
@@ -194,7 +185,7 @@ mod tests {
         drop(lock);
         let out2 = Command::new(std::env::current_exe().expect("current_exe"))
             .env(CHILD_LOCK_ENV, &base)
-            .args(["--exact", CHILD_LOCK_TEST, "--nocapture"])
+            .args(["--ignored", "--exact", CHILD_LOCK_TEST, "--nocapture"])
             .output()
             .expect("spawn child 2");
         assert!(out2.status.success());

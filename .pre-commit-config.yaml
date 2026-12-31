@@ -4,7 +4,8 @@
 #
 # Stage split:
 #   - pre-commit: offline local quality gate (hygiene, secrets, checksums, fmt, lines, x64 clippy, tests)
-#   - pre-push:   push-time checks not covered by pre-commit (32-bit i686 clippy and host tests, which need data/lm from scripts/fetch-models.ps1)
+#   - pre-push:   push-time checks not covered by pre-commit (32-bit i686 clippy, the typing bench, and host tests,
+#                 which need data/lm: run scripts/fetch-models.ps1 first)
 
 minimum_prek_version: "0.6.0"
 default_install_hook_types: [pre-commit, pre-push]
@@ -106,6 +107,24 @@ repos:
         groups: [rust]
         priority: 20
 
+      - id: test-bench-reports
+        name: "[scripts] test (bench reports)"
+        language: system
+        entry: python -B -m unittest discover -s scripts -p test_*.py
+        files: ^scripts/.*\.py$
+        pass_filenames: false
+        groups: [scripts]
+        priority: 20
+
+      - id: test-install-files
+        name: "[scripts] test (install file replacement)"
+        language: system
+        entry: pwsh -NoProfile -NonInteractive -File scripts/test-install-files.ps1
+        files: ^scripts/(install|test-install-files)\.ps1$
+        pass_filenames: false
+        groups: [scripts]
+        priority: 20
+
       # --- pre-commit: Cargo checks (serialized to avoid target/ lock contention) ---
       - id: cargo-clippy-x64
         name: "[rust] clippy (x64)"
@@ -120,16 +139,7 @@ repos:
         name: "[rust] clippy (engine bench-isa)"
         language: system
         entry: cargo clippy --locked -p bopomola-engine --all-targets --features bench-isa -- -D warnings
-        files: &engine_inputs ^(crates/(engine|shuangpin)/.*|Cargo\.(toml|lock)|\.cargo/config\.toml)$
-        pass_filenames: false
-        groups: [rust]
-        priority: 31
-
-      - id: cargo-clippy-typing-bench
-        name: "[rust] clippy (typing bench)"
-        language: system
-        entry: cargo clippy --locked -p bopomola-typing-bench --all-targets --all-features -- -D warnings
-        files: *rust_inputs
+        files: &engine_inputs ^(crates/(engine|shuangpin|protocol|winutil)/.*|apps/host/src/simplified\.rs|Cargo\.(toml|lock)|\.cargo/config\.toml)$
         pass_filenames: false
         groups: [rust]
         priority: 31
@@ -144,7 +154,7 @@ repos:
         priority: 40
 
       - id: cargo-test-tip
-        name: "[rust] test (tip)"
+        name: "[rust] test (tip, without desktop windows)"
         language: system
         entry: cargo test --locked -p bopomola-tip -- --test-threads=1
         files: *rust_inputs
@@ -179,7 +189,7 @@ repos:
         groups: [rust]
         priority: 44
 
-      # --- pre-push: 32-bit WOW64 target and host integration tests ---
+      # --- pre-push: 32-bit WOW64 target, typing bench and host integration tests (serialized as above) ---
       - id: cargo-clippy-i686
         name: "[rust] clippy (i686)"
         language: system
@@ -190,8 +200,28 @@ repos:
         groups: [rust]
         priority: 30
 
+      - id: cargo-clippy-typing-bench
+        name: "[rust] clippy (typing bench)"
+        language: system
+        entry: cargo clippy --locked -p bopomola-typing-bench --all-targets --all-features -- -D warnings
+        files: &typing_bench_inputs (\.(rs|slint)|(^|/)Cargo\.toml|^Cargo\.lock|^\.cargo/config\.toml|^assets/(profile|shanjie)\.ico|^apps/typing-bench/fixtures/.*|^data/opencc/.*)$
+        pass_filenames: false
+        stages: [pre-push]
+        groups: [rust]
+        priority: 31
+
+      - id: cargo-test-typing-bench
+        name: "[rust] test (typing bench)"
+        language: system
+        entry: cargo test --locked -p bopomola-typing-bench --all-targets --all-features
+        files: *typing_bench_inputs
+        pass_filenames: false
+        stages: [pre-push]
+        groups: [rust]
+        priority: 32
+
       - id: cargo-test-host
-        name: "[rust] test (host with models)"
+        name: "[rust] test (host; needs scripts/fetch-models.ps1)"
         language: system
         entry: cargo test --locked -p bopomola-host
         files: *rust_inputs

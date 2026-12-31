@@ -691,11 +691,10 @@ fn lookup_dirs_and_single_read_range_exact_equivalence() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
-/// Verify `Core::startup_view()` drops its transient `TempMapped` immediately (leaving 0 persistent
-/// mmap VMA for this fixture's `(dev, ino)`), and that a zero-length pack word span on a cached core
-/// returns `""` without panicking.
+/// `Core::startup_view()` answers like the block-cached core it reads, which stays block-cached, and a zero-length pack word span on
+/// it returns `""` without panicking.
 #[test]
-fn startup_view_leaves_zero_persistent_vma() {
+fn startup_view_matches_a_cached_core_and_takes_empty_pack_words() {
     let delta = crate::tone3::neutral_delta();
     let d = engine_dir("sv-zero-vma", Some(DIGITS));
     let bin = d.join(crate::engine::LEXICON_BIN_FILE);

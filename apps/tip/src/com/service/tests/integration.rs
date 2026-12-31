@@ -271,7 +271,8 @@ fn a_field_that_does_not_say_what_it_takes_is_an_ordinary_one() {
 }
 
 #[test]
-fn password_and_pin_blocks_anchor_cache_gui_caret_layout_retry_and_async_read() {
+#[ignore = "requires a Windows desktop"]
+fn desktop_password_and_pin_blocks_anchor_cache_gui_caret_layout_retry_and_async_read() {
     let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let dim: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
     let ctx_obj = ComObject::new(MockContext::new(dim.clone()));
@@ -359,7 +360,8 @@ fn password_and_pin_blocks_anchor_cache_gui_caret_layout_retry_and_async_read() 
 }
 
 #[test]
-fn layout_sink_lifecycle_reentrancy_rollback_and_zero_leak() {
+#[ignore = "requires a Windows desktop"]
+fn desktop_layout_sink_lifecycle_reentrancy_rollback_and_zero_leak() {
     let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let normal_edit = create_test_edit_hwnd(false);
     let out = cand_out();

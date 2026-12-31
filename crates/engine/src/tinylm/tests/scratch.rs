@@ -1,4 +1,4 @@
-use super::fixtures::{Store, as_pairs, bits, random_file, random_file_dims, shipped_bytes, test_items};
+use super::fixtures::{Store, as_pairs, bits, boundary_model, random_file, random_file_dims, test_items};
 use crate::tinylm::inference::prefix::prefix_kv_counter;
 use crate::tinylm::inference::{ScratchBuf, ScratchLoan, WeightScratchLoan, forget_pred_in, forget_pred_in_with_hook};
 use crate::tinylm::{Backend, TinyLm};
@@ -135,7 +135,6 @@ fn scratch_reuse_bit_for_bit_across_shapes_and_over_capacity() {
     };
 
     let bytes_d64 = random_file_dims(Store::Int8, 2, 4, 64, 16, 120);
-    check("d64/plain", &bytes_d64, Backend::Plain, true);
     check("d64/default", &bytes_d64, Backend::DEFAULT, true);
 }
 
@@ -170,14 +169,13 @@ fn scratch_contention_uses_temp_and_matches_bit_for_bit() {
     };
 
     let bytes_d64 = random_file_dims(Store::Int8, 2, 4, 64, 24, 120);
-    check("d64/plain", &bytes_d64, Backend::Plain);
     check("d64/default", &bytes_d64, Backend::DEFAULT);
 }
 
 /// TLM-SCRATCH-1 (c): recovering from a poisoned `Mutex<Option<Scratch>>` whose 6 buffers
 /// (including `kv` and tails extending past `need`) are filled with `f32::NAN` produces
 /// bit-identical LLs on both ragged-padded `ll_batch` and multi-group prefix-KV `rerank_ll_with`
-/// for both `Backend::DEFAULT` and `Backend::Plain`.
+/// for `Backend::DEFAULT`.
 #[cfg(panic = "unwind")]
 #[test]
 fn scratch_poison_recovers_from_nan_filled_buffers_bit_for_bit() {
@@ -240,7 +238,6 @@ fn scratch_poison_recovers_from_nan_filled_buffers_bit_for_bit() {
     };
 
     let bytes_d64 = random_file_dims(Store::Int8, 2, 4, 64, 24, 120);
-    check("d64/plain", &bytes_d64, Backend::Plain, true);
     check("d64/default", &bytes_d64, Backend::DEFAULT, true);
 }
 
@@ -365,7 +362,7 @@ fn kept_token_bits(m: &TinyLm) -> Vec<u32> {
 /// scratch (a poisoned one too) still reclaims it, while a clear alone keeps the scratch.
 #[test]
 fn releasing_the_rows_cache_zeroes_its_tokens_and_a_clear_does_not_lose_a_trim() {
-    let m = TinyLm::parse(shipped_bytes()).unwrap();
+    let m = boundary_model("今天下午我們一起去公園氣");
     let key = m.key_for_pred("今天下午我們一起去公園", 2);
     let fill = || {
         m.ll_pred(&["天氣", "我們"], &key).unwrap().unwrap();
@@ -427,7 +424,7 @@ fn releasing_the_rows_cache_zeroes_its_tokens_and_a_clear_does_not_lose_a_trim()
 /// earlier epoch neither scores nor keeps its text; a poisoned scratch's cache is not reused. The LLs stay those of a fresh scratch.
 #[test]
 fn the_kept_prefix_is_forgotten_and_not_reused_after_a_poison() {
-    let m = TinyLm::parse(shipped_bytes()).unwrap();
+    let m = boundary_model("今天下午我們一起去公園氣明早上要山看日出然後吃餐");
     let cands = ["天氣", "我們", "公園"];
     let key = m.key_for_pred("今天下午我們一起去公園", 2);
     let call = || {

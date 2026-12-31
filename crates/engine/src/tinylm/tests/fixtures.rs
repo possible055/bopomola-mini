@@ -1,8 +1,12 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use crate::ManualSet;
 use crate::tinylm::rerank::colloquial::Colloquial;
-use crate::tinylm::{HEADER_V6, MAGIC, MAGIC_V6, VERSION, VERSION_V6};
+use crate::tinylm::{
+    FLAG_EOS, FLAG_SEP, HEADER_V5, HEADER_V6, HEADER_V7, MAGIC, MAGIC_V6, MAGIC_V7, TinyLm, VERSION, VERSION_V6,
+    VERSION_V7,
+};
 
 /// Uniform in +-s from a fixed LCG.
 pub(super) fn rnd(state: &mut u64, s: f32) -> f32 {
@@ -270,7 +274,17 @@ pub(super) fn shipped_sjtl() -> PathBuf {
     p
 }
 
-pub(super) fn shipped_bytes() -> &'static [u8] {
-    static BYTES: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-    BYTES.get_or_init(|| std::fs::read(shipped_sjtl()).unwrap())
+pub(crate) fn boundary_model(text: &str) -> TinyLm {
+    let vocab: BTreeSet<char> = text.chars().collect();
+    let mut bytes = random_file_v6(Store::Int8, 2, 4, 64, 64, vocab.len() + 5, 62, 4);
+    bytes[..8].copy_from_slice(MAGIC_V7);
+    bytes[8..12].copy_from_slice(&VERSION_V7.to_le_bytes());
+    bytes[HEADER_V5..HEADER_V5 + 4].copy_from_slice(&(FLAG_SEP | FLAG_EOS).to_le_bytes());
+    // SJTL0007 reserves a vocabulary ID for EOS without storing a code point for it.
+    let end = HEADER_V7 + 4 * vocab.len();
+    bytes.drain(end..end + 4);
+    for (slot, c) in bytes[HEADER_V7..end].chunks_exact_mut(4).zip(vocab) {
+        slot.copy_from_slice(&(c as u32).to_le_bytes());
+    }
+    TinyLm::parse(&bytes).unwrap()
 }

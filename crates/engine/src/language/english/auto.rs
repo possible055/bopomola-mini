@@ -611,14 +611,12 @@ mod tests {
         assert!(AutoTable::load(&write("kover.tsv", format!("{head}D\t{kover}\t1\t1\n").as_bytes())).is_none());
         // Shipped english.tsv parity
         let shipped = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/lexicon/english.tsv");
-        if shipped.is_file() {
-            let text = std::fs::read_to_string(&shipped).unwrap();
-            let (p, l) = (AutoTable::parse(&text).unwrap(), AutoTable::load(&shipped).unwrap());
-            assert_eq!(l.field_bytes(), p.field_bytes());
-            assert_eq!(l.words().collect::<Vec<_>>(), p.words().collect::<Vec<_>>());
-            for (c, w) in [("的", "ok"), ("是", "chatgpt"), ("", "unseenword")] {
-                assert_eq!(l.lp_e(c, w).to_bits(), p.lp_e(c, w).to_bits());
-            }
+        let text = std::fs::read_to_string(&shipped).unwrap();
+        let (p, l) = (AutoTable::parse(&text).unwrap(), AutoTable::load(&shipped).unwrap());
+        assert_eq!(l.field_bytes(), p.field_bytes());
+        assert_eq!(l.words().collect::<Vec<_>>(), p.words().collect::<Vec<_>>());
+        for (c, w) in [("的", "ok"), ("是", "chatgpt"), ("", "unseenword")] {
+            assert_eq!(l.lp_e(c, w).to_bits(), p.lp_e(c, w).to_bits());
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

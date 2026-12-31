@@ -72,10 +72,8 @@ fn null_focus_bounce_and_grace_window_decisions() {
 }
 
 #[test]
+#[ignore = "subprocess helper"]
 fn timer_tls_touched_child() {
-    if std::env::var_os("SHANJIE_TEST_TLS_CHILD").is_none() {
-        return;
-    }
     assert!(!timers::attempted(), "TIMER_TLS_TOUCHED must start false in a fresh process");
 
     let svc = ComObject::new(TextService::new());
@@ -94,12 +92,17 @@ fn timer_tls_touched_child() {
 #[test]
 fn timer_tls_touched_latch_starts_false_and_flips_on_mark() {
     let exe = std::env::current_exe().expect("current_exe");
-    let st = std::process::Command::new(exe)
-        .args(["--exact", "com::service::tests::rules::timer_tls_touched_child", "--nocapture"])
-        .env("SHANJIE_TEST_TLS_CHILD", "1")
-        .status()
+    let out = std::process::Command::new(exe)
+        .args(["--ignored", "--exact", "com::service::tests::rules::timer_tls_touched_child", "--nocapture"])
+        .output()
         .expect("spawn timer_tls_touched_child");
-    assert!(st.success(), "timer_tls_touched_child failed with {st}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains("test result: ok. 1 passed;"),
+        "timer_tls_touched_child failed or did not run ({}): {stdout}{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 #[test]

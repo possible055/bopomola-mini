@@ -1,15 +1,9 @@
+use super::TempDir;
 use crate::block_cache::{self, BLOCK_SIZE, BlockFile, LocalBlocks};
 use crate::engine::{AssetMode, Engine, Key, LEXICON_BIN_FILE, Layout, PREDIDX_BIN_FILE};
 use crate::lm::Profile;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-
-fn temp_dir(tag: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!("shanjie-fullmap-{tag}-{}-{nanos}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 fn file_backed(path: &Path) -> BlockFile {
     let (f, len) = crate::mmap::open_regular_file(path, None).unwrap();
@@ -44,10 +38,10 @@ fn mapped_and_cached_backings_read_the_same_bytes() {
     if !in_child("lexicon::tests::fullmap::mapped_and_cached_backings_read_the_same_bytes") {
         return;
     }
-    let dir = temp_dir("bytes");
+    let dir = TempDir::new("bytes");
     let len = BLOCK_SIZE * 3 + 137;
     let bytes: Vec<u8> = (0..len).map(|i| ((i.wrapping_mul(131)) ^ (i >> 5) ^ 0x5A) as u8).collect();
-    let path = dir.join("a.bin");
+    let path = dir.0.join("a.bin");
     std::fs::write(&path, &bytes).unwrap();
     let (c, m) = (file_backed(&path), whole_mapped(&path));
     assert!(m.is_mapped() && !c.is_mapped());
@@ -135,8 +129,6 @@ fn mapped_and_cached_backings_read_the_same_bytes() {
         same!("read_array<16>", |f: &BlockFile| f.read_array::<16>(off));
     }
     assert_eq!(c.stream_sha256_hex().unwrap(), m.stream_sha256_hex().unwrap());
-    drop((c, m));
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// `binary_search_*` give the same result on both backings, for keys present, absent, below the first and above the last, with the
@@ -148,7 +140,7 @@ fn binary_searches_agree_on_both_backings() {
     if !in_child("lexicon::tests::fullmap::binary_searches_agree_on_both_backings") {
         return;
     }
-    let dir = temp_dir("bsearch");
+    let dir = TempDir::new("bsearch");
     let n = 3000usize; // 4-byte entries span three blocks; 8-byte ones six
     let keys: Vec<u64> = (0..n as u64).map(|i| i * 7 + 3).collect();
     let mut u24 = Vec::new();
@@ -163,7 +155,7 @@ fn binary_searches_agree_on_both_backings() {
     let mut targets: Vec<u64> = vec![0, 1, 2, 3, 4, 10, keys[n - 1], keys[n - 1] + 1, keys[n - 1] + 100];
     targets.extend(keys.iter().step_by(97).flat_map(|&k| [k, k + 1, k.saturating_sub(1)]));
     for (name, table) in [("u24", &u24), ("u32", &u32s), ("u64", &u64s)] {
-        let path = dir.join(format!("{name}.bin"));
+        let path = dir.0.join(format!("{name}.bin"));
         let mut bytes = vec![0xA5u8; pad];
         bytes.extend_from_slice(table);
         std::fs::write(&path, &bytes).unwrap();
@@ -195,7 +187,6 @@ fn binary_searches_agree_on_both_backings() {
         let pb = panic_of(|| drop(m.binary_search_u24_le(pad, over, u32::MAX >> 8)));
         assert_eq!(pa, pb, "{name}: past the end");
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 fn shipping_lm_files(root: &Path) -> Vec<PathBuf> {
@@ -217,19 +208,11 @@ struct CacheUse {
     resident: usize,
 }
 
-struct TempDir(PathBuf);
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn prepare_engine_dir() -> TempDir {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let files = shipping_lm_files(&root);
-    let dir = temp_dir("engine");
-    let (lex, lmd) = (dir.join("lex"), dir.join("lm"));
+    let dir = TempDir::new("engine");
+    let (lex, lmd) = (dir.0.join("lex"), dir.0.join("lm"));
     std::fs::create_dir_all(&lex).unwrap();
     std::fs::create_dir_all(&lmd).unwrap();
     for entry in std::fs::read_dir(root.join("data/lexicon")).unwrap() {
@@ -248,7 +231,7 @@ fn prepare_engine_dir() -> TempDir {
     crate::lexbin::write_atomic(&lex.join(LEXICON_BIN_FILE), &crate::lexbin::build_image(&lex).unwrap()).unwrap();
     crate::lexbin::write_atomic(&lex.join(PREDIDX_BIN_FILE), &crate::predidx::build_image(&lex, &model).unwrap())
         .unwrap();
-    TempDir(dir)
+    dir
 }
 
 fn engine_cache_use(dir: &Path, mode: AssetMode) -> CacheUse {
@@ -309,11 +292,10 @@ fn run_child(name: &str, envs: &[(&str, &std::ffi::OsStr)]) {
         cmd.env(k, v);
     }
     let out = cmd.output().expect("spawn the isolated child");
-    eprintln!("{}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        out.status.success(),
-        "isolated child {name} failed:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&out.stdout),
+        out.status.success() && stdout.contains("test result: ok. 1 passed;"),
+        "isolated child {name} failed or did not run:\nstdout:\n{stdout}\nstderr:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
 }

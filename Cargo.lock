@@ -534,7 +534,7 @@ dependencies = [
 
 [[package]]
 name = "bopomola-config"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "bopomola-protocol",
  "windows",
@@ -543,7 +543,7 @@ dependencies = [
 
 [[package]]
 name = "bopomola-engine"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "bopomola-protocol",
  "bopomola-shuangpin",
@@ -554,7 +554,7 @@ dependencies = [
 
 [[package]]
 name = "bopomola-host"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "bopomola-config",
  "bopomola-engine",
@@ -568,11 +568,11 @@ dependencies = [
 
 [[package]]
 name = "bopomola-protocol"
-version = "0.1.2"
+version = "0.1.3"
 
 [[package]]
 name = "bopomola-settings"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "bopomola-config",
  "bopomola-protocol",
@@ -586,11 +586,11 @@ dependencies = [
 
 [[package]]
 name = "bopomola-shuangpin"
-version = "0.1.2"
+version = "0.1.3"
 
 [[package]]
 name = "bopomola-tip"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "bopomola-protocol",
  "bopomola-winres",
@@ -602,7 +602,7 @@ dependencies = [
 
 [[package]]
 name = "bopomola-typing-bench"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "bopomola-config",
  "bopomola-engine",
@@ -615,11 +615,11 @@ dependencies = [
 
 [[package]]
 name = "bopomola-winres"
-version = "0.1.2"
+version = "0.1.3"
 
 [[package]]
 name = "bopomola-winutil"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "bopomola-protocol",
  "windows",

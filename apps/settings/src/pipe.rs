@@ -50,11 +50,6 @@ fn open_verified_detailed(me: &Facts, pipe_name: &[u16], expected_host: &Path) -
     Ok(pipe)
 }
 
-#[cfg(test)]
-fn open_verified(me: &Facts, pipe_name: &[u16], expected_host: &Path) -> Option<Pipe> {
-    open_verified_detailed(me, pipe_name, expected_host).ok()
-}
-
 fn connect_and_hello_detailed(me: &Facts) -> Result<(Pipe, u64, ClientConfig), OpenPipeErr> {
     let sid = token::sid_string(&me.user).ok_or(OpenPipeErr::Other)?;
     let pipe_name: Vec<u16> = proto::pipe_name(&sid, me.session).encode_utf16().chain([0]).collect();
@@ -120,104 +115,55 @@ pub fn clear_learning_status(me: &Facts) -> ClearPipeResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::Foundation::{ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE};
-    use windows::Win32::Storage::FileSystem::{FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX};
-    use windows::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
+    use windows::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
     use windows::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+        CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
     };
     use windows::Win32::System::Threading::GetCurrentProcess;
 
-    /// WIN-W1 §3.1 (W1-02): `server_ok` strictly enforces fail-closed image path, pipe owner SID == current user,
-    /// and Medium non-AC non-restricted server token (passing on both Medium desktop and elevated CI/188 runners).
+    fn test_server(tag: &str) -> (Vec<u16>, fs::OwnedHandle) {
+        let name: Vec<_> =
+            format!(r"\\.\pipe\shanjie-settings-test-{tag}-{}", std::process::id()).encode_utf16().chain([0]).collect();
+        // SAFETY: the name is NUL-terminated. The client can open a fresh instance before ConnectNamedPipe.
+        let handle = unsafe {
+            CreateNamedPipeW(
+                PCWSTR(name.as_ptr()),
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                4096,
+                4096,
+                0,
+                None,
+            )
+        };
+        assert_ne!(handle, INVALID_HANDLE_VALUE, "test pipe created");
+        (name, fs::OwnedHandle(handle))
+    }
+
     #[test]
     fn server_ok_rejects_mismatched_server_image() {
         let me = token::process_facts().expect("own token");
         let own_exe = fs::module_path(None).expect("own exe path");
         let bogus_host = PathBuf::from(r"C:\NonExistent\shanjie-host.exe");
+        let someone_else = Facts { user: Vec::new(), ..token::process_facts().expect("own token") };
+        let eligible = matches!((me.integrity, &me.app_container, me.restricted), (token::MEDIUM_RID, None, false));
 
-        // 1. Image path verification: exact match succeeds, mismatched path fails closed.
-        // SAFETY: pseudo handle of current process.
-        unsafe {
-            let self_proc = GetCurrentProcess();
-            assert!(pipeio::image_ok(&own_exe, self_proc), "own image path matches");
-            assert!(!pipeio::image_ok(&bogus_host, self_proc), "mismatched image path rejected");
-            let want_token_ok = me.integrity == token::MEDIUM_RID && me.app_container.is_none() && !me.restricted;
-            assert_eq!(
-                pipeio::server_token_ok(&me, self_proc),
-                want_token_ok,
-                "server_token_ok matches strict Medium non-AC non-restricted rule"
-            );
-        }
+        // SAFETY: pseudo handle of the current process.
+        let self_proc = unsafe { GetCurrentProcess() };
+        assert!(pipeio::image_ok(&own_exe, self_proc), "own image path matches");
+        assert!(!pipeio::image_ok(&bogus_host, self_proc), "mismatched image path rejected");
+        assert_eq!(pipeio::server_token_ok(&me, self_proc), eligible, "only unrestricted Medium desktop tokens");
+        assert!(!pipeio::server_token_ok(&someone_else, self_proc), "another user's server is refused");
 
-        // 2. End-to-end pipe verification: mismatched server image is ALWAYS rejected.
-        let name: Vec<u16> =
-            format!(r"\\.\pipe\shanjie-settings-test-srv-{}", std::process::id()).encode_utf16().chain([0]).collect();
-        // SAFETY: test pipe owned by `Pipe`.
-        let server = unsafe {
-            let h = CreateNamedPipeW(
-                PCWSTR(name.as_ptr()),
-                PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                1,
-                4096,
-                4096,
-                0,
-                None,
-            );
-            assert!(h != INVALID_HANDLE_VALUE, "test pipe created");
-            Pipe::new(h).expect("event")
-        };
-        let mut ov = OVERLAPPED { hEvent: server.event(), ..Default::default() };
-        // SAFETY: `ov` stays alive across connect.
-        let pending = unsafe { ConnectNamedPipe(server.handle(), Some(&mut ov)) };
+        let (name, _server) = test_server("wrong-image");
+        assert!(matches!(open_verified_detailed(&me, &name, &bogus_host), Err(OpenPipeErr::Other)));
 
-        assert!(open_verified(&me, &name, &bogus_host).is_none(), "mismatched server image must be refused");
-
-        if let Err(e) = pending {
-            if pipeio::win32(&e) == ERROR_IO_PENDING.0 {
-                let mut n = 0u32;
-                // SAFETY: `ov` is live.
-                let _ = unsafe { GetOverlappedResult(server.handle(), &ov, &mut n, true) };
-            } else {
-                assert!(pipeio::win32(&e) == ERROR_PIPE_CONNECTED.0);
-            }
-        }
-        drop(server);
-
-        // 3. Matching own image on a fresh pipe instance:
-        //    - Plain Medium desktop where pipe owner == user SID -> passes `server_ok`.
-        //    - Elevated shell (e.g. CI/188 with HIGH_RID / BUILTIN\Administrators owner) -> STILL fails closed.
-        let name2: Vec<u16> = format!(r"\\.\pipe\shanjie-settings-test-srv-ok-{}", std::process::id())
-            .encode_utf16()
-            .chain([0])
-            .collect();
-        // SAFETY: test pipe owned by `Pipe`.
-        let server2 = unsafe {
-            let h = CreateNamedPipeW(
-                PCWSTR(name2.as_ptr()),
-                PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                1,
-                4096,
-                4096,
-                0,
-                None,
-            );
-            assert!(h != INVALID_HANDLE_VALUE);
-            Pipe::new(h).expect("event")
-        };
-        let mut ov2 = OVERLAPPED { hEvent: server2.event(), ..Default::default() };
-        // SAFETY: `ov2` stays alive.
-        let _ = unsafe { ConnectNamedPipe(server2.handle(), Some(&mut ov2)) };
-        let expect_pass = me.integrity == token::MEDIUM_RID
-            && me.app_container.is_none()
-            && !me.restricted
-            && pipeio::pipe_owner(server2.handle()).as_deref() == Some(me.user.as_slice());
-        assert_eq!(
-            open_verified(&me, &name2, &own_exe).is_some(),
-            expect_pass,
-            "server_ok must pass iff Medium non-AC non-restricted user owns the pipe and image matches"
-        );
+        let (name, server) = test_server("own-image");
+        let owner = pipeio::pipe_owner(server.0).expect("query the test pipe owner");
+        let client = open_verified_detailed(&me, &name, &own_exe);
+        assert!(!matches!(client, Err(OpenPipeErr::NotFound)), "the test pipe must exist");
+        assert_eq!(client.is_ok(), eligible && owner == me.user, "own image, eligible token and matching owner");
     }
 }

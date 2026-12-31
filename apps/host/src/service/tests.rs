@@ -1,5 +1,6 @@
 mod reload;
 mod simplified;
+mod slots;
 
 use super::rerank::Owner;
 use super::{BackgroundWorker, ConnAuth, InputService, run_job};
@@ -10,6 +11,7 @@ use bopomola_config::{MemoryStore, ProfileMode, SettingKey, Settings, SettingsSt
 use bopomola_engine::api::{Assets, BackgroundJob};
 use bopomola_engine::engine::{AssetMode, Engine, Key as CoreKey};
 use bopomola_engine::flypy::ShuangpinScheme;
+use bopomola_engine::learn_store;
 use bopomola_engine::lm::Profile;
 use bopomola_protocol::{
     self as proto, APP_CHAT_CHAT, APP_CHAT_FORMAL, APP_CHAT_HIDDEN, ClientMsg, Key, MenuAction, PollResult, ServerMsg,
@@ -229,12 +231,18 @@ fn app_container_cannot_probe_app_profiles_and_toggle_respects_auth() {
 
 #[test]
 fn clear_learning_respects_auth_gate() {
-    let (svc, _) = make_service(Settings::default());
+    let dir = LearningDir::new("clear-auth");
+    let (svc, _) = make_service_with(Settings::default(), Some(dir.0.clone()));
+    let word = teach(&svc, "ji3");
+    assert!(dir.words().contains(&word), "the choice was learned before the clear request");
     let denied = ConnAuth { may_clear_learning: false, ..ConnAuth::default() };
     assert!(svc.handle(1, ClientMsg::ClearLearning, &denied).is_none());
+    assert!(dir.words().contains(&word), "a denied clear keeps the learned word");
 
     let allowed = ConnAuth { may_clear_learning: true, ..ConnAuth::default() };
-    assert!(matches!(svc.handle(1, ClientMsg::ClearLearning, &allowed), Some(ServerMsg::Cleared { .. })));
+    assert!(matches!(svc.handle(1, ClientMsg::ClearLearning, &allowed), Some(ServerMsg::Cleared { ok: true })));
+    assert!(!dir.0.join(learn_store::FILE).try_exists().unwrap(), "an allowed clear removes the learning file");
+    assert!(svc.slot.lock().unwrap().engine.learner().records().is_empty(), "the live engine was cleared");
 }
 
 #[test]
@@ -528,13 +536,15 @@ fn wire_special_key_codes_match_engine_key_kind() {
     let _ = send_key(&svc, 1, 1, Key { kind: 6, ch: 0, modifiers: 0 }, &auth);
     let left_out = send_key(&svc, 1, 1, left, &auth);
     assert_eq!(left_out.cursor_utf16, 1, "Left (kind 7) must move cursor left");
-    // Keypad (kind 16) is recognized and not dropped.
-    let _ = send_key(&svc, 1, 1, keypad_1, &auth);
+    // Keypad (kind 16) types its digit at the cursor.
+    let typed = send_key(&svc, 1, 1, keypad_1, &auth);
+    assert_eq!((typed.handled, utf16_to_string(&typed.preedit).as_str(), typed.cursor_utf16), (true, "你1好", 2));
     // Invalid Unicode scalar for Char and disallowed Keypad char are rejected without mutating composition.
     let bad_char = send_key(&svc, 1, 1, Key { kind: 1, ch: 0xD800, modifiers: 0 }, &auth);
     assert!(!bad_char.handled);
     let bad_kp = send_key(&svc, 1, 1, Key { kind: 16, ch: 'a' as u32, modifiers: 0 }, &auth);
     assert!(!bad_kp.handled);
+    assert_eq!(utf16_to_string(&send_key(&svc, 1, 1, key_enter(), &auth).commit), "你1好");
 }
 
 fn send_key_ctx(svc: &InputService, conn: u64, ctx: u64, key: Key, left_context: &str, auth: &ConnAuth) -> proto::Out {
@@ -664,9 +674,8 @@ impl LearningDir {
         Self(dir)
     }
 
-    /// The words on record, in file order; empty without a file.
     fn words(&self) -> Vec<String> {
-        let text = std::fs::read_to_string(self.0.join("learning.tsv")).unwrap_or_default();
+        let text = std::fs::read_to_string(self.0.join(learn_store::FILE)).expect("read the learning file");
         text.lines().skip(1).filter_map(|l| l.split('\t').nth(2)).map(str::to_owned).collect()
     }
 }
@@ -718,7 +727,7 @@ fn cleared_learning_stays_cleared_when_a_rebuilt_engine_was_waiting() {
     let (svc, store) = make_service_with(Settings::default(), Some(dir.0.clone()));
     let auth = ConnAuth::default();
     let first = teach(&svc, "ji3");
-    assert!(dir.words().contains(&first), "{first} is learned: {:?}", dir.words());
+    assert!(dir.words().contains(&first), "the first choice was learned");
 
     // The rebuilt engine waits for the composition to end; the user clears the learning memory meanwhile.
     let _ = learning_key(&svc, ch('s'), "");
@@ -727,8 +736,8 @@ fn cleared_learning_stays_cleared_when_a_rebuilt_engine_was_waiting() {
     assert!(svc.handle(1, ClientMsg::Release { ctx: 1 }, &auth).is_none());
 
     let second = teach(&svc, "g4");
-    assert!(dir.words().contains(&second), "{second} is learned: {:?}", dir.words());
-    assert!(!dir.words().contains(&first), "{first} came back after the clear: {:?}", dir.words());
+    assert!(dir.words().contains(&second), "the second choice was learned");
+    assert!(!dir.words().contains(&first), "the first choice came back after the clear");
 }
 
 #[test]
@@ -739,11 +748,11 @@ fn words_learned_while_a_rebuilt_engine_waits_are_kept() {
     let _ = learning_key(&svc, ch('j'), "今天");
     toggle_acg_pack(&svc, &store);
     let first = teach(&svc, "i3");
-    assert!(dir.words().contains(&first), "{first} is learned: {:?}", dir.words());
+    assert!(dir.words().contains(&first), "the first choice was learned");
 
     let second = teach(&svc, "g4");
-    assert!(dir.words().contains(&second), "{second} is learned: {:?}", dir.words());
-    assert!(dir.words().contains(&first), "{first} was lost with the old engine: {:?}", dir.words());
+    assert!(dir.words().contains(&second), "the second choice was learned");
+    assert!(dir.words().contains(&first), "the first choice was lost with the old engine");
 }
 
 #[test]

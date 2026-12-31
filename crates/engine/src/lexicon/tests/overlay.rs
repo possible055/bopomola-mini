@@ -1,6 +1,7 @@
-use super::{data_root, lex, v};
+use super::{TempDir, data_root, lex, v};
 use crate::eval::*;
 use crate::*;
+use std::path::{Path, PathBuf};
 
 /// docs/spec/evaluation.md §3.6: forms-v2 puts the extra table's word pairs and forms.tsv's in one set, so one longest-match pass sees both.
 #[test]
@@ -243,76 +244,116 @@ fn layered_error_order() {
     );
 }
 
-/// `mcbpmf-data.txt` read line by line gives the reading table the whole text gives, on the shipped data with no pack and with all five: the dump of the
-/// table (every single-character pair of a character with two readings, `{:?}` of the t) and the summary tag.
-#[test]
-fn reading_table_streamed_equals_the_whole_text() {
-    let (dir, packs) = (data_root().join("data/lexicon"), data_root().join("data/packs"));
+/// A data folder with two packs, `it` and `meme`: characters of several readings, one of them only at the floor, a reading listed twice and rows
+/// that are not entries.
+fn small_data(root: &Path) -> (PathBuf, PathBuf) {
+    let (dir, packs) = (root.join("lexicon"), root.join("packs"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&packs).unwrap();
+    let base = "# header\n\
+        ㄒㄧㄥˊ 行 -3.0\nㄏㄤˊ 行 -6.8\nㄏㄤˋ 行 -6.8\nㄧㄣˊ 銀 -4.5\nㄉㄨㄥˋ 動 -3.9\nㄓㄨㄥˋ 重 -3.5\nㄔㄨㄥˊ 重 -6.8\n\
+        ㄈㄨˋ 複 -4.6\nㄋㄧˇ 你 -2.0\nㄋㄧˇ 擬 -4.0\nㄏㄠˇ 好 -2.2\nㄏㄠˋ 好 -5.0\n\
+        ㄧㄣˊ-ㄏㄤˊ 銀行 -4.0\nㄧㄣˊ-ㄏㄤˊ 銀行 -3.5\nㄒㄧㄥˊ-ㄉㄨㄥˋ 行動 -4.2\nㄔㄨㄥˊ-ㄈㄨˋ 重複 -4.4\nㄋㄧˇ-ㄏㄠˇ 你好 -3.0\n";
+    for (file, text) in [
+        ("mcbpmf-data.txt", base),
+        ("overlay-add.tsv", "ㄈㄨˋ-ㄏㄤˊ\t複行\t-5.0\t0\n"),
+        ("sandhi-add.tsv", ""),
+        ("names-add.tsv", ""),
+        (engine::VARIANT_ORDER_FILE, ""),
+        (engine::RERANK_PROTECT_FILE, ""),
+        ("demote.tsv", ""),
+        (engine::READING_EXEMPT_FILE, "# exempt\nㄏㄤˋ\t行\n"),
+    ] {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    std::fs::write(packs.join("it-add.tsv"), "ㄏㄥˊ\t行\t-5.5\tit\nㄔㄨㄥˊ-ㄉㄨㄥˋ\t重動\t-4.0\tit\n").unwrap();
+    std::fs::write(packs.join("meme-add.tsv"), "ㄋㄧˇ-ㄏㄤˊ\t你行\t-3.8\tmeme\n").unwrap();
+    (dir, packs)
+}
+
+/// The reading table is the same, dump (every single-character pair of a character with two readings, `{:?}` of the t) and summary tag, from the
+/// whole text of `mcbpmf-data.txt`, from the file read line by line, from its copy with `\r\n` line ends and from the index without the file.
+/// Returns the dump of each pack mask.
+fn reading_tables(tmp: &Path, dir: &Path, packs: &Path, masks: &[u32]) -> Vec<String> {
     let (base, exempt) = (
         std::fs::read_to_string(dir.join("mcbpmf-data.txt")).unwrap(),
         std::fs::read_to_string(dir.join(engine::READING_EXEMPT_FILE)).unwrap(),
     );
-    for mask in [0, engine::PACK_ALL] {
-        let (lex, _) = engine::load_lexicon_packs(&dir, Some((&packs, mask))).unwrap();
+    let (crlf, idx_dir) = (tmp.join("crlf"), tmp.join("index"));
+    std::fs::create_dir_all(&crlf).unwrap();
+    std::fs::create_dir_all(&idx_dir).unwrap();
+    std::fs::write(crlf.join("mcbpmf-data.txt"), base.replace('\n', "\r\n")).unwrap();
+    std::fs::write(crlf.join(engine::READING_EXEMPT_FILE), &exempt).unwrap();
+    let image = crate::lexbin::build_image(dir).unwrap();
+    crate::lexbin::write_atomic(&idx_dir.join(engine::LEXICON_BIN_FILE), &image).unwrap();
+    for f in [engine::VARIANT_ORDER_FILE, engine::RERANK_PROTECT_FILE, engine::READING_EXEMPT_FILE] {
+        std::fs::copy(dir.join(f), idx_dir.join(f)).unwrap();
+    }
+    let dumps = masks.iter().map(|&mask| {
+        let (lex, _) = engine::load_lexicon_packs(dir, Some((packs, mask))).unwrap();
         let whole = reading::ReadingDecode::new(&lex, &base)
             .with_exempt(&exempt)
             .unwrap()
             .with_mass(&lex, &base)
             .with_syllable_norm(&lex);
-        let streamed = engine::load_reading_decode(&lex, &dir).unwrap();
-        let (a, b) = (whole.dump_table(&lex), streamed.dump_table(&lex));
-        assert!(a.lines().count() > 100 && a == b, "mask {mask}: the dump of the table");
-        assert_eq!(whole.tag(), streamed.tag(), "mask {mask}: the tag");
-        // and through a file that holds the text with `\r\n` line ends: the same table
-        let crlf = std::env::temp_dir().join(format!("shanjie-readingcrlf-{}-{mask}", std::process::id()));
-        std::fs::create_dir_all(&crlf).unwrap();
-        std::fs::write(crlf.join("mcbpmf-data.txt"), base.replace('\n', "\r\n")).unwrap();
-        std::fs::write(crlf.join(engine::READING_EXEMPT_FILE), &exempt).unwrap();
-        let from_crlf = engine::load_reading_decode(&lex, &crlf).map(|rd| rd.dump_table(&lex));
-        let _ = std::fs::remove_dir_all(&crlf);
-        assert!(from_crlf.unwrap() == a, "mask {mask}: crlf");
-    }
-    // Index path: without mcbpmf-data.txt on disk, reading table built from SEG_BASE_MASS matches bit for bit.
-    let idx_dir = std::env::temp_dir().join(format!("shanjie-readingidx-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&idx_dir);
-    std::fs::create_dir_all(&idx_dir).unwrap();
-    let image = crate::lexbin::build_image(&dir).unwrap();
-    crate::lexbin::write_atomic(&idx_dir.join(engine::LEXICON_BIN_FILE), &image).unwrap();
-    for f in [engine::VARIANT_ORDER_FILE, engine::RERANK_PROTECT_FILE, engine::READING_EXEMPT_FILE] {
-        std::fs::copy(dir.join(f), idx_dir.join(f)).unwrap();
-    }
-    for mask in [0, engine::PACK_ALL] {
-        let (lex_text, _) = engine::load_lexicon_packs(&dir, Some((&packs, mask))).unwrap();
-        let (lex_idx, _) = engine::load_lexicon_packs(&idx_dir, Some((&packs, mask))).unwrap();
+        let dump = whole.dump_table(&lex);
+        for (route, from) in [("streamed", dir), ("crlf", crlf.as_path())] {
+            let table = engine::load_reading_decode(&lex, from).unwrap();
+            assert!(table.dump_table(&lex) == dump, "mask {mask}: {route} dump");
+            assert_eq!(table.tag(), whole.tag(), "mask {mask}: {route} tag");
+        }
+        let (lex_idx, _) = engine::load_lexicon_packs(&idx_dir, Some((packs, mask))).unwrap();
         assert_eq!(lex_idx.core_source(), "mmap");
-        let whole = reading::ReadingDecode::new(&lex_text, &base)
-            .with_exempt(&exempt)
-            .unwrap()
-            .with_mass(&lex_text, &base)
-            .with_syllable_norm(&lex_text);
         let from_idx = engine::load_reading_decode(&lex_idx, &idx_dir).unwrap();
-        assert!(whole.dump_table(&lex_text) == from_idx.dump_table(&lex_idx), "mask {mask}: index dump");
-        assert_eq!(whole.tag(), from_idx.tag(), "mask {mask}: index tag");
+        assert!(from_idx.dump_table(&lex_idx) == dump, "mask {mask}: index dump");
+        assert_eq!(from_idx.tag(), whole.tag(), "mask {mask}: index tag");
+        dump
+    });
+    dumps.collect()
+}
+
+#[test]
+fn reading_table_is_the_same_by_every_route() {
+    let tmp = TempDir::new("routes");
+    let (dir, packs) = small_data(&tmp.0);
+    let dumps = reading_tables(&tmp.0, &dir, &packs, &[0, engine::PACK_IT | engine::PACK_MEME]);
+    let value = |dump: &str, pair: &str| -> f64 {
+        dump.lines().find_map(|l| l.strip_prefix(pair)).unwrap_or_else(|| panic!("{pair}")).parse().unwrap()
+    };
+    assert_eq!(dumps[0].lines().count(), 7, "行 has three readings, 重 and 好 two");
+    assert_eq!(dumps[1].lines().count(), 8, "the pack adds one of 行");
+    for dump in &dumps {
+        assert!(value(dump, "行\tㄏㄤˊ\t") < 0.0, "counted from 銀行");
+        assert!(value(dump, "重\tㄔㄨㄥˊ\t") < 0.0, "counted from 重複");
+        assert_eq!(value(dump, "行\tㄏㄤˋ\t"), 0.0, "exempt");
     }
-    let _ = std::fs::remove_dir_all(&idx_dir);
+}
+
+#[test]
+fn the_shipped_reading_table_is_the_same_by_every_route() {
+    let tmp = TempDir::new("shipped");
+    let (dir, packs) = (data_root().join("data/lexicon"), data_root().join("data/packs"));
+    let dumps = reading_tables(&tmp.0, &dir, &packs, &[0, engine::PACK_ALL]);
+    for dump in dumps {
+        assert!(dump.lines().count() > 100);
+    }
 }
 
 /// A `mcbpmf-data.txt` that is not UTF-8 fails the load although the lexicon has no character the table counts (no floor pair, so the table is built
 /// without reading a row): the file is still read to its end, as the whole-file read did (`LoadError::Read`, so `shanjie_engine_load_lm` code 3).
 #[test]
 fn reading_table_load_reads_a_file_that_nothing_counts_to_its_end() {
-    let dir = std::env::temp_dir().join(format!("shanjie-readingbad-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = TempDir::new("readingbad");
+    let dir = tmp.0.as_path();
     let lex = lex("a 甲 -1.0\nb 乙 -1.0\n");
     std::fs::write(dir.join(engine::READING_EXEMPT_FILE), "# nothing\n").unwrap();
     std::fs::write(dir.join("mcbpmf-data.txt"), "a 甲 -1.0\nb 乙 -1.0\n").unwrap();
-    let ok = engine::load_reading_decode(&lex, &dir).map(|_| ());
+    let ok = engine::load_reading_decode(&lex, dir).map(|_| ());
     // the bad bytes come late in the file, after rows that parse
     std::fs::write(dir.join("mcbpmf-data.txt"), b"a \xe7\x94\xb2 -1.0\nb \xe4\xb9\x99 -1.0\n# \xff\xfe\n").unwrap();
-    let bad = engine::load_reading_decode(&lex, &dir);
+    let bad = engine::load_reading_decode(&lex, dir);
     std::fs::remove_file(dir.join("mcbpmf-data.txt")).unwrap();
-    let missing = engine::load_reading_decode(&lex, &dir);
-    let _ = std::fs::remove_dir_all(&dir);
+    let missing = engine::load_reading_decode(&lex, dir);
     ok.unwrap();
     assert!(
         matches!(bad, Err(engine::LoadError::Read { kind: std::io::ErrorKind::InvalidData, .. })),
@@ -351,42 +392,57 @@ fn typed(e: &mut engine::Engine, rows: &[Vec<String>]) -> Vec<engine::Output> {
 
 #[test]
 fn loads_in_any_order_repeated_or_retried_give_the_same_engine() {
-    let (dir, packs, lmd) =
-        (data_root().join("data/lexicon"), data_root().join("data/packs"), data_root().join("data/lm"));
-    let mut rows: Vec<Vec<String>> = Vec::new();
-    for (_, f) in engine::PACK_FILES {
-        let text = std::fs::read_to_string(packs.join(f)).unwrap();
-        let ls: Vec<&str> = text.lines().collect();
-        rows.extend(
-            ls.iter()
-                .step_by(ls.len() / 2)
-                .take(2)
-                .map(|l| l.split('\t').next().unwrap().split('-').map(String::from).collect()),
-        );
-    }
-    rows.push(["ㄋㄧˇ", "ㄏㄠˇ"].map(String::from).to_vec());
-    rows.push(["ㄐㄧㄣ", "ㄊㄧㄢ", "ㄊㄧㄢ", "ㄑㄧˋ", "ㄏㄠˇ"].map(String::from).to_vec());
-    let bigram = lmd.join("bigram.sjlm");
-    let colloq = std::env::temp_dir().join(format!("shanjie-overlay-colloquial-{}.sjlm", std::process::id()));
+    let tmp = TempDir::new("retry");
+    let root = tmp.0.as_path();
+    let (dir, packs) = small_data(root);
+    let rows: Vec<Vec<String>> = [
+        "ㄏㄥˊ",
+        "ㄔㄨㄥˊ-ㄉㄨㄥˋ",
+        "ㄋㄧˇ-ㄏㄤˊ",
+        "ㄋㄧˇ-ㄏㄠˇ",
+        "ㄧㄣˊ-ㄏㄤˊ-ㄒㄧㄥˊ-ㄉㄨㄥˋ",
+        "ㄋㄧˇ-ㄏㄠˇ-ㄧㄣˊ-ㄏㄤˊ-ㄔㄨㄥˊ-ㄈㄨˋ",
+        "ㄈㄨˋ-ㄏㄤˊ-ㄓㄨㄥˋ-ㄏㄠˋ",
+    ]
+    .iter()
+    .map(|r| r.split('-').map(String::from).collect())
+    .collect();
+    let (bigram, colloq) = (root.join("bigram.sjlm"), root.join("colloquial.sjlm"));
+
+    let model = lm::tests::lm_bytes(
+        &["<s>", "</s>", "你", "動", "好", "擬", "行", "重"],
+        &[0, 0, 1, 4, 5, 9, 6, 5],
+        &[(0, 10, &[(5, 9)]), (5, 9, &[(4, 5), (6, 3)])],
+    );
+    let classes = lm::test_classes(
+        &crate::storage::sha256::sha256(&model),
+        1,
+        0.5,
+        &[u16::MAX, u16::MAX, 0, 0, 0, 0, 0, 0],
+        &[1.0; 8],
+        &[0.25; 16],
+    );
+    std::fs::write(&bigram, model).unwrap();
+    std::fs::write(root.join("classes.sjc"), classes).unwrap();
     let table = lm::tests::lm_bytes(&["<s>", "</s>", "你", "好"], &[0, 0, 12, 8], &[(0, 4, &[(2, 4)])]);
     std::fs::write(&colloq, table).unwrap();
-    let fresh =
-        || engine::Engine::new_with_packs(&dir, engine::Layout::Standard, Some((&packs, engine::PACK_ALL))).unwrap();
+    let mask = engine::PACK_IT | engine::PACK_MEME;
+    let fresh = || engine::Engine::new_with_packs(&dir, engine::Layout::Standard, Some((&packs, mask))).unwrap();
 
     let mut reference = fresh();
+    let without = typed(&mut reference, &rows);
     reference.load_lm(&bigram).unwrap();
     reference.load_colloquial(&colloq).unwrap();
     let want = typed(&mut reference, &rows);
-    assert!(want.len() > 100);
+    assert!(want.len() > 60 && want != without, "premise: the model changes what is typed");
 
     let mut retried = fresh();
-    assert!(retried.load_lm(&lmd.join("no-such-model.sjlm")).is_err(), "a failed load_lm");
+    assert!(retried.load_lm(&root.join("no-such-model.sjlm")).is_err(), "a failed load_lm");
     retried.load_colloquial(&colloq).unwrap();
-    assert!(retried.load_lm(&lmd.join("no-such-model.sjlm")).is_err());
+    assert!(retried.load_lm(&root.join("no-such-model.sjlm")).is_err());
     retried.load_lm(&bigram).unwrap();
+    assert!(retried.colloquial().is_some(), "a later load_lm keeps the colloquial table");
     assert!(typed(&mut retried, &rows) == want, "reversed order after failed loads");
-    drop((reference, retried));
-    std::fs::remove_file(colloq).unwrap();
 }
 
 #[test]

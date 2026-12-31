@@ -387,10 +387,10 @@ fn shard_poison_recovery_clears_poison_and_restores_hits() {
             .env("SHANJIE_BC_POISON_CHILD", "1")
             .output()
             .expect("spawn isolated poison child");
+        let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(
-            out.status.success(),
-            "isolated poison recovery child failed:\nstdout:\n{}\nstderr:\n{}",
-            String::from_utf8_lossy(&out.stdout),
+            out.status.success() && stdout.contains("test result: ok. 1 passed;"),
+            "isolated poison recovery child failed or did not run:\nstdout:\n{stdout}\nstderr:\n{}",
             String::from_utf8_lossy(&out.stderr),
         );
         return;
@@ -534,10 +534,10 @@ fn cache_hard_cap_holds_above_32mib_scan() {
             .env("SHANJIE_BC_HARDCAP_CHILD", "1")
             .output()
             .expect("spawn isolated hardcap child");
+        let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(
-            out.status.success(),
-            "isolated hardcap child failed:\nstdout:\n{}\nstderr:\n{}",
-            String::from_utf8_lossy(&out.stdout),
+            out.status.success() && stdout.contains("test result: ok. 1 passed;"),
+            "isolated hardcap child failed or did not run:\nstdout:\n{stdout}\nstderr:\n{}",
             String::from_utf8_lossy(&out.stderr),
         );
         return;

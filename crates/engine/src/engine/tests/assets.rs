@@ -198,11 +198,9 @@ mod map_reads_tests {
     /// prediction row's cache and move the epoch on, so a row job planned before neither scores nor keeps its text; a non-empty left text keeps it.
     #[test]
     fn an_emptied_or_cleared_left_text_forgets_the_rows_cache() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
-        let mut e = Engine::new(&root.join("data/lexicon"), Layout::Standard).unwrap();
-        e.load_lm(&root.join("data/lm/bigram.sjlm")).unwrap();
-        e.load_tinylm(&root.join("data/lm/tinylm.sjtl")).unwrap();
-        let tl = e.tinylm.clone().expect("premise: the model");
+        let tl = Arc::new(crate::tinylm::tests::fixtures::boundary_model("今天下午我們一起去氣"));
+        let mut e = Engine::with_lexicon(Arc::new(Lexicon::parse("ㄅㄚ 八 -2.0\n").unwrap()), Layout::Standard);
+        e.set_tinylm(Some(tl.clone()));
         let fill = |tl: &TinyLm| {
             tl.ll_pred(&["天氣", "我們"], &tl.key_for_pred("今天下午我們一起去", 2)).unwrap().unwrap();
             assert!(tl.pred_kept_len() > 0, "premise: the row's cache holds a prefix");

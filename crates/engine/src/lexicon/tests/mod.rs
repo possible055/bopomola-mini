@@ -4,6 +4,30 @@ mod overlay;
 mod parsing;
 
 use crate::lexicon::{Lexicon, NoLearning, decode};
+use std::path::PathBuf;
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("shanjie-lexicon-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        if let Err(err) = std::fs::remove_dir_all(&self.0) {
+            if std::thread::panicking() {
+                eprintln!("could not remove test directory: {err}");
+            } else {
+                panic!("could not remove test directory: {err}");
+            }
+        }
+    }
+}
 
 fn lex(s: &str) -> Lexicon {
     Lexicon::parse(s).unwrap()

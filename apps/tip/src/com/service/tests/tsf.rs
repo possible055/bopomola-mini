@@ -10,7 +10,7 @@ use std::cell::Cell;
 use std::mem::ManuallyDrop;
 use std::ptr;
 use std::rc::Rc;
-use windows::Win32::Foundation::{E_FAIL, E_NOTIMPL, HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{E_NOTIMPL, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
@@ -158,15 +158,8 @@ fn on_tsf(test: impl FnOnce(&Rig)) {
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().expect("COM");
         {
-            let mgr: ITfThreadMgr = match CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER) {
-                Ok(mgr) => mgr,
-                Err(e) if e.code() == E_FAIL => {
-                    eprintln!("not run: this session has no desktop, so no TSF");
-                    CoUninitialize();
-                    return;
-                }
-                Err(e) => panic!("thread manager: {e:?}"),
-            };
+            let mgr: ITfThreadMgr =
+                CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER).expect("TSF needs a Windows desktop");
             let mut tid = 0u32;
             mgr.cast::<ITfThreadMgrEx>().unwrap().ActivateEx(&mut tid, TF_TMAE_NOACTIVATETIP).expect("activate");
             let doc_mgr = mgr.CreateDocumentMgr().expect("document manager");
@@ -190,7 +183,8 @@ fn on_tsf(test: impl FnOnce(&Rig)) {
 }
 
 #[test]
-fn a_highlight_change_alone_notifies_the_app_once() {
+#[ignore = "requires a Windows desktop"]
+fn desktop_a_highlight_change_alone_notifies_the_app_once() {
     on_tsf(|rig| {
         rig.show(2, 1);
         assert_eq!(rig.show(2, 2), 1, "highlight moved, text and caret unchanged");
@@ -199,7 +193,8 @@ fn a_highlight_change_alone_notifies_the_app_once() {
 }
 
 #[test]
-fn the_caret_follows_the_text_when_a_composition_ends() {
+#[ignore = "requires a Windows desktop"]
+fn desktop_the_caret_follows_the_text_when_a_composition_ends() {
     on_tsf(|rig| {
         rig.show(1, 0);
         assert_eq!(rig.caret(), 1);
@@ -220,7 +215,8 @@ fn the_caret_follows_the_text_when_a_composition_ends() {
 }
 
 #[test]
-fn secure_activation_ends_the_previous_one() {
+#[ignore = "requires a Windows desktop"]
+fn desktop_secure_activation_ends_the_previous_one() {
     on_tsf(|rig| {
         // SAFETY: live thread manager of this thread.
         let mgr: ITfThreadMgr = unsafe { CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER) }.unwrap();
@@ -238,7 +234,8 @@ fn secure_activation_ends_the_previous_one() {
 }
 
 #[test]
-fn a_keypad_key_types_one_symbol_and_closes_unless_pinned() {
+#[ignore = "requires a Windows desktop"]
+fn desktop_a_keypad_key_types_one_symbol_and_closes_unless_pinned() {
     const COMMA: usize = 0xBC;
     const Q: usize = 0x51;
     const PIN: usize = 0xC0;

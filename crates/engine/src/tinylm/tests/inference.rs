@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use super::fixtures::{Store, bits, random_file, random_file_dims, random_file_v6, shipped_bytes};
+use super::fixtures::{Store, bits, boundary_model, random_file, random_file_dims, random_file_v6};
 use crate::learn::SENTINEL;
 use crate::tinylm::inference::prefix::{group_by_effective_prefix, prefix_kv_counter, saved_prefix_rows};
 use crate::tinylm::trace::{self, TinyLmTraceStats};
@@ -44,10 +44,8 @@ fn dual_rerank_matches_single_across_threshold_and_partial_tiles() {
 #[test]
 fn ll_many_empty_candidates_short_circuits() {
     let m = TinyLm::parse(&random_file(true)).unwrap();
-    for be in [Backend::Plain, Backend::DEFAULT] {
-        assert_eq!(m.ll_many_with(be, &[("\u{4e01}\u{4e02}", ""), ("", "")]).unwrap(), [0.0, 0.0]);
-        assert_eq!(m.rerank_ll_with(be, &["", ""], "\u{4e01}\u{4e02}").unwrap(), [0.0, 0.0]);
-    }
+    assert_eq!(m.ll_many(&[("\u{4e01}\u{4e02}", ""), ("", "")]).unwrap(), [0.0, 0.0]);
+    assert_eq!(m.rerank_ll_with(Backend::DEFAULT, &["", ""], "\u{4e01}\u{4e02}").unwrap(), [0.0, 0.0]);
     assert!(m.scratch.lock().unwrap().is_none(), "no Scratch was created for empty candidates");
     assert!(!m.has_weight_scratch(), "no WeightScratch was created for empty candidates");
     // a batch with one scored candidate still scores it, and the empty one stays 0
@@ -474,7 +472,6 @@ fn one_character_and_nine_empty_key_candidates_match_bit_for_bit() {
         assert_eq!((st_nine.path, st_nine.prefix_rows, st_nine.logits_rows), ("prefix_tree", 10, 10), "{label}: nine");
     };
     let bytes_d64 = random_file_dims(Store::Int8, 2, 4, 64, 16, 120);
-    check("d64/plain", &bytes_d64, Backend::Plain);
     check("d64/default", &bytes_d64, Backend::DEFAULT);
 }
 
@@ -544,12 +541,13 @@ fn key_for_pred_cuts_the_front_by_whole_steps() {
 /// the LLs of a fresh scratch, computing only the rows the cache lacks; `trim_memory` drops the cache with the scratch.
 #[test]
 fn ll_pred_reuses_the_kept_prefix_bit_for_bit() {
-    let m = TinyLm::parse(shipped_bytes()).unwrap();
-    let fresh = TinyLm::parse(shipped_bytes()).unwrap();
     let text = "今天下午我們一起去公園散步然後再去吃晚餐好不好";
-    let key = |n: usize| m.key_for_pred(&text.chars().take(n).collect::<String>(), 2);
     let cands = ["天氣", "我們", "一起", "公園", "晚餐"];
-    let keys = [key(5), key(6), key(6), key(4), key(12), key(9), key(14), "完全不同的前文".to_string()];
+    let other = "完全不同的前文";
+    let vocab = format!("{text}氣{other}");
+    let (m, fresh) = (boundary_model(&vocab), boundary_model(&vocab));
+    let key = |n: usize| m.key_for_pred(&text.chars().take(n).collect::<String>(), 2);
+    let keys = [key(5), key(6), key(6), key(4), key(12), key(9), key(14), other.to_string()];
     for (i, k) in keys.iter().enumerate() {
         let got = m.ll_pred(&cands, k).unwrap().unwrap();
         let new_rows = prefix_kv_counter::PRED_NEW_ROWS.with(|c| c.get());
@@ -576,7 +574,7 @@ fn ll_pred_reuses_the_kept_prefix_bit_for_bit() {
 /// chunks: each candidate's LL in its order, with the working memory of one chunk.
 #[test]
 fn ll_pred_at_checks_the_epoch_first_and_scores_a_large_set_in_chunks() {
-    let m = TinyLm::parse(shipped_bytes()).unwrap();
+    let m = boundary_model("今天下午我們一起去公園氣晚餐你好大家");
     let key = m.key_for_pred("今天下午我們一起去公園", 2);
     let long = "我".repeat(m.ctx);
     let planned = m.pred_epoch();

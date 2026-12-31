@@ -97,7 +97,8 @@ fn r2_guard_catches_panic_silently_as_bare_e_fail_without_error_info() {
 }
 
 #[test]
-fn r2_popups_and_uielem_keep_empty_title_and_zero_on_clear_and_panic() {
+#[ignore = "requires a Windows desktop"]
+fn desktop_r2_popups_and_uielem_keep_empty_title_and_zero_on_clear_and_panic() {
     let _g = crate::GDI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let marker: Vec<u16> = MARKER.encode_utf16().collect();
     let rect = RECT { left: 100, top: 100, right: 160, bottom: 124 };

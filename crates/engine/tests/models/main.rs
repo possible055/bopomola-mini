@@ -409,16 +409,13 @@ fn auto_english_table_loads_from_data_folder_and_handles_missing_or_bad() {
     assert!(shipped.len() <= 6_000_000);
 
     let dir = temp_dir("auto-english");
-    for entry in fs::read_dir(lex_dir()).unwrap() {
-        let p = entry.unwrap().path();
-        if p.is_file() && p.file_name().unwrap() != "english.tsv" {
-            fs::copy(&p, dir.join(p.file_name().unwrap())).unwrap();
-        }
+    fs::write(dir.join("mcbpmf-data.txt"), "ㄅㄚ 八 -2.0\n").unwrap();
+    for name in ["overlay-add", "sandhi-add", "names-add", "variant-order", "rerank-protect", "demote", "std-exempt"] {
+        fs::write(dir.join(format!("{name}.tsv")), "").unwrap();
     }
 
     let build = |d: &Path| {
         let mut e = Engine::new(d, Layout::Standard).unwrap();
-        e.load_lm(&lm_dir().join("bigram.sjlm")).unwrap();
         e.set_english(true).unwrap();
         e.set_english_overwrite(false).unwrap();
         e
@@ -430,8 +427,9 @@ fn auto_english_table_loads_from_data_folder_and_handles_missing_or_bad() {
     assert!(!build(&dir).auto_table_loaded(), "malformed english.tsv fails softly without error");
 
     fs::copy(lex_dir().join("english.tsv"), dir.join("english.tsv")).unwrap();
-    let e = build(&dir);
+    let mut e = build(&dir);
     assert!(e.auto_table_loaded());
+    e.load_lm(&lm_dir().join("bigram.sjlm")).unwrap();
     let shared = e.share().unwrap();
     let e2 = Engine::new_shared(&shared, Layout::Standard, None).unwrap();
     assert!(e2.auto_table_loaded(), "shared engine preserves auto-english table");

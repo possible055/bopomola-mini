@@ -124,11 +124,9 @@ fn parse_accepts_unaligned_slice_and_odd_dims() {
     std::fs::write(&path, &file).unwrap();
     let mapped = TinyLm::load(&path).unwrap();
     let pairs = [("\u{4e00}\u{4e01}", "\u{4e01}"), ("", "\u{4e00}\u{9fff}"), ("\u{4e01}", "\u{4e00}\u{4e00}\u{4e01}")];
-    for be in [Backend::Plain, Backend::DEFAULT] {
-        let want = bits(&f.ll_many_with(be, &pairs).unwrap());
-        assert_eq!(bits(&a.ll_many_with(be, &pairs).unwrap()), want, "{be:?} parse");
-        assert_eq!(bits(&mapped.ll_many_with(be, &pairs).unwrap()), want, "{be:?} load");
-    }
+    let want = bits(&f.ll_many(&pairs).unwrap());
+    assert_eq!(bits(&a.ll_many(&pairs).unwrap()), want, "parse");
+    assert_eq!(bits(&mapped.ll_many(&pairs).unwrap()), want, "load");
     drop(mapped); // Windows refuses to delete a mapped file
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -171,10 +169,8 @@ fn speed_first_scores_match_memory_first_bit_for_bit() {
     assert!(mapped.is_mapped() && !mapped.is_file_backed(), "speed first keeps the file mapped");
     assert!(streamed.is_file_backed() && !streamed.is_mapped(), "memory first streams it");
     for round in 0..2 {
-        for be in [Backend::DEFAULT, Backend::Plain] {
-            let want = bits(&streamed.rerank_ll_with(be, &cands, key).unwrap());
-            assert_eq!(bits(&mapped.rerank_ll_with(be, &cands, key).unwrap()), want, "{be:?} round {round}: rerank");
-        }
+        let want = bits(&streamed.rerank_ll_with(Backend::DEFAULT, &cands, key).unwrap());
+        assert_eq!(bits(&mapped.rerank_ll_with(Backend::DEFAULT, &cands, key).unwrap()), want, "round {round}: rerank");
         let want = streamed.ll_pred(&cands, key).map(|r| bits(&r.unwrap()));
         assert_eq!(mapped.ll_pred(&cands, key).map(|r| bits(&r.unwrap())), want, "round {round}: prediction row");
         mapped.trim_memory();

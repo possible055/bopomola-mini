@@ -1,10 +1,11 @@
 use super::tiny_lex;
+use bopomola_engine::Lexicon;
 use bopomola_engine::engine::{
     BacktickKey, CtrlPunct, Engine, Key, KeyKind, Layout, MAX_SYLLABLES, MOD_CAPSLOCK, MOD_CONTROL, MOD_SHIFT,
     ResetMode,
 };
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 fn engine_ms_raw_tiny() -> Engine {
     let mut e = Engine::with_lexicon(tiny_lex(), Layout::Standard);
@@ -230,13 +231,14 @@ fn mixed_prediction_splits_at_the_same_limit_when_typing_through_preview() {
 
 #[test]
 fn composition_is_sent_whole_at_the_unit_limit_in_both_key_schemes() {
+    let lex = Arc::new(Lexicon::parse("ㄏㄠˇ 好 -1.0\n").unwrap());
     for scheme in [0, 1] {
-        let mut e = Engine::with_lexicon(tiny_lex(), Layout::Standard);
+        let mut e = Engine::with_lexicon(lex.clone(), Layout::Standard);
         e.set_key_scheme(scheme).unwrap().unwrap();
-        for _ in 1..MAX_SYLLABLES {
-            assert!(super::type_str(&mut e, "cl3").commit.is_empty());
+        for ch in "cl3".repeat(MAX_SYLLABLES - 1).chars().chain(['c', 'l']) {
+            assert!(e.key(Key::ch(ch, 0)).unwrap().commit.is_empty());
         }
-        let last = super::type_str(&mut e, "cl3");
+        let last = e.key(Key::ch('3', 0)).unwrap();
         assert_eq!(last.commit, "好".repeat(MAX_SYLLABLES));
         assert!(last.preedit.is_empty());
     }

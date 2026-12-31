@@ -110,7 +110,8 @@ fn frame_cap_enforces_8192_px_limit() {
 
 /// A shown window placed above the text (the text sits at the bottom of the work area) is updated in place.
 #[test]
-fn update_of_shown_window_above_text_does_not_park_it_below() {
+#[ignore = "requires a Windows desktop"]
+fn desktop_update_of_shown_window_above_text_does_not_park_it_below() {
     use windows::Win32::UI::WindowsAndMessaging::{
         CallWindowProcW, GWLP_WNDPROC, GetWindowRect, SWP_NOMOVE, WINDOWPOS, WM_WINDOWPOSCHANGING, WNDPROC,
     };
@@ -225,7 +226,8 @@ fn update_of_shown_window_above_text_does_not_park_it_below() {
 /// `WM_LBUTTONUP` is ignored, paired click fires once, and spoofed `WM_MOUSEWHEEL` (`32760`, `i16::MIN`)
 /// fires at most 1 `CandAction::Page` per message.
 #[test]
-fn wnd_proc_security_invariants_click_pairing_and_wheel_cap() {
+#[ignore = "requires a Windows desktop"]
+fn desktop_wnd_proc_security_invariants_click_pairing_and_wheel_cap() {
     let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let log: Rc<RefCell<Vec<CandAction>>> = Rc::new(RefCell::new(Vec::new()));
     let log_cb = log.clone();

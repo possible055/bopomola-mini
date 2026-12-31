@@ -757,16 +757,14 @@ fn startup_view_unigram_back_both_bit_exact() {
         assert_eq!(sv.unigram_back_both(None, lp).map(f64::to_bits), lm.unigram_back_both(None, lp).map(f64::to_bits),);
     }
 
-    // Also check across the full shipped model + kn.sjkn when present.
+    // Also check across the full shipped model + kn.sjkn.
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
     let shipped = root.join("data/lm/bigram.sjlm");
-    if shipped.is_file() {
-        let lm = Lm::load_for_profile(&shipped, Profile::Chat).unwrap();
-        let sv = lm.startup_view();
-        for id in (2..lm.v as u32).step_by(17) {
-            let got = sv.unigram_back_both(Some(id), -3.25).map(f64::to_bits);
-            let want = lm.unigram_back_both(Some(id), -3.25).map(f64::to_bits);
-            assert_eq!(got, want, "shipped kn.sjkn 1-ULP mismatch at id={id}");
-        }
+    let lm = Lm::load_for_profile(&shipped, Profile::Chat).unwrap();
+    let sv = lm.startup_view();
+    for id in (2..lm.v as u32).step_by(17) {
+        let got = sv.unigram_back_both(Some(id), -3.25).map(f64::to_bits);
+        let want = lm.unigram_back_both(Some(id), -3.25).map(f64::to_bits);
+        assert_eq!(got, want, "shipped kn.sjkn 1-ULP mismatch at id={id}");
     }
 }

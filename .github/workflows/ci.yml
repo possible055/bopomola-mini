@@ -40,6 +40,17 @@ jobs:
         shell: pwsh
         run: pwsh -NoProfile -NonInteractive -File scripts/verify-checksums.ps1
 
+      - name: Check line endings, byte order marks and file sizes
+        shell: pwsh
+        run: |
+          $bad = foreach ($path in git -c core.quotepath=off ls-files) {
+            $bytes = [IO.File]::ReadAllBytes((Join-Path $PWD $path))
+            if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { "BOM: $path" }
+            if ($path -match '^(data|eval/bench)/' -and [Array]::IndexOf($bytes, [byte]0) -lt 0 -and [Array]::IndexOf($bytes, [byte]13) -ge 0) { "CR: $path" }
+            if ($bytes.Length -gt 1MB -and $path -notmatch '^data/(lexicon|packs)/') { "Over 1 MiB: $path" }
+          }
+          if ($bad) { throw ($bad -join "`n") }
+
       - name: Check Rust file line limit
         shell: pwsh
         run: pwsh -NoProfile -NonInteractive -File scripts/check-file-lines.ps1
@@ -47,6 +58,10 @@ jobs:
       - name: Test install.ps1 file replacement
         shell: pwsh
         run: pwsh -NoProfile -NonInteractive -File scripts/test-install-files.ps1
+
+      - name: Test bench reports
+        shell: pwsh
+        run: python -B -m unittest discover -s scripts -p "test_*.py"
 
       - name: Check formatting
         shell: pwsh
@@ -87,6 +102,19 @@ jobs:
           cargo test --locked -p bopomola-shuangpin -p bopomola-protocol -p bopomola-config -p bopomola-winutil -p bopomola-winres -p bopomola-host -p bopomola-settings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p bopomola-tip -- --test-threads=1
+
+      - name: Test TIP on the desktop
+        shell: pwsh
+        run: |
+          $result = cargo test --locked -p bopomola-tip --lib -- desktop_ --ignored --test-threads=1
+          $result
+          if ($LASTEXITCODE -ne 0 -or -not ($result -match '^test result: ok\. 9 passed;')) {
+            throw 'TIP desktop tests failed or did not all run'
+          }
+
+      - name: Test typing bench
+        shell: pwsh
+        run: cargo test --locked -p bopomola-typing-bench --all-targets --all-features
 
       - name: Test engine smoke & index build
         shell: pwsh
@@ -157,3 +185,12 @@ jobs:
       - name: Test i686 WOW64 TIP
         shell: pwsh
         run: cargo test --locked --target i686-pc-windows-msvc -p bopomola-tip -- --test-threads=1
+
+      - name: Test TIP on the desktop (i686)
+        shell: pwsh
+        run: |
+          $result = cargo test --locked --target i686-pc-windows-msvc -p bopomola-tip --lib -- desktop_ --ignored --test-threads=1
+          $result
+          if ($LASTEXITCODE -ne 0 -or -not ($result -match '^test result: ok\. 9 passed;')) {
+            throw 'TIP desktop tests failed or did not all run'
+          }

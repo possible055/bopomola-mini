@@ -1,4 +1,5 @@
 use crate::Lexicon;
+use crate::lm::tests::lm_bytes;
 use crate::lm::{CappedLexicon, Lm};
 use crate::predict::{
     Ent, Ents, Index, Mode, PagedF64, PagedU32, ScanScratch, Unit, compat_words, predict_capped,
@@ -12,7 +13,8 @@ fn data_root() -> std::path::PathBuf {
 }
 
 fn lm() -> Lm {
-    Lm::load(&data_root().join("data/lm/bigram.sjlm")).unwrap()
+    let words = ["<s>", "</s>", "八", "北", "大", "媽", "播"];
+    Lm::parse(&lm_bytes(&words, &[0, 0, 6, 5, 4, 3, 2], &[(0, 6, &[(2, 3), (5, 1)]), (2, 3, &[(5, 2)])])).unwrap()
 }
 
 fn toy(text: &str, lm: &Lm) -> Index {
@@ -94,7 +96,7 @@ fn the_shipped_lexicon_numbers_readings_in_text_order() {
     let (lex, pack_text) = crate::engine::load_lexicon_packs(&dir, Some((&packs, mask))).unwrap();
     let overlay = crate::engine::capping_overlay(&dir, &pack_text).unwrap();
     let demote = crate::lm::Demote::parse(&std::fs::read_to_string(dir.join("demote.tsv")).unwrap()).unwrap();
-    let lm = lm();
+    let lm = Lm::load(&data_root().join("data/lm/bigram.sjlm")).unwrap();
     let oov = crate::engine::read_packs_detailed(&packs, mask & crate::engine::PACK_OOV).unwrap();
     let capped = CappedLexicon::with_packs(lex, &overlay, &oov, &lm, Some(&demote)).unwrap();
     let idx = Index::new(&capped, &lm);
