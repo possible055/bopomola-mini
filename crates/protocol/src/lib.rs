@@ -171,6 +171,14 @@ pub fn pipe_name(user_sid: &str, session: u32) -> String {
     format!(r"\\.\pipe\{}{user_sid}-{session}", ids::IDS.pipe_prefix)
 }
 
+// Legacy clients start at 1. A tagged Hello requests a wake hint, not a different wire format or permissions.
+pub const COMPLETION_TAG: u64 = 1 << 62;
+
+pub fn completion_name(pid: u32, hello: u64) -> Option<String> {
+    (pid != 0 && (COMPLETION_TAG..2 * COMPLETION_TAG).contains(&hello))
+        .then(|| format!(r"Local\{}ready-{pid:08x}-{hello:016x}", ids::IDS.pipe_prefix))
+}
+
 /// Fixed-width, zero-string, zero-allocation configuration snapshot sent by the host in `Welcome` and `Config` (W1-05).
 /// Every field range and reserved bit is strictly validated on decode.
 #[derive(Clone, Copy, PartialEq, Eq)]

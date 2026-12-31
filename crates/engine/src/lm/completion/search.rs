@@ -1,9 +1,15 @@
+// Adapted from Nanako0129/BopoMola v1.4.0 core/src/lm.rs (Apache-2.0).
 use super::scoring::FlypyCompEnv;
 use crate::PER_KEY;
 use crate::learn::{context_key, is_single, record_key};
-use crate::lm::decode::{TonelessScoreEnv, cmp_bg_hit, newword_toneless_item, toneless_span_items, top_k_sorted};
+use crate::lm::decode::{TonelessScoreEnv, newword_toneless_item, toneless_span_items, top_k_sorted};
 use crate::lm::pow10;
+use crate::predict::run::{RunScratch, Spot};
 use std::collections::HashMap;
+
+fn cmp_bg_spot(a: &(f64, u32, Spot), b: &(f64, u32, Spot)) -> std::cmp::Ordering {
+    b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1))
+}
 
 impl<'a> FlypyCompEnv<'a> {
     pub(super) fn scan_prefix_buckets(
@@ -15,7 +21,7 @@ impl<'a> FlypyCompEnv<'a> {
     ) {
         let mut pool: Vec<(f64, usize, crate::flypy::TonelessSourceId)> = Vec::new();
         for prefix in prefixes {
-            for (bkey, sids) in self.tl.find_prefix_buckets(prefix) {
+            for (bkey, sids) in self.tl.prefix_ranges(prefix) {
                 if bkey.len() <= prefix.len() {
                     continue;
                 }
@@ -191,12 +197,12 @@ impl<'a> FlypyCompEnv<'a> {
         if self.cur_ctx.idx.is_none() || (single_cap == 0 && multi_cap == 0) {
             return;
         }
-        let pctx = self.lm.plain_ctx(self.cur_ctx);
-        let mut single_hits: Vec<(f64, u32, crate::predict::Hit)> = Vec::new();
-        let mut multi_hits: Vec<(f64, u32, crate::predict::Hit)> = Vec::new();
-        let push_hit = |wid: u32, k: u32, hit| {
-            let sc = pctx.word_kept(self.scoring, wid, k, self.idx.hlp(hit));
-            if self.idx.hwlen(hit) == 1 {
+        let scores = self.lm.scores(self.scoring, self.cur_ctx);
+        let mut scratch = RunScratch::default();
+        let mut single_hits = Vec::new();
+        let mut multi_hits = Vec::new();
+        let mut push_hit = |wid: u32, sc: f64, hit: Spot| {
+            if hit.len == 1 {
                 if single_cap > 0 {
                     single_hits.push((sc, wid, hit));
                 }
@@ -205,13 +211,20 @@ impl<'a> FlypyCompEnv<'a> {
             }
         };
         if let Some(bodies) = allowed_bodies {
-            self.idx.for_matching_successors(min_len..=max_len, self.tl, bodies, &pctx, push_hit);
+            self.idx.seen_under(
+                &scores,
+                bodies,
+                min_len..=max_len,
+                |s| self.tl.syl_body(s),
+                &mut scratch,
+                |wid, _, sc, spot| push_hit(wid, sc, spot),
+            );
         } else {
             const PREFILTER_CAP: usize = 512;
             let mut seen_top = Vec::with_capacity(PREFILTER_CAP * 2);
             let rank = |a: &(u32, u32), b: &(u32, u32)| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0));
             let mut floor = 0;
-            for (wid, count) in pctx.seen() {
+            for (wid, count) in scores.ctx.seen() {
                 if wid < 2 || count <= floor {
                     continue;
                 }
@@ -227,11 +240,16 @@ impl<'a> FlypyCompEnv<'a> {
                 seen_top.select_nth_unstable_by(PREFILTER_CAP - 1, rank);
                 seen_top.truncate(PREFILTER_CAP);
             }
-            self.idx.for_matching_entries(min_len..=max_len, self.tl, None, seen_top, push_hit);
+            for (wid, k) in seen_top {
+                if let Some((sc, hit)) = self.idx.continuation(&scores, wid, k, &(min_len..=max_len), &mut scratch) {
+                    push_hit(wid, sc, hit);
+                }
+            }
         }
-        top_k_sorted(&mut single_hits, single_cap, cmp_bg_hit);
-        top_k_sorted(&mut multi_hits, multi_cap, cmp_bg_hit);
-        for (_, wid, hit) in single_hits.into_iter().chain(multi_hits) {
+        top_k_sorted(&mut single_hits, single_cap, cmp_bg_spot);
+        top_k_sorted(&mut multi_hits, multi_cap, cmp_bg_spot);
+        for (_, wid, spot) in single_hits.into_iter().chain(multi_hits) {
+            let hit = self.idx.hit_of(&spot);
             let w_next = self.idx.hword(hit);
             let r_next = self.idx.reading_names(hit);
             let exact_trailing = allowed_bodies.is_some() && r_next.len() == 1;
@@ -248,13 +266,19 @@ impl<'a> FlypyCompEnv<'a> {
         if self.scfg0.hist_key == crate::learn::SENTINEL || self.env0.ctx.idx.is_none() {
             return;
         }
-        let pctx = self.lm.plain_ctx(self.env0.ctx);
-        let mut ctx_hits: Vec<(f64, u32, crate::predict::Hit)> = Vec::new();
-        self.idx.for_matching_successors(2..=self.base.max_len, self.tl, first_bodies, &pctx, |wid, k, hit| {
-            ctx_hits.push((pctx.word_kept(self.scoring, wid, k, self.idx.hlp(hit)), wid, hit));
-        });
-        top_k_sorted(&mut ctx_hits, 16, cmp_bg_hit);
-        for (_, _, hit) in ctx_hits {
+        let scores = self.lm.scores(self.scoring, self.env0.ctx);
+        let mut ctx_hits = Vec::new();
+        self.idx.seen_under(
+            &scores,
+            first_bodies,
+            2..=self.base.max_len,
+            |s| self.tl.syl_body(s),
+            &mut RunScratch::default(),
+            |wid, _, sc, hit| ctx_hits.push((sc, wid, hit)),
+        );
+        top_k_sorted(&mut ctx_hits, 16, cmp_bg_spot);
+        for (_, _, spot) in ctx_hits {
+            let hit = self.idx.hit_of(&spot);
             let w_next = self.idx.hword(hit);
             let r_next = self.idx.reading_names(hit);
             if let Some(rid) = self.base.find(&self.base.ids(&r_next)) {

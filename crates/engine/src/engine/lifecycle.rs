@@ -1,3 +1,4 @@
+// Adapted from Nanako0129/BopoMola v1.4.0 core/src/engine.rs (Apache-2.0) for Mini's pack loading, sharing and error handling.
 use crate::assets::{
     LMIDX_BIN, LoadSource, PACK_ALL, READING_EXEMPT_FILE, VARIANT_ORDER_FILE, load_capped_core_mode, load_digit_table,
     load_lexicon_engine, load_reading_decode, load_word_boosts, read_file,
@@ -59,7 +60,6 @@ impl Engine {
             return Err(EngineError::LoadFailed);
         }
         let packs = packs.filter(|&(_, m)| m != 0);
-        // The packs' text is never concatenated in memory: `load_lexicon_engine` streams enabled packs line by line into the layer.
         let lex = load_lexicon_engine(shared.map(|s| &*s.lex_core), data_dir, packs, mode)
             .map_err(|_| EngineError::LoadFailed)?;
         let mut e = Engine::with_lexicon(lex, layout);
@@ -124,6 +124,14 @@ impl Engine {
     /// `--pred-row-dump` and `pack_switch_bench` print it as `capped: source=…`; the C ABI does not carry it.
     pub fn capped_source(&self) -> &'static str {
         self.lm.as_ref().map_or("text", |st| st.capped.core().source())
+    }
+
+    pub fn packimg_source(&self) -> &'static str {
+        match (self.lex.pack_image(), &self.lm) {
+            (None, _) => "text",
+            (Some(_), Some(st)) if st.capped.layer_is_mapped() => "mmap",
+            (Some(_), _) => "mixed",
+        }
     }
 
     /// How each of the eight files read through `BlockFile` is backed now (SPEEDFIRST-FULLMAP §2.2): `Some(true)` a whole-file mapping,
@@ -580,7 +588,6 @@ impl Engine {
     /// or generation counters (`SEC-3A-03`, `docs/spec/c-abi.md` §5.4).
     pub fn trim_memory(&mut self) {
         crate::block_cache::purge_all();
-        crate::predict::trim_seen_pool();
         if let Some(t) = &self.tinylm {
             t.trim_memory();
         }
@@ -670,8 +677,8 @@ impl Engine {
         self.invalidate();
         lm.ensure_tri(self.profile).map_err(|_| EngineError::LoadFailed)?;
         let dir = self.data_dir.as_ref().ok_or(EngineError::LoadFailed)?;
-        let demote = std::fs::read_to_string(dir.join("demote.tsv")).map_err(|_| EngineError::LoadFailed)?;
-        let demote = Demote::parse(&demote).ok_or(EngineError::LoadFailed)?;
+        let demote_text = std::fs::read_to_string(dir.join("demote.tsv")).map_err(|_| EngineError::LoadFailed)?;
+        let demote = Demote::parse(&demote_text).ok_or(EngineError::LoadFailed)?;
         // The table is already in `self.lex` (`new`); read again here so a file that went missing or bad since then fails the load too.
         VariantOrder::parse(
             &std::fs::read_to_string(dir.join(VARIANT_ORDER_FILE)).map_err(|_| EngineError::LoadFailed)?,
@@ -694,8 +701,12 @@ impl Engine {
                 }
             },
         };
-        let capped =
-            CappedLexicon::layered(self.lex.clone(), core, &lm, Some(&demote)).ok_or(EngineError::LoadFailed)?;
+        let capped = if self.lex.pack_image().is_some() {
+            crate::packimg::load_model(&self.lex, &core, &lm, &demote_text, &demote)
+                .map_err(|_| EngineError::LoadFailed)?
+        } else {
+            CappedLexicon::layered(self.lex.clone(), core, &lm, Some(&demote)).ok_or(EngineError::LoadFailed)?
+        };
         // The decoder's reading term (docs/spec/decoder.md §5): built from the merged lexicon and the data directory, always, so a missing
         // std-exempt.tsv fails here; `set_reading_decode(false)` only switches it off.
         let reuse =
@@ -719,10 +730,7 @@ impl Engine {
         };
         capped.set_word_boost(self.word_boost_on, self.word_boost_value);
         // Built now, not at the first key: the index takes hundreds of ms (docs/spec/prediction.md §3.1).
-        let idx = capped.predict_index(&lm);
-        if self.layout == Layout::Flypy {
-            idx.prepare_successors();
-        }
+        capped.predict_index(&lm);
         let capped = capped.with_one_syllable(&lm);
         self.lm = Some(LmState { lm, capped: Arc::new(capped) });
         self.clear_decode_caches();
@@ -735,7 +743,9 @@ impl Engine {
         if shared.is_some() && self.layout == Layout::Standard {
             self.digit_env();
         }
-        if self.layout == Layout::Pinyin {
+        if self.layout == Layout::Flypy {
+            self.lex.toneless();
+        } else if self.layout == Layout::Pinyin {
             self.warm_pinyin();
         }
         Ok(())

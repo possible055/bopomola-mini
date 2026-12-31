@@ -455,13 +455,6 @@ impl<'a> TonelessScoreEnv<'a> {
     }
 }
 
-pub(in crate::lm) fn cmp_bg_hit(
-    a: &(f64, u32, crate::predict::Hit),
-    b: &(f64, u32, crate::predict::Hit),
-) -> std::cmp::Ordering {
-    b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1))
-}
-
 pub(in crate::lm) fn top_k_sorted<T>(items: &mut Vec<T>, k: usize, mut cmp: impl FnMut(&T, &T) -> std::cmp::Ordering) {
     if k > 0 && items.len() > k {
         items.select_nth_unstable_by(k - 1, &mut cmp);

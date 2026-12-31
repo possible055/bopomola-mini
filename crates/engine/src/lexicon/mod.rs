@@ -2,6 +2,7 @@ pub mod binary;
 mod builder;
 mod core;
 mod decode;
+mod entries;
 mod keys;
 mod layer;
 mod query;

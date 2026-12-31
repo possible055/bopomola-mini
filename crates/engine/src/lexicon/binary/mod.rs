@@ -20,7 +20,7 @@ pub(crate) use encode::encode_unhashed;
 pub(crate) use validate::container;
 pub(crate) use validate::content_hash;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const MAGIC: &[u8; 8] = b"SJLX0001";
 /// 3: curated bits, refill prediction exclusions, and base multi-character masses joined the file.
@@ -251,6 +251,32 @@ impl std::fmt::Display for LexbinError {
 impl std::error::Error for LexbinError {}
 
 pub(crate) type R<T> = Result<T, LexbinError>;
+
+pub fn prediction_inputs<'a>(dir: &'a Path, lm: Option<&'a Path>) -> impl Iterator<Item = PathBuf> + 'a {
+    SOURCES
+        .into_iter()
+        .chain([crate::assets::LEXICON_BIN_FILE, "demote.tsv"])
+        .map(|name| dir.join(name))
+        .chain(lm.map(Path::to_path_buf))
+        .chain(lm.into_iter().flat_map(|path| {
+            ["classes.sjc", "kn.sjkn", "trigram.sjt3", "trigram-chat.sjt3"].map(|name| path.with_file_name(name))
+        }))
+}
+
+pub fn check_output(out: &Path, inputs: impl IntoIterator<Item = PathBuf>) -> Result<(), String> {
+    let resolve = |path: &Path| match path.canonicalize() {
+        Ok(p) => Ok(Some(p)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot resolve {}: {e}", path.display())),
+    };
+    let Some(dest) = resolve(out)? else { return Ok(()) };
+    for input in inputs {
+        if resolve(&input)?.as_ref() == Some(&dest) {
+            return Err(format!("--out must not overwrite an input: {}", input.display()));
+        }
+    }
+    Ok(())
+}
 
 /// Writes `image` to `out` by writing a new file in the same folder, running `check(&tmp)` after `sync_all`, and only then renaming it over
 /// `out`: `out` itself is never opened for writing (another process may have it mapped). The new file is removed when anything after creating

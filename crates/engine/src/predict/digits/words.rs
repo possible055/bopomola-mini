@@ -1,15 +1,8 @@
-use crate::lexicon::binary::digits::{DigitTable, ShardedWords};
-use crate::lm::{Lm, Scoring};
-use crate::predict::index::{Ent, Hit, Index};
-use crate::predict::query::{known_row, tiered_in};
-use crate::predict::{Mode, Unit};
-use crate::{Lexicon, WordBuf};
-use std::borrow::Borrow;
-use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
-use std::hash::Hash;
-use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
+// Adapted from Nanako0129/BopoMola v1.4.0 core/src/predict.rs (Apache-2.0) for Mini.
+use crate::predict::{
+    Arc, Borrow, Hash, HashMap, HashSet, Hit, Index, IndexStartupView, Lexicon, MAX_DIGIT_WORDS_CACHE, Ordering,
+    core_rk,
+};
 
 /// What the row of the digit context needs of a word when no syllable is unfinished: its best entry (`lex.by_word` of the baseline).
 #[derive(Clone)]
@@ -43,7 +36,7 @@ pub(in crate::predict) struct CompactDigitRow {
 /// Keeps its owning `Arc<Lexicon>` so syllable names resolve safely for both core-only and pack-layered builds.
 /// Text-lexicon words exceeding the compact `u16` length/syllable bounds (or `u32` pool offsets) spill into
 /// `overflow` (sorted by word bytes; empty / 0 heap bytes on all shipped data).
-pub(in crate::predict) struct CompactDigitWords {
+pub(crate) struct CompactDigitWords {
     lex: Arc<Lexicon>,
     word_arena: Box<str>,
     syl_pool: Box<[u32]>,
@@ -188,13 +181,18 @@ impl DigitWords {
 }
 
 impl Index {
-    fn digit_word(&self, h: Hit) -> DigitWord {
+    fn digit_word(&self, v: &IndexStartupView<'_>, h: Hit) -> DigitWord {
+        let reading = self.names_of(self.hsyl_ids_view(v, h));
+        let rk = match (&v.layer, h.1) {
+            (Some(l), true) => l.rk(h.0.rd),
+            _ => core_rk(h.0.rd),
+        };
         DigitWord {
             lp: h.0.lp,
-            rk: self.rk(h),
+            rk,
             wlen: h.0.wlen,
             wid: (h.0.wid != u32::MAX).then_some(h.0.wid),
-            reading: self.reading_names(h),
+            reading,
             wix: h.0.wix,
         }
     }
@@ -216,11 +214,7 @@ impl Index {
             let w = lv.word_by_wix(h.0.wix);
             if words.contains(w.as_str()) {
                 seen_wix.insert(h.0.wix);
-                let r = if h.1 {
-                    self.layer.as_ref().unwrap().rd_to_lex[h.0.rd as usize] as usize
-                } else {
-                    rd_view.get(h.0.rd as usize) as usize
-                };
+                let r = if h.1 { self.lex_reading(h) } else { rd_view.get(h.0.rd as usize) as usize };
                 let syl_ids = lv.reading_syl_ids(r);
                 let syl_cnt = syl_ids.len();
                 if let (Ok(word_off), Ok(word_len), Ok(syl_off), Ok(syl_len)) = (
@@ -283,7 +277,7 @@ impl Index {
     }
 
     /// `digit_words_shared` for a sharded word set: computes the exact same order-free cache key as `digit_words_shared`.
-    pub(crate) fn digit_words_shared_sharded(&self, words: &ShardedWords) -> DigitWords {
+    pub(crate) fn digit_words_shared_sharded(&self, words: &crate::digits::ShardedWords) -> DigitWords {
         self.digit_words_shared_with(words.len(), words.iter(), |w| words.contains(w))
     }
 
@@ -302,6 +296,7 @@ impl Index {
         });
         let key = (len, mix.0, mix.1);
         let cpart = &self.core;
+        let v = self.startup_view();
         let lock_words = || match self.core.words.lock() {
             Ok(g) => g,
             Err(p) => {
@@ -324,21 +319,20 @@ impl Index {
                     let mut syl_pool: Vec<u32> = Vec::new();
                     let mut entries: Vec<CompactDigitRow> = Vec::new();
                     let mut overflow: Vec<(Box<str>, DigitWord)> = Vec::new();
-                    let clv = cpart.base.startup_view();
-                    let rd_view = cpart.rd_to_lex.startup_view();
                     let names = cpart.base.syl_names();
-                    // One bit per core word still looked for: the first entry of a word is its best, so a hit clears the bit.
-                    let mut wanted = vec![0u64; cpart.base.core_word_count().div_ceil(64)];
-                    for i in iter.filter_map(|w| clv.find_wix(w)) {
-                        wanted[i as usize / 64] |= 1 << (i % 64);
+                    let mut wanted = vec![0u64; v.lex.core_word_count().div_ceil(64)];
+                    for word in iter {
+                        if let Ok(i) = v.lex.core_word_index(word) {
+                            wanted[i / 64] |= 1 << (i % 64);
+                        }
                     }
-                    for e in cpart.ents.startup(rd_view.mapping()).iter() {
+                    for e in cpart.ents.startup_view().view().iter() {
                         let (at, mask) = (e.wix as usize / 64, 1 << (e.wix % 64));
                         if wanted[at] & mask != 0 {
                             wanted[at] &= !mask;
-                            let w = clv.word_by_wix(e.wix);
-                            debug_assert!(contains(&w), "a wanted word is found by its number");
-                            let syl_ids = clv.reading_syl_ids(rd_view.get(e.rd as usize) as usize);
+                            let w = v.lex.word_by_wix(e.wix);
+                            debug_assert!(contains(&w));
+                            let syl_ids = v.lex.reading_syl_ids(v.rd_to_lex.get(e.rd as usize) as usize);
                             let syl_cnt = syl_ids.len();
                             let rk = (e.rd as u64) << 32 | u32::MAX as u64;
                             if let (Ok(word_off), Ok(word_len), Ok(syl_off), Ok(syl_len)) = (
@@ -376,8 +370,6 @@ impl Index {
                             }
                         }
                     }
-                    drop(rd_view);
-                    drop(clv);
                     entries.sort_unstable_by(|a, b| {
                         let wa = &word_arena[a.word_off as usize..a.word_off as usize + a.word_len as usize];
                         let wb = &word_arena[b.word_off as usize..b.word_off as usize + b.word_len as usize];
@@ -395,6 +387,9 @@ impl Index {
                     match cache.iter().find(|(k, _)| *k == key) {
                         Some((_, existing)) => existing.clone(),
                         None => {
+                            if cache.len() >= MAX_DIGIT_WORDS_CACHE {
+                                cache.remove(0);
+                            }
                             cache.push((key, m.clone()));
                             m
                         }
@@ -413,95 +408,30 @@ impl Index {
                 b.lp.partial_cmp(&a.lp()).unwrap_or(Ordering::Equal).then(a.wlen().cmp(&b.wlen)).then(a.rk().cmp(&b.rk))
                     == Ordering::Less
             };
-            // A word whose core answer sits in a replaced reading: the core's next entry of it has to be looked for.
-            let mut again: HashMap<WordBuf<'_>, DigitWord> = HashMap::new();
-            let lex = self.lex.startup_view();
-            for &e in &l.ents {
-                let (h, w) = (Hit(e, true), lex.word_by_wix(e.wix));
-                if !contains(&w) || layer.contains_key(w.as_str()) || again.contains_key(w.as_str()) {
+            let order = cpart.order.load_view();
+            let ents = cpart.ents.startup_view();
+            for e in v.layer.as_ref().expect("layer view").ents.view().iter() {
+                let w = v.lex.word_by_wix(e.wix);
+                if !contains(&w) || layer.contains_key(w.as_str()) {
                     continue;
                 }
-                let mine = self.digit_word(h);
-                match core.get_ref(&w) {
-                    Some(c) if dead(c.rk()) => {
-                        again.insert(w, mine);
-                    }
-                    Some(c) if better_ref(c, &mine) => {}
-                    _ => {
-                        layer.insert(w.to_string(), mine);
-                    }
-                }
-            }
-            if !again.is_empty() {
-                let mut found: HashSet<WordBuf<'_>> = HashSet::new();
-                // The words looked for, by number: `wix` is equal for equal words over both parts and each of these words is the core's
-                // (it has a core answer), so a core entry's word is one of them exactly when its number is. The walk over every core entry
-                // then compares numbers; the word is read only for a hit.
-                let mut wanted: Vec<u32> = again.values().map(|d| d.wix).collect();
-                wanted.sort_unstable();
-                let wanted = |e: &Ent| {
-                    let hit = wanted.binary_search(&e.wix).is_ok();
-                    debug_assert!(
-                        hit || !again.contains_key(cpart.word(e).as_str()),
-                        "a wanted word is found by its number"
-                    );
-                    hit
-                };
-                let view = cpart.rd_to_lex.startup_view();
-                let entries = cpart.ents.startup(view.mapping());
-                for e in entries.iter().filter(|e| wanted(e) && l.dead[e.rd as usize / 64] >> (e.rd % 64) & 1 == 0) {
-                    let w = lex.word_by_wix(e.wix);
-                    if let (Some(mine), false) = (again.get(w.as_str()), found.contains(w.as_str())) {
-                        found.insert(w.clone());
-                        let c = self.digit_word(Hit(e, false));
-                        layer.insert(w.to_string(), if better(&c, mine) { c } else { mine.clone() });
+                let mut mine = self.digit_word(&v, Hit(e, true));
+                if let Some(c) = core.get_ref(&w) {
+                    if dead(c.rk()) {
+                        // v5 keeps positions in score order, including the surviving readings of a replaced word.
+                        if let Some(pos) = self.core_of_wix(e.wix, &order).next() {
+                            let next = self.digit_word(&v, Hit(ents.view().get(pos as usize), false));
+                            if better(&next, &mine) {
+                                mine = next;
+                            }
+                        }
+                    } else if better_ref(c, &mine) {
+                        continue;
                     }
                 }
-                for (w, mine) in again {
-                    layer.entry(w.to_string()).or_insert(mine);
-                }
+                layer.insert(w.to_string(), mine);
             }
         }
         DigitWords { core, layer }
     }
-}
-
-/// The prediction row after digits (docs/spec/english-mixed.md §7.6): (word, score, reading), best first, at most `limit`. `v` is the run's history word,
-/// `cfg` the profile's scoring (`Lm::scoring`: its lambda and Kneser-Ney beta; a plain lambda keeps the side file's beta). With units (an unfinished syllable): the candidates of `predict` (compatibility, buckets, dedupe, order),
-/// scored `lam * log10 P(w | v, D) + (1 - lam) * lp`, the successor layer (N(v,D->w) > 0 or N(D->w) > 0) first. Without units: the words of
-/// the successor layer that the lexicon has, scored `log10 P(w | v, D)` alone, ordered the same way.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn predict_digits_capped(
-    idx: &Index,
-    lm: &Lm,
-    table: &DigitTable,
-    words: &DigitWords,
-    cfg: impl Into<Scoring>,
-    v: &str,
-    units: &[Unit],
-    limit: usize,
-    max_chars: Option<usize>,
-    cancel: Option<(&AtomicU64, u64)>,
-) -> Vec<(String, f64, Vec<String>)> {
-    let cfg = cfg.into();
-    if units.is_empty() {
-        let rows = table.successors(v).filter_map(|w| {
-            let info = words.get(&w)?;
-            Some((table.p_w_given_vd(&w, v, lm.unigram_back(cfg, info.wid(), info.lp())).log10(), w, info))
-        });
-        return known_row(rows, limit);
-    }
-    let classify = |h: Hit, max_tier: usize| {
-        let (e, word) = (h.0, idx.hword(h));
-        let tier = !table.is_successor(v, &word) as usize;
-        if tier > max_tier {
-            return None;
-        }
-        let p = table.p_w_given_vd(&word, v, lm.unigram_back(cfg, (e.wid != u32::MAX).then_some(e.wid), e.lp));
-        Some((tier, if p > 0.0 { cfg.lam * p.log10() + (1.0 - cfg.lam) * e.lp } else { f64::NEG_INFINITY }))
-    };
-    tiered_in(idx, units, Mode::P, limit, max_chars, cancel, |_, _| true, classify)
-        .into_iter()
-        .map(|(h, s, _)| (idx.hword(h).to_string(), s, idx.reading_names(h)))
-        .collect()
 }

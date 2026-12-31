@@ -301,6 +301,7 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
     let mut sentences_opt: Option<Option<usize>> = None;
     let mut rerank = "each".to_string();
     let mut base_exe: Option<PathBuf> = None;
+    let mut base_data: Option<PathBuf> = None;
     let mut upstream_exes = Vec::new();
     let mut upstream_modes = vec![AssetMode::MemoryFirst, AssetMode::SpeedFirst];
 
@@ -317,6 +318,7 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
             "--sentences" => sentences_opt = Some(parse_sentences(&val()?)?),
             "--rerank" => rerank = val()?,
             "--base-exe" => base_exe = Some(PathBuf::from(val()?)),
+            "--base-data" => base_data = Some(PathBuf::from(val()?)),
             "--upstream-exe" => upstream_exes.push(PathBuf::from(val()?)),
             "--upstream-modes" => {
                 upstream_modes = val()?.split(',').map(parse_asset_mode).collect::<Result<_, _>>()?;
@@ -342,6 +344,9 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
 
     if !upstream_exes.is_empty() && pred != "off" && !(shuangpin && pred == "on") {
         return Err("--upstream-exe supports --pred off or --shuangpin --pred on".into());
+    }
+    if base_data.is_some() && (base_exe.is_none() || skip_replay) {
+        return Err("--base-data requires --base-exe with replay enabled".into());
     }
 
     let (def_runs, def_sentences, def_m_list, all_isas) = match suite.as_str() {
@@ -389,6 +394,9 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
         datasets.push(default_dataset(&data_root));
     }
     unique("--upstream-exe", &upstream_exes)?;
+    if let Some(base) = &base_data {
+        bopomola_engine::script::check_replay_inputs(&data_root, base)?;
+    }
 
     let dll_path = dll_path.unwrap_or_else(|| default_dll_path(&data_root));
     let has_dll = dll_path.is_file();
@@ -494,9 +502,9 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
     if !skip_replay && !supported.is_empty() {
         'dataset: for (ds_idx, ds) in datasets.iter().enumerate() {
             let ref_file = refs_dir.join(format!("ref_{ds_idx}.bin")).to_string_lossy().into_owned();
-            let replay_args = |options: &[(&str, &str)], out: &Path| {
+            let replay_args = |root: &Path, options: &[(&str, &str)], out: &Path| {
                 let out = out.to_string_lossy();
-                let data = data_root.to_string_lossy();
+                let data = root.to_string_lossy();
                 let dll = dll_path.to_string_lossy();
                 let cache = int8_cache.to_string_lossy();
                 let mut args = vec!["replay".to_string()];
@@ -521,8 +529,11 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
                 args
             };
 
-            let builds: Vec<(&Path, &str)> =
-                base_exe.as_deref().map(|base| (base, "_base")).into_iter().chain([(exe.as_path(), "")]).collect();
+            let mut builds = Vec::new();
+            if let Some(base) = &base_exe {
+                builds.push((base, "_base", base_data.as_ref().unwrap_or(&data_root)));
+            }
+            builds.push((&exe, "", &data_root));
             let mut specs = Vec::new();
             for &aff in &affinities {
                 for &th in &threads_list {
@@ -547,7 +558,7 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
                 let ref_out = runs_dir.join(format!("ref_{ds_idx}_plain.json"));
                 let options = [("--warmup", "0"), ("--runs", "0"), ("--dump-ll", ref_file.as_str())];
                 eprintln!("[matrix] generating verify-only reference LL for dataset #{ds_idx} ({ds})");
-                if let Err(err) = run_child(&exe, &replay_args(&options, &ref_out), None) {
+                if let Err(err) = run_child(&exe, &replay_args(&data_root, &options, &ref_out), None) {
                     failures.push(&format!("ref_{ds_idx}_plain"), &err);
                     continue;
                 }
@@ -555,7 +566,7 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
 
             let mut cells = Vec::new();
             let mut reference_tag = None;
-            for (idx, (build, aff, th, mode, cand, od_isa)) in specs.iter().enumerate() {
+            for (idx, ((binary, suffix, root), aff, th, mode, cand, od_isa)) in specs.iter().enumerate() {
                 let is_ref = ref_spec.is_some() && idx == 0;
                 let od_tag = od_isa.as_deref().unwrap_or("default");
                 let tag = format!(
@@ -566,7 +577,7 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
                     sanitize_tag(mode),
                     th,
                     sanitize_tag(&aff.label()),
-                    build.1
+                    suffix
                 );
                 let out_file = runs_dir.join(format!("{tag}.json"));
                 if is_ref {
@@ -582,10 +593,10 @@ pub(crate) fn run_matrix(args: &[String]) -> Result<(), String> {
                     ("--runs", &runs.to_string()),
                     (if is_ref { "--dump-ll" } else { "--ref-ll" }, &ref_file),
                 ];
-                let mut args = replay_args(&options, &out_file);
+                let mut args = replay_args(root, &options, &out_file);
                 args.push("--stepped".into());
                 eprintln!("[matrix] warming {tag}");
-                match Cell::start(build.0, tag.clone(), out_file, &args, od_isa.as_deref()) {
+                match Cell::start(binary, tag.clone(), out_file, &args, od_isa.as_deref()) {
                     Ok(cell) => cells.push(cell),
                     Err(err) if is_ref => {
                         failures.push(&tag, &err);

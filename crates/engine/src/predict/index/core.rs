@@ -1,23 +1,39 @@
+// Adapted from Nanako0129/BopoMola v1.4.0 core/src/predict.rs (Apache-2.0) for Mini.
+use crate::predict::{
+    Arc, CompactDigitWords, Ent, Ents, HashSet, Lexicon, Lm, Ordering, Syl, U32s, ent_order, parse_syl,
+};
 #[cfg(test)]
-use crate::KeyIds;
-use crate::lm::Lm;
-use crate::predict::Syl;
-use crate::predict::digits::CompactDigitWords;
-use crate::predict::index::storage::{Ent, Ents, Prefixes, SylTables, U32s, buckets, ent_order};
-use crate::predict::lpz::LpzCore;
-#[cfg(test)]
-use crate::predict::lpz::PrefixTabHead;
-use crate::{Lexicon, WordBuf};
-use std::collections::HashSet;
-use std::sync::Arc;
+use crate::predict::{KeyIds, PrefixTabHead, WordBuf};
 
-/// The core's part of the index (`CappedCore` holds it): the entries of the lexicon's core, independent of the enabled packs and shared by every
-/// index over the same capped core. Lexicon entries sorted by (-lp, word length, reading, word) and bucketed by every prefix of the first syllable's
-/// characters (predict.py `Index`). Entries with a syllable that has no zhuyin character are left out. Words and readings are read from the shared
-/// lexicon (`base`, the core's view), not copied.
-///
-/// The three large tables (`ents`, `rd_to_lex`, `by_prefix`) are built here (`new`) or read in place from a mapped `predidx-core.sjpi`
-/// (`predidx::load`, docs/spec/prediction-index-binary.md); the rest is built at load time either way.
+pub(crate) struct SylTables {
+    pub(crate) syls: Vec<Option<Syl>>,
+    rank: Vec<u32>,
+}
+
+impl SylTables {
+    pub(crate) fn new(base: &Lexicon) -> SylTables {
+        let names = base.syllables();
+        let syls: Vec<Option<Syl>> = names.iter().map(|s| parse_syl(s)).collect();
+        let mut by_name: Vec<u32> = (0..names.len() as u32).collect();
+        by_name.sort_unstable_by_key(|&i| names[i as usize].as_str());
+        let mut rank = vec![0u32; names.len()];
+        for (k, &i) in by_name.iter().enumerate() {
+            rank[i as usize] = k as u32;
+        }
+        SylTables { syls, rank }
+    }
+    pub(crate) fn listed_view(&self, base: &crate::LexStartupView<'_>, r: u32) -> bool {
+        base.reading_syl_ids(r as usize).iter().all(|s| self.syls.get(s as usize).is_some_and(Option::is_some))
+    }
+    pub(crate) fn reading_cmp_view(&self, base: &crate::LexStartupView<'_>, a: u32, b: u32) -> Ordering {
+        let ka = base.reading_syl_ids(a as usize);
+        let kb = base.reading_syl_ids(b as usize);
+        ka.iter()
+            .map(|s| self.rank.get(s as usize).copied().unwrap_or(u32::MAX))
+            .cmp(kb.iter().map(|s| self.rank.get(s as usize).copied().unwrap_or(u32::MAX)))
+    }
+}
+
 pub struct IndexCore {
     pub(in crate::predict) base: Arc<Lexicon>,
     pub(in crate::predict) ents: Ents,
@@ -25,22 +41,18 @@ pub struct IndexCore {
     pub(in crate::predict) syls: Vec<Option<Syl>>,
     /// Reading number `rd` (text order, readings with a `None` syllable left out) -> the lexicon's reading index.
     pub(in crate::predict) rd_to_lex: U32s,
-    pub(in crate::predict) by_prefix: Prefixes,
-    pub(super) order: Option<super::order::ReadingOrder>,
     pub(in crate::predict) toneless: HashSet<Vec<char>>,
     /// `digit_words` of this part alone, per word set (`Index::digit_words_shared`'s key).
     pub(in crate::predict) words: std::sync::Mutex<Vec<((usize, u64, u64), Arc<CompactDigitWords>)>>,
-    /// What the sums of `lp_z` over a prefix's words are read from (contract slowkey-1 §1.2).
-    pub(in crate::predict) lpz: LpzCore,
+    pub(in crate::predict) order: crate::predidx::order::Tables,
 }
 
 impl IndexCore {
-    /// The part of the core of `base` (a lexicon without a layer); `list(base, r)` gives reading `r`'s entries as main caps them (`CappedLexicon::main_list`).
     pub(crate) fn new(
         base: Arc<Lexicon>,
-        list: impl Fn(&crate::LexStartupView<'_>, usize) -> Vec<crate::Ent>,
+        list: impl Fn(&crate::LexStartupView<'_>, &crate::lm::LmStartupView<'_>, usize) -> Vec<crate::Ent>,
         lm: &Lm,
-    ) -> IndexCore {
+    ) -> Result<IndexCore, crate::predidx::PredidxError> {
         let t = SylTables::new(&base);
         let lv = base.startup_view();
         let sv = lm.startup_view();
@@ -51,11 +63,11 @@ impl IndexCore {
             lex_to_rd[r as usize] = k as u32;
         }
         let mut ents: Vec<Ent> = Vec::with_capacity(base.main_ents());
-        for (r, &rd) in lex_to_rd.iter().enumerate().take(base.reading_count()) {
+        for (r, &rd) in lex_to_rd.iter().enumerate() {
             if rd == u32::MAX {
                 continue;
             }
-            for e in list(&lv, r) {
+            for e in list(&lv, &sv, r) {
                 let word = lv.str_at(e.off, e.len);
                 let wix = lv.find_wix(&word).expect("every word of a main reading is in by_word");
                 ents.push(Ent {
@@ -70,29 +82,30 @@ impl IndexCore {
         ents.shrink_to_fit();
         // `wix` order is the word's byte order.
         ents.sort_by(ent_order);
-        let by_prefix = Prefixes::from_buckets(buckets(&ents, |e| {
-            t.first_chars_view(&lv, rd_to_lex[e.rd as usize]).expect("a listed reading has only zhuyin syllables")
-        }));
         let ents_tbl = Ents::Built(ents);
         let rd_tbl = U32s::Built(rd_to_lex);
-        let lpz = LpzCore::build_from_with_view(&lv, ents_tbl.view(), &t.syls, rd_tbl.all(), by_prefix.view(), lm, &sv);
+        let order = crate::predidx::order::Tables::built(&crate::predidx::order::Src {
+            ents: ents_tbl.view(),
+            rd_to_lex: rd_tbl.all(),
+            syls: &t.syls,
+            base: &lv,
+            lm,
+            sv: &sv,
+        })?;
         drop(lv);
         drop(sv);
-        IndexCore::assemble_with_lpz(base, ents_tbl, t.syls, rd_tbl, by_prefix, lpz)
+        Ok(IndexCore::assemble(base, ents_tbl, t.syls, rd_tbl, order))
     }
 
-    /// Assembles an `IndexCore` from already-computed `lpz` tables without reading any bytes from `ents`, `rd_to_lex`, or `by_prefix`
-    /// (used by `predidx::open` after `TempMapped` is unmapped into `BlockFile` so `BlockCache` is not populated during load).
-    pub(crate) fn assemble_with_lpz(
+    pub(crate) fn assemble(
         base: Arc<Lexicon>,
         ents: Ents,
         syls: Vec<Option<Syl>>,
         rd_to_lex: U32s,
-        by_prefix: Prefixes,
-        lpz: LpzCore,
+        order: crate::predidx::order::Tables,
     ) -> IndexCore {
         let toneless: HashSet<Vec<char>> = syls.iter().flatten().map(|s| s.chars.clone()).collect();
-        IndexCore { base, ents, syls, rd_to_lex, by_prefix, order: None, toneless, words: Default::default(), lpz }
+        IndexCore { base, ents, syls, rd_to_lex, toneless, words: Default::default(), order }
     }
 
     /// Whether this index is backed by a `BlockFile` + `BlockCache` `predidx-core.sjpi`.
@@ -107,11 +120,70 @@ impl IndexCore {
         if matches!(self.ents, Ents::Mapped { .. }) { "mmap" } else { "text" }
     }
 
-    /// The three large tables, for `predidx::encode`.
-    pub(crate) fn tables(&self) -> (&Ents, &U32s, &Prefixes) {
-        (&self.ents, &self.rd_to_lex, &self.by_prefix)
+    pub(crate) fn check_derived(&self, lm: &Lm) -> Result<(), crate::predidx::PredidxError> {
+        let (lv, sv, ents) = (self.base.startup_view(), lm.startup_view(), self.ents.startup_view());
+        let src = crate::predidx::order::Src {
+            ents: ents.view(),
+            rd_to_lex: self.rd_to_lex.all(),
+            syls: &self.syls,
+            base: &lv,
+            lm,
+            sv: &sv,
+        };
+        crate::predidx::order::check_derived(&self.order.sections(), &self.order.res, &src)
     }
 
+    #[cfg(test)]
+    pub(crate) fn check_derived_of(
+        &self,
+        s: &crate::predidx::order::Sections,
+        lm: &Lm,
+    ) -> Result<(), crate::predidx::PredidxError> {
+        let (lv, sv) = (self.base.startup_view(), lm.startup_view());
+        let src = crate::predidx::order::Src {
+            ents: self.ents.view(),
+            rd_to_lex: self.rd_to_lex.all(),
+            syls: &self.syls,
+            base: &lv,
+            lm,
+            sv: &sv,
+        };
+        crate::predidx::order::check_derived(s, &self.order.res, &src)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sums_by_bucket(&self, lm: &Lm) -> Vec<(Vec<char>, PrefixTabHead, Vec<(u16, f64)>)> {
+        let mut buckets: std::collections::BTreeMap<Vec<char>, Vec<Ent>> = Default::default();
+        for e in self.ents.iter() {
+            let chars = &self
+                .syl_ids(&e)
+                .first()
+                .and_then(|s| self.syls[s as usize].as_ref())
+                .expect("a listed reading has only zhuyin syllables")
+                .chars;
+            (1..=chars.len()).for_each(|j| buckets.entry(chars[..j].to_vec()).or_default().push(e));
+        }
+        let of = |(key, bucket): (Vec<char>, Vec<Ent>)| {
+            let (mut head, mut classes, mut seen) =
+                (PrefixTabHead::default(), vec![0.0; lm.class_slots()], HashSet::new());
+            for e in bucket.iter().filter(|e| seen.insert(e.wix)) {
+                let wid = (e.wid != u32::MAX).then_some(e.wid);
+                head.put(true, lm.unigram_back_both(wid, e.lp), lm.class_emit(wid), &mut |cw, v| classes[cw] += v);
+            }
+            (key, head, classes.into_iter().enumerate().filter(|x| x.1 != 0.0).map(|(cw, x)| (cw as u16, x)).collect())
+        };
+        buckets.into_iter().map(of).collect()
+    }
+
+    pub(crate) fn order(&self) -> &crate::predidx::order::Tables {
+        &self.order
+    }
+
+    pub(crate) fn tables(&self) -> (&Ents, &U32s) {
+        (&self.ents, &self.rd_to_lex)
+    }
+
+    #[cfg(test)]
     pub(in crate::predict) fn word(&self, e: &Ent) -> WordBuf<'_> {
         self.base.word_by_wix(e.wix)
     }
@@ -130,47 +202,17 @@ impl IndexCore {
         }
         let all = |t: &U32s| t.all().iter().collect::<Vec<u32>>();
         eq("rd_to_lex", all(&self.rd_to_lex), all(&o.rd_to_lex))?;
-        eq("by_prefix.chars", all(&self.by_prefix.chars), all(&o.by_prefix.chars))?;
-        eq("by_prefix.tab", all(&self.by_prefix.tab), all(&o.by_prefix.tab))?;
-        eq("by_prefix.pos", all(&self.by_prefix.pos), all(&o.by_prefix.pos))?;
         eq("syls", &self.syls, &o.syls)?;
         eq("toneless", &self.toneless, &o.toneless)?;
-        let (a, b) = (&self.lpz, &o.lpz);
-        eq("lpz.ids", &a.ids, &b.ids)?;
-        eq("lpz.parent", &a.parent, &b.parent)?;
-        eq("lpz.depth", &a.depth, &b.depth)?;
-        let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<u64>>();
-        let tab = |t: &PrefixTabHead| (t.n, bits(&t.all), bits(&t.nocls), bits(&t.cls));
-        eq("lpz.tabs", a.tabs.iter().map(tab).collect::<Vec<_>>(), b.tabs.iter().map(tab).collect::<Vec<_>>())?;
-        eq("lpz.tab_off", &a.tab_off, &b.tab_off)?;
-        eq("lpz.classes", a.classes.bytes(), b.classes.bytes())?;
-        eq("lpz.by_model", a.by_model.bytes(), b.by_model.bytes())?;
-        eq("lpz.first_by_wix", a.first_by_wix.bytes(), b.first_by_wix.bytes())?;
-        eq("lpz.chain", &a.chain, &b.chain)?;
-        eq("lpz.chain_leaf", &a.chain_leaf, &b.chain_leaf)?;
-        eq("lpz.fast", a.fast, b.fast)
+        let (a, b) = (self.order.sections(), o.order.sections());
+        eq("order.at", a.at, b.at)?;
+        eq("order.bytes", a.bytes, b.bytes)?;
+        eq("order.res", &self.order.res, &o.order.res)
     }
 
     /// The syllable ids of the entry's reading.
     #[cfg(test)]
     pub(in crate::predict) fn syl_ids(&self, e: &Ent) -> KeyIds<'_> {
         self.base.reading_syl_ids(self.rd_to_lex.get(e.rd as usize) as usize)
-    }
-}
-
-/// An entry of the index (a copy: the core's may be decoded from a mapped file) and whether it is the layer's.
-#[derive(Clone, Copy)]
-pub(crate) struct Hit(pub(in crate::predict) Ent, pub(in crate::predict) bool);
-
-/// Bitmask over `LpzCore` full-syllable leaf indices matching a Flypy first-syllable body filter.
-pub(crate) struct FirstBodyLeafMask {
-    pub(super) words: Vec<u64>,
-}
-
-impl FirstBodyLeafMask {
-    #[inline]
-    pub(super) fn contains(&self, leaf: u16) -> bool {
-        let i = leaf as usize;
-        self.words.get(i / 64).is_some_and(|w| (w >> (i % 64)) & 1 != 0)
     }
 }

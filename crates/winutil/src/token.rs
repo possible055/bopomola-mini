@@ -41,6 +41,21 @@ fn info(t: HANDLE, class: TOKEN_INFORMATION_CLASS) -> Option<Vec<u64>> {
     Some(buf)
 }
 
+pub fn process_logon_sid() -> Option<String> {
+    let mut t = HANDLE::default();
+    // SAFETY: query only the token of this process, closed by OwnedHandle.
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut t) }.ok()?;
+    let token = crate::fs::OwnedHandle(t);
+    let groups = info(token.0, windows::Win32::Security::TokenLogonSid)?;
+    // SAFETY: TokenLogonSid returns TOKEN_GROUPS and the referenced SID in this buffer.
+    let groups = unsafe { &*groups.as_ptr().cast::<TOKEN_GROUPS>() };
+    if groups.GroupCount != 1 {
+        return None;
+    }
+    // SAFETY: the first entry exists and its SID points into the still-live buffer.
+    sid_string(&unsafe { sid_bytes(groups.Groups[0].Sid) }?)
+}
+
 fn u32_info(t: HANDLE, class: TOKEN_INFORMATION_CLASS) -> Option<u32> {
     let (mut v, mut len) = (0u32, 0u32);
     // SAFETY: the classes asked for here (session id, IsAppContainer, TOKEN_ELEVATION) are one u32.

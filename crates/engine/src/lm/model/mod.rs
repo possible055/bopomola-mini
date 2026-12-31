@@ -1,3 +1,4 @@
+// Adapted from Nanako0129/BopoMola v1.4.0 core/src/lm.rs (Apache-2.0).
 pub mod index;
 #[cfg(test)]
 mod index_tests;
@@ -306,7 +307,19 @@ impl LmV2Layout {
     }
 
     #[inline]
-    fn resolve_count(low: u8, overflow: impl FnOnce() -> u32) -> u32 {
+    pub(in crate::lm) fn find_edge(
+        &self,
+        raw: &MappedBytes,
+        rows: std::ops::Range<usize>,
+        w: u32,
+    ) -> Option<(usize, u8)> {
+        let rows = self.fences.as_ref().map_or(rows.clone(), |f| f.edges.narrow(rows, w));
+        let (i, low) = raw.binary_search_low24(self.edges_off + 4 * rows.start, rows.len(), w).ok()?;
+        Some((rows.start + i, low))
+    }
+
+    #[inline]
+    pub(in crate::lm) fn resolve_count(low: u8, overflow: impl FnOnce() -> u32) -> u32 {
         if low == 0 {
             io_panic();
         }
@@ -449,6 +462,18 @@ impl Classes {
     #[inline]
     pub(in crate::lm) fn pc(&self, cv: usize, cw: usize) -> f64 {
         self.raw.read_f64_le(self.pc_off + 8 * (cv * self.k3 + cw))
+    }
+
+    pub(in crate::lm) fn pc_row(&self, cv: usize) -> Vec<f64> {
+        let mut row = Vec::with_capacity(self.k3);
+        let mut buf = [0u8; 4096];
+        let base = self.pc_off + 8 * (cv * self.k3);
+        while row.len() < self.k3 {
+            let take = (self.k3 - row.len()).min(buf.len() / 8);
+            self.raw.read_exact_at(base + 8 * row.len(), &mut buf[..take * 8]);
+            row.extend(buf[..take * 8].as_chunks::<8>().0.iter().copied().map(f64::from_le_bytes));
+        }
+        row
     }
 }
 

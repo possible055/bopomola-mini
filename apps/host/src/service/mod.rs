@@ -20,6 +20,7 @@ pub use self::reload::UserFiles;
 use self::reload::{read_user_words, resolve_shuangpin};
 use self::rerank::Owner;
 use self::trace::KeyTimings;
+use crate::completion::Completion;
 use crate::config;
 use crate::config::profile::{self, AppIdentity};
 use crate::debug_trace::sysinfo::sample_process_resources;
@@ -34,7 +35,7 @@ use bopomola_protocol::{
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 use std::time::{Duration, Instant};
 
 /// Connection identifier assigned by the transport layer.
@@ -47,6 +48,7 @@ const MENU_WRITE_MIN_GAP: Duration = Duration::from_millis(150);
 /// Verified authorization flags derived from the client's OS token (or mocked in tests).
 #[derive(Clone)]
 pub struct ConnAuth {
+    pub(crate) completion: Option<Arc<Completion>>,
     pub may_learn_read: bool,
     pub may_learn_write: bool,
     pub may_clear_learning: bool,
@@ -80,6 +82,7 @@ pub(crate) fn report_store_failure(stage: &'static str, e: StoreError) {
 impl Default for ConnAuth {
     fn default() -> Self {
         Self {
+            completion: None,
             may_learn_read: true,
             may_learn_write: true,
             may_clear_learning: true,
@@ -133,6 +136,7 @@ struct EngineSlot {
     learning_dir: Option<PathBuf>,
     learning_unavailable: bool,
     ctx_allow_learning: bool,
+    completion: Weak<Completion>,
     simplified: Option<Box<SimplifiedOutput>>,
 }
 
@@ -243,6 +247,7 @@ impl InputService {
                 learning_dir,
                 learning_unavailable,
                 ctx_allow_learning: false,
+                completion: Weak::new(),
                 simplified,
             }),
             rerank_worker: BackgroundWorker::spawn_cancellable(
@@ -569,6 +574,8 @@ impl InputService {
             let start_with_context = !slot.composing && left_update.as_ref().is_some_and(|s| !s.is_empty());
             let allow_write = auth.may_learn_write && field.allow_learning;
             slot.ctx_allow_learning = allow_write;
+            slot.completion =
+                auth.completion.as_ref().filter(|_| field.allow_learning).map(Arc::downgrade).unwrap_or_default();
             let cx = KeyContext { left_context: left_update.as_deref(), allow_learning: allow_write };
             let t_eng = trace_on.then(Instant::now);
             let snap = slot.snap.take();
@@ -706,6 +713,9 @@ impl InputService {
             let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
             if slot.owner != Some(me) {
                 return empty_out(cfg_gen, true, true);
+            }
+            if !allow_learning {
+                slot.completion = Weak::new();
             }
             let allow_write = auth.may_learn_write && allow_learning && slot.ctx_allow_learning;
             let res = run_engine_guarded(&mut slot.engine, |e| e.set_ascii_with_context(on, allow_write));
@@ -917,6 +927,7 @@ impl InputService {
         slot.space_commits_ready = false;
         slot.snap = None;
         slot.ctx_allow_learning = false;
+        slot.completion = Weak::new();
         self.rerank_worker.discard();
         self.pred_worker.discard();
     }

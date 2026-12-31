@@ -14,7 +14,7 @@ use bopomola_protocol::{
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, PoisonError, Weak};
 
 impl Snapshot {
     pub(super) fn reconcile(self, engine: &mut Engine, shown_snap: u64) -> Option<Output> {
@@ -192,7 +192,7 @@ impl InputService {
                     self.tracer.count_mapped_job();
                 }
             }
-            return self.rerank_worker.put(owner, BackgroundJob::Rerank(job));
+            return self.rerank_worker.put(owner, BackgroundJob::Rerank(job), slot.completion.clone());
         }
         if slot.composing {
             self.rerank_worker.discard_if_stale(owner, slot.engine.rerank_generation());
@@ -204,7 +204,9 @@ impl InputService {
 
     pub(super) fn sync_prediction(&self, slot: &mut EngineSlot, me: Owner) -> bool {
         if let Some(job) = slot.engine.take_pred_job() {
-            return self.pred_worker.put(me, BackgroundJob::Predict(job));
+            // Poll cannot consume a prediction until the pending rerank has been taken.
+            let wake = if self.rerank_worker.pending(me) { Weak::new() } else { slot.completion.clone() };
+            return self.pred_worker.put(me, BackgroundJob::Predict(job), wake);
         }
         if !slot.engine.pred_pending() {
             self.pred_worker.discard();
@@ -242,6 +244,7 @@ impl InputService {
         let pred_pending = self.pred_worker.pending(me);
         if !slot.composing {
             slot.ctx_allow_learning = false;
+            slot.completion = Weak::new();
             let _ = slot.engine.set_ascii(false);
             slot.engine.set_left_context("");
             slot.engine.set_learning(false);

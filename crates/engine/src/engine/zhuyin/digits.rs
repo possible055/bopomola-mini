@@ -1,3 +1,4 @@
+// Adapted from Nanako0129/BopoMola v1.4.0 core/src/engine/digit_layer.rs (Apache-2.0) for Mini's digit cache.
 use crate::digits::{
     Decision, DigitSums, DigitTable, DigitWords, Legal, MAX_BUF, MAX_COMP_PREFIX_CHARS, PlainReuse, Scorer,
 };
@@ -5,6 +6,7 @@ use crate::engine::composition::{EN_WORD_KEY, LmState, Pred};
 use crate::engine::{Engine, EngineError, Layout, Output};
 use crate::learn::{PUNCT_PREFIX, context_key, digit_of, is_han};
 use crate::lm::{Profile, history};
+use crate::predict::run::AfterDigits;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -55,6 +57,7 @@ pub(in crate::engine) struct DigitCache {
     pub words: DigitWords,
     /// What the digit-context `lp_z` reads of the table over this index (contract slowkey-1 §1.2).
     pub sums: DigitSums,
+    pub after: AfterDigits,
 }
 
 /// The other reading of the digit keys that a window can end with (docs/spec/english-mixed.md §7.7).
@@ -73,7 +76,7 @@ pub struct DigitEvent {
     pub flush: usize,
     pub splits: Vec<(usize, usize, f64)>,
     pub choice: Option<(usize, usize)>,
-    /// Scoring calls of this run (this one included) that walked the kept successor list instead of the context's row (contract digits-plain-reuse §1 step 1).
+    /// Plain-context walks that reused this run's scratch space.
     pub reuse_hits: u32,
 }
 
@@ -95,7 +98,7 @@ pub(in crate::engine) struct DigitEnv {
     pub profile: Profile,
     /// `Some((rho, rho_sym))` while the reversal guard is on: the tails read in column order and the rejoin of late keys (docs/spec/english-mixed.md §7.3, §7.4).
     pub reorder: Option<(f64, f64)>,
-    /// False: the plain-context `lp_z` walks the whole successor row (test hook `Engine::set_digits_reuse`).
+    /// Whether to reuse the sentence-start totals and scratch space.
     pub reuse_on: bool,
 }
 
@@ -111,7 +114,6 @@ impl DigitEnv {
         }
     }
 
-    /// `r` as `decide` takes it: emptied when it was built under another model, lexicon or profile than this scoring call's.
     pub fn reuse<'r>(&self, r: &'r mut PlainReuse) -> &'r mut PlainReuse {
         r.bind(&self.st.lm, &self.st.capped, self.profile, self.reuse_on);
         r
@@ -176,13 +178,13 @@ impl Engine {
         self.d_emitted
     }
 
-    /// Test hook: whether the open run keeps the successor list of its first symbol for the keys that follow (default on; off, every plain-context `lp_z` walks the whole row).
+    /// Test hook: whether the open run reuses sentence-start totals and scratch space.
     #[doc(hidden)]
     pub fn set_digits_reuse(&mut self, on: bool) {
         self.digit_reuse = on;
     }
 
-    /// Test hook: how many scoring calls of the open run walked the kept list, and the longest list it kept; `None` without a run.
+    /// Test hook: scratch reuses and largest number of matched successors in a plain-context walk.
     #[doc(hidden)]
     pub fn digits_reuse_stats(&self) -> Option<(u32, usize)> {
         self.drun.as_ref().map(|_| (self.d_reuse.hits, self.d_reuse.max_kept))
@@ -286,7 +288,8 @@ impl Engine {
         let legal = st.capped.legal(&st.lm);
         let words = idx.digit_words_shared_sharded(&table.all_words_sharded());
         let sums = DigitSums::build(&table, idx, &words, &st.lm);
-        let cache = Arc::new(DigitCache { key, legal, words, sums });
+        let after = AfterDigits::build(idx, &st.lm, &table, &sums, &words);
+        let cache = Arc::new(DigitCache { key, legal, words, sums, after });
         self.digit_cache = Some(cache.clone());
         Some(DigitEnv { st, table, cache, profile: self.profile, reorder, reuse_on: self.digit_reuse })
     }

@@ -1,3 +1,5 @@
+// Adapted from Nanako0129/BopoMola v1.4.0 core/src/lib.rs (Apache-2.0) for Mini's mapped startup view.
+use super::layer::LayerView;
 use super::{
     Core, Ent, KeyIds, Lexicon, Reading, WordBuf, be64_prefix, bit, key_at, le32, le64, reading_at, search,
     search_range,
@@ -19,9 +21,6 @@ impl CoreSliceOrTemp<'_> {
     }
 }
 
-/// Non-`Send`, non-`Sync` transient direct view over `Core`'s backing bytes (`TempMapped` when
-/// `CoreBytes::Cached`, unmapped immediately on `Drop`; falls back to `Core` methods if `TempMapped`
-/// fails). Mirrors `LmStartupView`.
 pub(crate) struct CoreStartupView<'a> {
     pub(crate) core: &'a Core,
     pub(crate) bytes: Option<CoreSliceOrTemp<'a>>,
@@ -239,9 +238,36 @@ impl<'a> CoreStartupView<'a> {
 pub(crate) struct LexStartupView<'a> {
     pub(crate) lex: &'a Lexicon,
     pub(crate) core: CoreStartupView<'a>,
+    /// A transient mapping of the layer's image, so that a sweep at load fills no `BlockCache` slot; `None` when there is none to map.
+    pub(crate) layer: Option<crate::mmap::TempMapped>,
 }
 
 impl<'a> LexStartupView<'a> {
+    /// The layer, its large tables read through this view.
+    #[inline]
+    fn lay(&self) -> Option<LayerView<'_>> {
+        self.lex.layer.as_ref().map(|l| l.view_with(self.layer.as_deref()))
+    }
+    /// How many entries the layer holds.
+    pub(crate) fn layer_len(&self) -> usize {
+        self.lay().map_or(0, LayerView::n_ents)
+    }
+    /// The layer's entry `i` (file score; each reading best first).
+    #[inline]
+    pub(crate) fn layer_ent(&self, i: usize) -> Ent {
+        self.lay().expect("a layer").ent(i)
+    }
+    /// The core position the layer's entry `i` copies (`u32::MAX`: a pack row).
+    #[inline]
+    pub(crate) fn layer_src(&self, i: usize) -> u32 {
+        self.lay().expect("a layer").src(i)
+    }
+    /// Of the layer's entry `i` (`word`), what the cap needs of it: whether its word is a word of a layer row, and the `ROW_*` bits of that word.
+    /// A copied core entry gets them only when a layer row has its string.
+    pub(crate) fn layer_cap_class(&self, i: usize, word: &str) -> (bool, u8) {
+        let l = self.lay().expect("a layer");
+        if l.src(i) == u32::MAX { (true, l.flags(i)) } else { l.l.hit.get(word).map_or((false, 0), |&f| (true, f)) }
+    }
     #[inline]
     pub(crate) fn lex(&self) -> &'a Lexicon {
         self.lex
@@ -269,7 +295,7 @@ impl<'a> LexStartupView<'a> {
     #[inline]
     pub(crate) fn ent(&self, p: usize) -> Ent {
         let n = self.lex.core.n_ents();
-        if p < n { self.core.ent(p) } else { self.lex.layer.as_ref().expect("a layer entry position").ents[p - n] }
+        if p < n { self.core.ent(p) } else { self.lay().expect("a layer entry position").ent(p - n) }
     }
     #[inline]
     pub(crate) fn str_at(&self, off: u32, len: u32) -> WordBuf<'_> {
@@ -280,10 +306,7 @@ impl<'a> LexStartupView<'a> {
         if off < cw {
             self.core.pool_str(off, len)
         } else {
-            WordBuf::Borrowed(
-                &self.lex.layer.as_ref().expect("a layer string offset").words
-                    [(off - cw) as usize..(off - cw + len) as usize],
-            )
+            self.lay().expect("a layer string offset").str_at(off - cw, len)
         }
     }
     #[inline]
@@ -299,12 +322,7 @@ impl<'a> LexStartupView<'a> {
     #[inline]
     pub(crate) fn key_of(&self, r: usize) -> KeyIds<'_> {
         let nr = self.lex.core.n_readings();
-        if r < nr {
-            self.core.key_of(&self.core.reading(r))
-        } else {
-            let l = self.lex.layer.as_ref().expect("a layer reading");
-            l.key_of(r - nr)
-        }
+        if r < nr { self.core.key_of(&self.core.reading(r)) } else { self.lay().expect("a layer reading").key(r - nr) }
     }
     #[inline]
     pub(crate) fn reading_syl_ids(&self, r: usize) -> KeyIds<'_> {
@@ -312,18 +330,11 @@ impl<'a> LexStartupView<'a> {
     }
     #[inline]
     pub(crate) fn range(&self, r: usize) -> std::ops::Range<usize> {
-        let (c, n) = (&self.lex.core, self.lex.core.n_ents());
-        match &self.lex.layer {
-            Some(l) if r >= c.n_readings() => {
-                let i = r - c.n_readings();
-                n + l.readings[i].start as usize..n + l.readings.get(i + 1).map_or(l.ents.len(), |x| x.start as usize)
-            }
-            Some(l) if bit(&l.over_bits, r) => {
-                let (_, s, k) = l.over[l.over.binary_search_by_key(&(r as u32), |o| o.0).expect("a replaced reading")];
-                n + s as usize..n + (s + k) as usize
-            }
-            _ => self.core.range(r),
-        }
+        let c = &self.lex.core;
+        let of_layer = self
+            .lay()
+            .and_then(|l| if r >= c.n_readings() { Some(l.own_range(r - c.n_readings())) } else { l.over_range(r) });
+        of_layer.map_or_else(|| self.core.range(r), |x| c.n_ents() + x.start..c.n_ents() + x.end)
     }
     #[inline]
     pub(crate) fn colloq_ranges(&self) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
@@ -339,14 +350,13 @@ impl<'a> LexStartupView<'a> {
         if let Ok(i) = self.core.word_index(w) {
             return Some(i as u32);
         }
-        let l = self.lex.layer.as_ref()?;
-        l.by_word.binary_search_by(|&p| self.word(p as usize).as_str().cmp(w)).ok().map(|i| (c.n_words() + i) as u32)
+        self.lay()?.word_place(w, |p| self.word(p)).map(|i| (c.n_words() + i) as u32)
     }
     #[inline]
     pub(crate) fn word_by_wix(&self, wix: u32) -> WordBuf<'_> {
         let (c, wix) = (&self.lex.core, wix as usize);
-        match &self.lex.layer {
-            Some(l) if wix >= c.n_words() => self.word(l.by_word[wix - c.n_words()] as usize),
+        match self.lay() {
+            Some(l) if wix >= c.n_words() => self.word(l.by_word(wix - c.n_words()) as usize),
             _ => self.core.word(self.core.by_word_at(wix) as usize),
         }
     }
@@ -356,26 +366,21 @@ impl<'a> LexStartupView<'a> {
         if let Some(r) = self.core.find(ids) {
             return Some(r);
         }
-        self.lex.layer.as_ref()?.find(ids).map(|i| c.n_readings() + i)
+        self.lay()?.find(ids).map(|i| c.n_readings() + i)
     }
     #[inline]
     pub(crate) fn winner(&self, w: &str) -> Option<usize> {
         match self.core.word_index(w) {
             Ok(i) => {
-                if let Some(l) = &self.lex.layer
-                    && bit(&l.over_words, i)
-                    && let Ok(j) = l.by_word.binary_search_by(|&p| self.word(p as usize).as_str().cmp(w))
-                {
-                    return Some(l.by_word[j] as usize);
-                }
-                Some(self.core.by_word_at(i) as usize)
+                let mine = self
+                    .lay()
+                    .filter(|l| bit(&l.l.over_words, i))
+                    .and_then(|l| Some(l.by_word(l.word_place(w, |p| self.word(p))?)));
+                Some(mine.unwrap_or_else(|| self.core.by_word_at(i)) as usize)
             }
             Err(_) => {
-                let l = self.lex.layer.as_ref()?;
-                l.by_word
-                    .binary_search_by(|&p| self.word(p as usize).as_str().cmp(w))
-                    .ok()
-                    .map(|j| l.by_word[j] as usize)
+                let l = self.lay()?;
+                l.word_place(w, |p| self.word(p)).map(|j| l.by_word(j) as usize)
             }
         }
     }
@@ -393,6 +398,14 @@ impl<'a> LexStartupView<'a> {
     #[inline]
     pub(crate) fn best_word_score(&self, word: &str) -> Option<f64> {
         self.winner(word).map(|p| self.ent(p).score)
+    }
+    /// `Lexicon::has` for the rows a load checks (rerank-protect.tsv, demote.tsv).
+    pub(crate) fn has(&self, key: &[String], word: &str) -> bool {
+        self.find(&self.lex.ids(key)).is_some_and(|r| self.range(r).any(|p| self.word(p) == word))
+    }
+    /// `Lexicon::has_word`, for the same rows.
+    pub(crate) fn has_word(&self, word: &str) -> bool {
+        self.winner(word).is_some()
     }
     pub(crate) fn single_readings(&self) -> Vec<(u32, std::ops::Range<usize>)> {
         let c = &self.lex.core;

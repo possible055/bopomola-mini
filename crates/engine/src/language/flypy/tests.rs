@@ -392,7 +392,13 @@ fn toneless_index_handles_65536_readings_in_one_bucket_and_65537_bodies() {
     for i in 0..65_537usize {
         layer_rows.push_str(&format!("b{i}\t詞\t-1.0\tlayer\n"));
     }
+    layer_rows.push_str("b2000-b0\t詞語\t-1.0\tlayer\n");
     let layered = base.with_layer_parts(&[(&layer_rows, crate::OverlayLayer::Extra)]).unwrap();
     let tl_wide = TonelessIndex::build(&layered);
     assert!(tl_wide.body_id("b65536").is_some());
+    let first = tl_wide.body_id("b2000").unwrap();
+    let tail = tl_wide.body_id("b0").unwrap();
+    let prefix = [first];
+    let keys: Vec<_> = tl_wide.find_prefix_buckets(&prefix).map(|(key, _)| key).collect();
+    assert_eq!(keys, [prefix.as_slice(), &[first, tail]]);
 }

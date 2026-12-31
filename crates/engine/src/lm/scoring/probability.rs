@@ -1,3 +1,4 @@
+// Adapted from Nanako0129/BopoMola v1.4.0 core/src/lm.rs (Apache-2.0).
 use super::context::{Ctx, PlainCtx, PredCtx};
 #[cfg(test)]
 use crate::lm::model::WordIds;
@@ -122,9 +123,7 @@ impl Lm {
                 Some((j, self.raw.read_u32_le(cnt_off + 4 * j)))
             }
             LmLayout::V2(v2) => {
-                let rows = v2.fences.as_ref().map_or(ctx.lo..ctx.hi, |f| f.edges.narrow(ctx.lo..ctx.hi, w));
-                let (i, low) = self.raw.binary_search_low24(v2.edges_off + 4 * rows.start, rows.len(), w).ok()?;
-                let j = rows.start + i;
+                let (j, low) = v2.find_edge(&self.raw, ctx.lo..ctx.hi, w)?;
                 Some((j, v2.count(&self.raw, j, low)))
             }
         }
@@ -301,8 +300,7 @@ impl Lm {
     /// `unigram_back` gives for that scoring). What the per-prefix tables of `lp_z` are summed from (contract slowkey-1 §1.2).
     pub(crate) fn unigram_back_both(&self, w: Option<u32>, lp: f64) -> [f64; 2] {
         let pb = pow10(lp);
-        [Profile::Chat, Profile::Formal]
-            .map(|p| self.kn_blend(self.kn_beta_of(Scoring { lam: p.lambda(), profile: Some(p) }), w, pb))
+        [Profile::Chat, Profile::Formal].map(|p| self.kn_blend(self.kn_beta_of(self.scoring(p)), w, pb))
     }
 
     /// The class term of `prob_c_kn` for the word `w`: its class and `emit`, `None` without a class table, without a model id or without a class.
@@ -466,6 +464,11 @@ impl Lm {
         word_term(cfg.lam, self.prob_tri(cfg, tri, self.ctx_of(vid), wid, pow10(lp)), lp)
     }
 
+    pub(crate) fn word_after(&self, cfg: Scoring, u: Option<u32>, v: Option<u32>) -> impl Fn(u32, f64) -> f64 + '_ {
+        let tri = self.tri_table(cfg).zip(self.tri_of(cfg, u, v, &mut TriMemo::default()));
+        move |w, p2| tri.map_or(p2, |(t, c)| t.prob(c, Some(w), p2))
+    }
+
     /// `eos3` sharing `memo`, with ids like `word3_in`.
     pub(crate) fn eos3_in(&self, memo: &mut TriMemo, cfg: Scoring, u: Option<u32>, vid: Option<u32>) -> f64 {
         let tri = self.tri_of(cfg, u, vid, memo);
@@ -502,8 +505,7 @@ impl Lm {
     }
 
     /// `word` for a caller that looked the ids up once: `ctx` from `context_of(v)`, `w` from `word_id`. `cfg` as in `unigram_back`: the
-    /// prediction row of a formal engine scores with `FORMAL_KN_BETA` like its decoding (research CLI `--kn-beta 0.75` and lm.profile_lm
-    /// did the same); only `cfg.lam` and its beta count, never its trigram table.
+    /// prediction row uses the same `cfg.lam` and beta as decoding, never its trigram table.
     pub fn word_by_id(&self, cfg: impl Into<Scoring>, ctx: Ctx, w: Option<u32>, lp: f64) -> f64 {
         let cfg = cfg.into();
         word_term(cfg.lam, self.prob_c_kn(ctx, w, pow10(lp), self.kn_beta_of(cfg)), lp)
@@ -574,25 +576,11 @@ impl Lm {
         } else {
             None
         };
-        let pc_row = if ctx.cv != NO_CLASS {
-            self.classes.as_ref().filter(|c| c.raw.bytes().is_none()).map(|c| {
-                let mut row = Vec::with_capacity(c.k3);
-                let mut buf = [0u8; 4096];
-                let base = c.pc_off + 8 * (ctx.cv as usize * c.k3);
-                let mut cur = 0usize;
-                while cur < c.k3 {
-                    let take = (c.k3 - cur).min(512);
-                    c.raw.read_exact_at(base + 8 * cur, &mut buf[..take * 8]);
-                    for ch in buf[..take * 8].chunks_exact(8) {
-                        row.push(f64::from_le_bytes([ch[0], ch[1], ch[2], ch[3], ch[4], ch[5], ch[6], ch[7]]));
-                    }
-                    cur += take;
-                }
-                row
-            })
-        } else {
-            None
-        };
+        let pc_row = self
+            .classes
+            .as_ref()
+            .filter(|c| ctx.cv != NO_CLASS && c.raw.bytes().is_none())
+            .map(|c| c.pc_row(ctx.cv as usize));
         PredCtx { ctx, succ, pc_row }
     }
 

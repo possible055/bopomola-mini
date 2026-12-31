@@ -193,7 +193,8 @@ try {
         Copy-Item -LiteralPath $sjlxOut -Destination $predSrc -Force
         try {
             Invoke-Checked $eval @('predidx', 'build', '--lexicon', $predSrc, '--lm', $bigram, '--out', (Join-Path $distData 'lexicon\predidx-core.sjpi'))
-            Invoke-Checked $eval @('packimg', 'build', '--lexicon', $predSrc, '--packs', $distPacks, '--out', (Join-Path $distLex 'packs-default.sjpk'))
+            Copy-Item -LiteralPath (Join-Path $distLex 'predidx-core.sjpi') -Destination $predSrc -Force
+            Invoke-Checked $eval @('packimg', 'build', '--lexicon', $predSrc, '--packs', $distPacks, '--lm', $bigram, '--out', (Join-Path $distLex 'packs-default.sjpk'))
         } finally {
             if (Test-Path -LiteralPath $predSrc) { Remove-Item -LiteralPath $predSrc -Recurse -Force }
         }

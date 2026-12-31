@@ -289,7 +289,8 @@ if (-not $SkipBuild) {
     Copy-Item -LiteralPath $sjlxOut -Destination $predSrc -Force
     try {
         Invoke-Checked $evalExe @('predidx', 'build', '--lexicon', $predSrc, '--lm', $bigram, '--out', (Join-Path $dstLex 'predidx-core.sjpi'))
-        Invoke-Checked $evalExe @('packimg', 'build', '--lexicon', $predSrc, '--packs', $dstPacks, '--out', (Join-Path $dstLex 'packs-default.sjpk'))
+        Copy-Item -LiteralPath (Join-Path $dstLex 'predidx-core.sjpi') -Destination $predSrc -Force
+        Invoke-Checked $evalExe @('packimg', 'build', '--lexicon', $predSrc, '--packs', $dstPacks, '--lm', $bigram, '--out', (Join-Path $dstLex 'packs-default.sjpk'))
     } finally {
         if (Test-Path -LiteralPath $predSrc) { Remove-Item -LiteralPath $predSrc -Recurse -Force }
     }

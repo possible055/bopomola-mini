@@ -222,13 +222,20 @@ fn connect_inner(me: &Me, allow_launch: bool) -> Option<Link> {
     if !pipeio::verify_host_pipe(&me.facts, pipe.handle(), &me.host, true) {
         return None;
     }
-    let mut link = Link { pipe, core: ConnState::new(), last: Instant::now(), timer: 0 };
+    let mut link = Link { pipe, core: ConnState::new(), last: Instant::now(), timer: 0, wake: None };
     // SAFETY: plain thread id query.
     let (pid, tid) = (std::process::id(), unsafe { GetCurrentThreadId() });
+    if me.may_launch
+        && me.allow_learning_process
+        && let Some(seq) = super::wake::hello()
+    {
+        link.core.seq = seq - 1;
+    }
     if !handshake(&mut link, pid, tid) {
         return None;
     }
     ATTEMPTED.store(true, Ordering::Release);
+    link.wake = super::wake::Wait::open(pid, link.core.seq);
     // SAFETY: a thread timer; its procedure is guarded and this DLL never unloads once `attempted`.
     link.timer = unsafe { SetTimer(None, 0, IDLE_TICK_MS, Some(idle_tick)) };
     Some(link)

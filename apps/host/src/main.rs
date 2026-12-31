@@ -8,6 +8,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod admission;
+mod completion;
 mod config;
 mod debug_trace;
 mod learn_lock;

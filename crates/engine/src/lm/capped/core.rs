@@ -1,3 +1,4 @@
+// Adapted from Nanako0129/BopoMola v1.4.0 core/src/lm.rs (Apache-2.0) for Mini's mapped capped entries and index construction.
 use super::lexicon::main_list_with_view;
 use super::mask::{
     CapMask, PartBits, PredExcl, WordFlags, capped_score_with_count, capping_words, col, desc, forced_words,
@@ -40,6 +41,7 @@ pub struct CappedCore {
     pub(super) curated_extra: HashSet<String>,
     /// The readings the zhuyin prediction list leaves out (`PredExcl`), shared with every `predict::Index` built over this core.
     pub(in crate::lm) pred_excl: Arc<PredExcl>,
+    image_hash: Option<[u8; 32]>,
     pub(super) built_for: (u64, usize, usize),
 }
 
@@ -71,6 +73,12 @@ pub(crate) enum CappedEnts {
     Mapped { image: Arc<crate::predidx::Image>, off: usize, n: usize },
 }
 
+impl Default for CappedEnts {
+    fn default() -> CappedEnts {
+        CappedEnts::Built(Vec::new())
+    }
+}
+
 impl CappedEnts {
     #[inline]
     pub(crate) fn len(&self) -> usize {
@@ -82,11 +90,20 @@ impl CappedEnts {
     /// The entry at position `p`; panics past the end, like a slice.
     #[inline]
     pub(crate) fn get(&self, p: usize) -> crate::Ent {
+        self.get_with_map(p, None)
+    }
+    /// `get`, read from a transient `TempMapped` (`temp_map`) when supplied.
+    #[inline]
+    pub(crate) fn get_with_map(&self, p: usize, tmp: Option<&crate::mmap::TempMapped>) -> crate::Ent {
         match self {
             CappedEnts::Built(v) => v[p],
             CappedEnts::Mapped { image, off, n } => {
                 assert!(p < *n, "capped entry index out of bounds");
-                let b = image.read_array::<CAPPED_ENT_BYTES>(off + p * CAPPED_ENT_BYTES);
+                let at = off + p * CAPPED_ENT_BYTES;
+                let b: [u8; CAPPED_ENT_BYTES] = match tmp {
+                    Some(t) => t[at..at + CAPPED_ENT_BYTES].try_into().unwrap(),
+                    None => image.read_array::<CAPPED_ENT_BYTES>(at),
+                };
                 capped_ent_from_le(&b)
             }
         }
@@ -122,7 +139,7 @@ impl CappedEnts {
                 if let Some(t) = tmp {
                     return t[start..end].as_chunks::<CAPPED_ENT_BYTES>().0.iter().map(capped_ent_from_le).collect();
                 }
-                if let Some(b) = image.owned_bytes() {
+                if let Some(b) = image.mapped_bytes() {
                     return b[start..end].as_chunks::<CAPPED_ENT_BYTES>().0.iter().map(capped_ent_from_le).collect();
                 }
                 let mut buf = vec![0u8; count * CAPPED_ENT_BYTES];
@@ -200,10 +217,25 @@ pub(super) fn sort_packs(base: &crate::LexStartupView<'_>, packs: &mut Vec<(u32,
 }
 
 impl CappedCore {
-    /// The core's part of the prediction index built from this capped core; `base` is the core view it was capped on.
-    pub(crate) fn index_core(&self, base: Arc<Lexicon>, lm: &Lm) -> crate::predict::IndexCore {
+    /// The core's part of the prediction index, built from this capped core; an error as `IndexCore::new`.
+    pub(crate) fn try_index_core(
+        &self,
+        base: Arc<Lexicon>,
+        lm: &Lm,
+    ) -> Result<crate::predict::IndexCore, crate::predidx::PredidxError> {
         let ce_tmp = self.ents.temp_map();
-        crate::predict::IndexCore::new(base, |lv, r| main_list_with_view(lv, self, ce_tmp.as_ref(), None, r, lm), lm)
+        crate::predict::IndexCore::new(
+            base,
+            |lv, sv, r| main_list_with_view(lv, self, ce_tmp.as_ref(), None, r, sv),
+            lm,
+        )
+    }
+
+    /// `try_index_core` where the index is first asked for. No file is there (development, evaluation, tests): data past the format's limits
+    /// stops the load, as the build of the file refuses it.
+    pub(crate) fn index_core(&self, base: Arc<Lexicon>, lm: &Lm) -> crate::predict::IndexCore {
+        self.try_index_core(base, lm)
+            .unwrap_or_else(|_| panic!("the lexicon or the model does not fit the prediction index"))
     }
 
     /// Puts a core part of the prediction index that was read from a mapped file where `predict_index` would build one (`predidx::load`, on
@@ -306,6 +338,7 @@ impl CappedCore {
             curated_bits: Vec::new(),
             curated_extra: HashSet::new(),
             pred_excl: Arc::default(),
+            image_hash: None,
             built_for: lm.identity(),
         }
     }
@@ -314,6 +347,13 @@ impl CappedCore {
         self.curated_bits = cap.curated_bits.clone();
         self.curated_extra = cap.curated_extra.clone();
         self.pred_excl = Arc::new(PredExcl::new(cap.pred_excl.clone()));
+    }
+
+    pub(crate) fn image_hash(&self) -> Option<[u8; 32]> {
+        self.image_hash
+    }
+    pub(crate) fn set_image_hash(&mut self, hash: [u8; 32]) {
+        self.image_hash = Some(hash);
     }
 
     /// The readings the zhuyin prediction list leaves out.
@@ -431,6 +471,7 @@ impl CappedCore {
             curated_bits: curated.map_or_else(Vec::new, |c| c.curated_bits.clone()),
             curated_extra: curated.map_or_else(HashSet::new, |c| c.curated_extra.clone()),
             pred_excl: Arc::new(curated.map_or_else(PredExcl::default, |c| PredExcl::new(c.pred_excl.clone()))),
+            image_hash: None,
             built_for: lm.identity(),
         }
     }

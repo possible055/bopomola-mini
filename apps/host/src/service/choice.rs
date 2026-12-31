@@ -4,7 +4,7 @@ use super::{ConnAuth, InputService, Snapshot};
 use crate::debug_trace::sample_cpu;
 use bopomola_engine::engine::{Engine, EngineError, Output};
 use bopomola_protocol::Out;
-use std::sync::PoisonError;
+use std::sync::{PoisonError, Weak};
 use std::time::Instant;
 
 impl InputService {
@@ -51,6 +51,9 @@ impl InputService {
             let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
             if slot.owner != Some(me) {
                 return empty_out(cfg_gen, true, true);
+            }
+            if !allow_learning {
+                slot.completion = Weak::new();
             }
             let allow_write = auth.may_learn_write && allow_learning && slot.ctx_allow_learning;
             let snap = slot.snap.take();

@@ -44,7 +44,6 @@ impl BlockFile {
         BlockFile { len: map.len(), src: Src::Map(Arc::new(map)), file_id, file_hash: splitmix64(file_id) }
     }
 
-    /// The whole file when it is mapped (speed first), for one-shot startup sweeps that borrow a slice instead of mapping the file again.
     #[inline]
     pub(crate) fn mapped_slice(&self) -> Option<&[u8]> {
         match &self.src {
@@ -53,23 +52,9 @@ impl BlockFile {
         }
     }
 
-    /// The whole-file mapping itself (speed first), for a startup view that keeps it alive (`BlockFile::temp_map`).
-    #[inline]
-    pub(crate) fn mapped_arc(&self) -> Option<&Arc<Mapped>> {
-        match &self.src {
-            Src::Map(m) => Some(m),
-            Src::File(_) => None,
-        }
-    }
-
-    /// Transient load/startup-time direct read-only view over this validated `BlockFile`'s open
-    /// regular `File` descriptor (unmapped immediately on `Drop`; `!Send + !Sync`).
-    /// Mirrors `Lm::startup_view()` so one-shot startup/build sweeps read in-memory without
-    /// populating or fragmenting the global `BlockCache`.
-    /// A whole-file mapped `BlockFile` (speed first) gives a view into its own mapping, which the view keeps alive; nothing is mapped again.
     pub(crate) fn temp_map(&self) -> Option<TempMapped> {
-        if let Some(m) = self.mapped_arc() {
-            return Some(TempMapped::from_mapped_arc(m.clone()));
+        if let Src::Map(m) = &self.src {
+            return m.temp_map().ok();
         }
         // SAFETY: `self` holds the exact validated regular immutable file opened at load time under
         // the caller's no-in-place-mutation contract; `TempMapped` is `!Send + !Sync` and drops
@@ -509,6 +494,7 @@ impl BlockFile {
 /// borrowed outside this module, `with_block` stays private), any block in any slot (a handful of slots, searched in turn: a few sequential
 /// runs read side by side never evict each other), the slot filled longest ago replaced first, dropped with its owner: the bytes are the
 /// cache's bytes, so a read here returns exactly what `BlockFile::read_exact_at` returns, and fails closed the same way.
+#[cfg(test)]
 pub(crate) struct LocalBlocks {
     /// (file id, block index) of each slot; `u64::MAX` file id: empty.
     tags: Vec<(u64, u64)>,
@@ -519,6 +505,7 @@ pub(crate) struct LocalBlocks {
     last: usize,
 }
 
+#[cfg(test)]
 impl LocalBlocks {
     /// `slots` blocks of 4 KiB each, allocated together on the first fill.
     pub(crate) fn new(slots: usize) -> LocalBlocks {

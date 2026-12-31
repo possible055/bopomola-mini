@@ -1,5 +1,6 @@
+// Adapted from Nanako0129/BopoMola v1.4.0 core/src/lm.rs (Apache-2.0) for Mini's prediction exclusions and capped scores.
 use crate::Lexicon;
-use crate::lm::{Lm, UNSEEN_OVERLAY_PENALTY};
+use crate::lm::{LmStartupView, UNSEEN_OVERLAY_PENALTY};
 use std::collections::HashSet;
 
 /// What `CappedCore::capped` asks of a word (see there).
@@ -140,8 +141,8 @@ pub(super) fn capped_score_with_count(total: u64, score: f64, c: u64, ceil: Opti
     }
 }
 
-pub(super) fn capped_score(lm: &Lm, score: f64, w: &str, ceil: Option<f64>) -> f64 {
-    capped_score_with_count(lm.total(), score, lm.count(w), ceil)
+pub(super) fn capped_score(sv: &LmStartupView<'_>, score: f64, w: &str, ceil: Option<f64>) -> f64 {
+    capped_score_with_count(sv.lm.total(), score, sv.count(w), ceil)
 }
 
 /// Column 4 of the overlay rows built from title lists and dictionary headwords without any usage count (tools/build_overlay.py:
@@ -226,10 +227,22 @@ impl PredExcl {
         )
     }
 
+    /// SHA-256 of the pairs, ascending, each number little-endian.
+    pub(crate) fn sha256(&self) -> [u8; 32] {
+        crate::storage::sha256::sha256(
+            &self.pairs.iter().flat_map(|p| [p.0.to_le_bytes(), p.1.to_le_bytes()]).flatten().collect::<Vec<u8>>(),
+        )
+    }
+
     /// Whether word `wix` has a left-out reading (one bit test).
     #[inline]
     pub(crate) fn has_word(&self, wix: u32) -> bool {
         self.wix_bits.get(wix as usize / 64).is_some_and(|&b| b >> (wix % 64) & 1 == 1)
+    }
+
+    /// The words with a left-out reading, ascending.
+    pub(crate) fn words(&self) -> impl Iterator<Item = u32> + '_ {
+        self.pairs.chunk_by(|a, b| a.0 == b.0).map(|c| c[0].0)
     }
 
     #[inline]

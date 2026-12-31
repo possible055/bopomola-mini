@@ -174,6 +174,62 @@ fn default_pack_image_preserves_the_streamed_layer_and_rejects_stale_data() {
         assert_eq!(mapped.manual(), text.manual());
         assert!(mapped.is_pack_word("媽") && !mapped.is_overlay_only("媽"));
     }
+    let model = root.join("bigram.sjlm");
+    let lm_bytes = crate::lm::tests::lm_bytes(
+        &["<s>", "</s>", "八", "媽", "扒", "馬"],
+        &[0, 0, 6, 5, 4, 5],
+        &[(0, 3, &[(2, 2), (3, 1)])],
+    );
+    let classes = crate::lm::test_classes(
+        &crate::storage::sha256::sha256(&lm_bytes),
+        2,
+        0.3,
+        &[3, 4, 0, 1, 0, 1],
+        &[1.0, 1.0, 0.5, 0.5, 0.5, 0.5],
+        &[0.2; 25],
+    );
+    fs::write(&model, lm_bytes).unwrap();
+    fs::write(root.join("classes.sjc"), classes).unwrap();
+    fs::write(root.join("demote.tsv"), "").unwrap();
+    let pred = root.join(crate::predidx::FILE);
+    write_atomic(&pred, &crate::predidx::build_image(&root, &model).unwrap()).unwrap();
+    let lm = Lm::load(&model).unwrap();
+    let demote = crate::lm::Demote::parse("").unwrap();
+    let cap = |lex: &std::sync::Arc<Lexicon>, mode| {
+        let base = std::sync::Arc::new(lex.core_view());
+        std::sync::Arc::new(crate::predidx::open_mode(&pred, base, &lm, Some(&demote), mode).unwrap())
+    };
+    let mut indexed = packimg::build(&root, &packs, &path, Some(&model)).unwrap();
+    write_atomic(&path, &indexed).unwrap();
+    for mode in [AssetMode::MemoryFirst, AssetMode::SpeedFirst] {
+        let core = cap(&text, mode);
+        let reference = crate::lm::CappedLexicon::layered(text.clone(), core.clone(), &lm, Some(&demote)).unwrap();
+        let lex = load(PACK_DEFAULT, mode).unwrap();
+        let mapped = packimg::load_model(&lex, &core, &lm, "", &demote).unwrap();
+        assert!(mapped.layer_is_mapped());
+        for keys in ["ㄅ", "ㄇㄚ ㄅ", "ㄆㄚ "] {
+            let units = crate::predict::units_of(keys);
+            let row = |index| crate::predict::predict(index, &lm, 0.5, "<s>", &units, crate::predict::Mode::P, 10);
+            let expected = row(reference.predict_index(&lm));
+            assert!(!expected.is_empty() && row(mapped.predict_index(&lm)) == expected);
+        }
+    }
+    let (pos, size) = packimg::container(&indexed).unwrap()[packimg::IDX_ENTS];
+    assert!(size > 0);
+    indexed[pos] ^= 1;
+    let digest = packimg::content_hash(&indexed);
+    indexed[packimg::HASH_AT..packimg::HASH_AT + 32].copy_from_slice(&digest);
+    write_atomic(&path, &indexed).unwrap();
+    {
+        let mode = AssetMode::MemoryFirst;
+        let damaged = load(PACK_DEFAULT, mode).unwrap();
+        assert!(matches!(
+            packimg::load_model(&damaged, &cap(&damaged, mode), &lm, "", &demote),
+            Err(packimg::PackImgError::IndexEnts)
+        ));
+    }
+    drop(lm);
+    write_atomic(&path, &bytes).unwrap();
     drop(text);
     let refusal = || match load(PACK_DEFAULT, AssetMode::MemoryFirst) {
         Err(LoadError::Parse { file, detail, .. }) if file == packimg::FILE => detail,

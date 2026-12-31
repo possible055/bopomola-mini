@@ -165,7 +165,7 @@ impl Drop for ResetBreakerGuard {
 fn link(pipe: Pipe) -> super::super::Link {
     let mut core = super::super::ConnState::new();
     core.composing = true;
-    super::super::Link { pipe, core, last: Instant::now(), timer: 0 }
+    super::super::Link { pipe, core, last: Instant::now(), timer: 0, wake: None }
 }
 
 /// docs/spec/windows-tip.md §5.6: a poll whose answer has not begun to arrive in 40 ms keeps the connection and is not counted by the circuit breaker; its late answer is

@@ -112,8 +112,32 @@ impl TextService_Impl {
 
     /// Starts or stops this thread's poll timer to match the poller.
     pub(in crate::com::service) fn poll_sync(&self) {
-        let Ok(armed) = self.poller.try_borrow().map(|p| p.armed()) else { return };
+        let Ok((armed, pending)) = self.poller.try_borrow().map(|p| (p.armed(), p.pending_generation())) else {
+            return;
+        };
         timers::sync_poll(self, armed);
+        if let Some(generation) = pending
+            && !self.last_field_sensitive.get()
+            && self.timers.is_armed(timers::TimerKind::Poll)
+        {
+            client::wait_for_completion(generation);
+        }
+    }
+
+    pub(crate) fn poll_ready(&self, generation: u64) {
+        if !self.active.get()
+            || self.thread_unfocused.get()
+            || self.null_focus_since_ms.get().is_some()
+            || self.catching_up.get()
+            || self.last_field_sensitive.get()
+            || !self.poller.try_borrow().is_ok_and(|p| p.pending_generation() == Some(generation))
+            || !self.comp.try_borrow().is_ok_and(|c| c.is_some())
+            // SAFETY: query only this UI thread, giving queued input priority.
+            || unsafe { GetInputState() }.as_bool()
+        {
+            return;
+        }
+        self.poll_tick();
     }
 
     /// The poll timer fired: ask for an asynchronous edit session on the composition's context.

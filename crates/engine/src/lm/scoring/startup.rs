@@ -1,5 +1,6 @@
+// Adapted from Nanako0129/BopoMola v1.4.0 core/src/lm.rs (Apache-2.0).
 use crate::lm::model::{IdxTab, KN_N, Lm, LmLayout, NO_CLASS, io_panic};
-use crate::lm::{Profile, Scoring, pow10};
+use crate::lm::{PlainCtx, Profile, SideFields, le_f64, le_u16, pow10};
 use crate::storage::backing::MappedBytes;
 
 impl Lm {
@@ -13,23 +14,12 @@ impl Lm {
         [chat.lam.to_bits(), formal.lam.to_bits(), beta(chat), beta(formal)]
     }
 
-    /// Transient load-time direct views (`TempMapped` over the same open regular `File` handles,
-    /// unmapped immediately on drop) used inside `predidx::open` / `LpzCore::build_from` so one-shot
-    /// startup sweeps never populate or fragment the global `BlockCache`.
     pub(crate) fn startup_view(&self) -> LmStartupView<'_> {
         fn map_opt<'a>(m: &'a MappedBytes) -> Option<SliceOrTemp<'a>> {
             if let Some(s) = m.mem_slice() {
                 return Some(SliceOrTemp::Borrowed(s));
             }
-            let bf = m.block_file()?;
-            // Speed first: the file is already mapped whole for the `Lm`'s life.
-            if let Some(s) = bf.mapped_slice() {
-                return Some(SliceOrTemp::Borrowed(s));
-            }
-            // SAFETY: `bf` holds the exact validated regular immutable file opened at load time under
-            // the caller's no-in-place-mutation contract; `TempMapped` is `!Send + !Sync` and drops
-            // before startup returns.
-            unsafe { crate::mmap::TempMapped::from_open_file(bf.file_ref(), bf.len()) }.ok().map(SliceOrTemp::Temp)
+            m.block_file()?.temp_map().map(SliceOrTemp::Temp)
         }
         let raw = map_opt(&self.raw);
         let voff_img = match &self.layout {
@@ -153,6 +143,58 @@ impl<'a> LmStartupView<'a> {
         StartupWordIds { sv: self, words, j: 2, top: Vec::new() }
     }
 
+    pub(crate) fn seen<'b>(&'b self, ctx: &'b PlainCtx<'_>) -> impl Iterator<Item = (u32, u32)> + 'b {
+        debug_assert!(std::ptr::eq(self.lm, ctx.lm));
+        ctx.seen_from(self.raw.as_ref().map(SliceOrTemp::as_slice))
+    }
+
+    pub(crate) fn side_fields(&self, id: u32) -> SideFields {
+        let i = id as usize;
+        let np1 = match (&self.lm.kn, self.kn.as_ref().map(SliceOrTemp::as_slice)) {
+            (None, _) => 0,
+            (Some(_), Some(b)) => crate::le32(b, KN_N + 4 * i).saturating_add(1),
+            (Some(kn), None) => u32::try_from(kn.np1(i)).unwrap_or(u32::MAX),
+        };
+        let (class, emit) = match (&self.lm.classes, self.classes.as_ref().map(SliceOrTemp::as_slice)) {
+            (None, _) => (NO_CLASS, 0.0),
+            (Some(c), Some(b)) => (le_u16(b, c.cls_off + 2 * i), le_f64(b, c.emit_off + 8 * i)),
+            (Some(c), None) => (c.cls(i), c.emit(i)),
+        };
+        SideFields { np1, class, emit }
+    }
+
+    pub(crate) fn class_most(&self) -> Vec<f64> {
+        let Some(c) = &self.lm.classes else { return Vec::new() };
+        let bytes = self.classes.as_ref().map(SliceOrTemp::as_slice);
+        let mut most = vec![0.0f64; c.k3];
+        for cv in 0..c.k3 {
+            for (cw, m) in most.iter_mut().enumerate() {
+                let pc = bytes.map_or_else(|| c.pc(cv, cw), |b| le_f64(b, c.pc_off + 8 * (cv * c.k3 + cw)));
+                *m = m.max(pc);
+            }
+        }
+        most
+    }
+
+    pub(crate) fn unseen_most(&self, w: Option<u32>, lp: f64, most: &[f64]) -> [f64; 2] {
+        self.lm.unseen_most_of(self.unigram_back_both(w, lp), self.class_emit(w), lp, most)
+    }
+
+    pub(crate) fn first_char(&self, id: usize) -> Option<char> {
+        let (s, e) = self.word_range_in_raw(id);
+        let mut b = [0u8; 4];
+        let b = &mut b[..(e - s).min(4)];
+        match self.raw.as_ref().map(SliceOrTemp::as_slice) {
+            Some(r) => b.copy_from_slice(&r[s..s + b.len()]),
+            None => self.lm.raw.read_exact_at(s, b),
+        }
+        b.utf8_chunks().next()?.valid().chars().next()
+    }
+
+    pub(crate) fn classes_sha256(&self) -> [u8; 32] {
+        self.lm.class_sha256().unwrap_or_default()
+    }
+
     #[inline]
     pub(crate) fn unigram_back_both(&self, w: Option<u32>, lp: f64) -> [f64; 2] {
         let (Some(kn), Some(kn_bytes), Some(id)) = (&self.lm.kn, self.kn.as_ref().map(SliceOrTemp::as_slice), w) else {
@@ -165,11 +207,9 @@ impl<'a> LmStartupView<'a> {
         let pb = pow10(lp);
         let np1 = crate::le32(kn_bytes, KN_N + 4 * id as usize) as u64 + 1;
         // Exact left-to-right IEEE-754 operation order matching `Lm::kn_blend`: `(beta * np1) / total + (1 - beta) * pb`.
-        [Profile::Chat, Profile::Formal].map(|p| {
-            match self.lm.kn_beta_of(Scoring { lam: p.lambda(), profile: Some(p) }) {
-                Some(beta) => beta * np1 as f64 / kn.total as f64 + (1.0 - beta) * pb,
-                None => pb,
-            }
+        [Profile::Chat, Profile::Formal].map(|p| match self.lm.kn_beta_of(self.lm.scoring(p)) {
+            Some(beta) => beta * np1 as f64 / kn.total as f64 + (1.0 - beta) * pb,
+            None => pb,
         })
     }
 

@@ -1,7 +1,9 @@
+// Adapted from Nanako0129/BopoMola v1.4.0 core/src/lm.rs (Apache-2.0).
 mod capped;
 mod completion;
 mod decode;
 pub(crate) mod model;
+pub(crate) mod row;
 mod scoring;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -35,7 +37,7 @@ pub use scoring::Ctx;
 pub(crate) use scoring::PredCtx;
 #[cfg(test)]
 pub(crate) use scoring::take_pred_ctx_calls_for_test;
-pub(crate) use scoring::{LmStartupView, PlainCtx};
+pub(crate) use scoring::{LmStartupView, PlainCtx, Scores, SideFields};
 
 use crate::lmidx::LmIdxError;
 use crate::storage::backing::{AssetMode, MapError, StagedBytes};
@@ -186,7 +188,7 @@ pub(in crate::lm) fn le_f64(b: &[u8], at: usize) -> f64 {
 
 /// Python `10 ** lp` is libm `pow`. With a constant base LLVM rewrites `powf` to `exp10`, which rounds
 /// differently in the last bit (seen as 1-ulp score differences), so the base is hidden from the optimizer.
-pub(in crate::lm) fn pow10(lp: f64) -> f64 {
+pub(crate) fn pow10(lp: f64) -> f64 {
     std::hint::black_box(10.0f64).powf(lp)
 }
 

@@ -15,7 +15,7 @@ use bopomola_engine::lm::{
     rerank_pool,
 };
 use bopomola_engine::tinylm::{RerankLevel, TOPK, TinyLm, TinyLmError, manual_mask};
-use bopomola_engine::{BEAM_S1, Syls};
+use bopomola_engine::{BEAM_S1, Syls, lexbin};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufWriter, Write};
@@ -323,68 +323,55 @@ fn run_lm(args: &[String]) -> Result<(), String> {
 }
 
 fn run_lexicon_index(command: &str, args: &[String]) -> Result<(), String> {
-    let usage = if command == "packimg" {
-        "usage: shanjie-eval packimg build --lexicon DIR --packs DIR --out FILE".to_string()
-    } else {
-        format!("usage: shanjie-eval {command} build --out FILE [--lexicon DIR]")
+    let usage = match command {
+        "packimg" => "usage: shanjie-eval packimg build --lexicon DIR --packs DIR --lm FILE --out FILE".into(),
+        "predidx" => "usage: shanjie-eval predidx build --lexicon DIR --lm FILE --out FILE".into(),
+        _ => format!("usage: shanjie-eval {command} build --out FILE [--lexicon DIR]"),
     };
     let mut it = args.iter();
     if it.next().map(String::as_str) != Some("build") {
         return Err(usage);
     }
-    let (mut out, mut dir, mut packs) = (None, None, None);
+    let (mut out, mut dir, mut packs, mut lm) = (None, None, None, None);
     while let Some(a) = it.next() {
         let mut val = || it.next().map(PathBuf::from).ok_or_else(|| format!("{a}: missing value"));
         match a.as_str() {
             "--out" => out = Some(val()?),
             "--lexicon" => dir = Some(val()?),
             "--packs" if command == "packimg" => packs = Some(val()?),
+            "--lm" if matches!(command, "packimg" | "predidx") => lm = Some(val()?),
             _ => return Err(format!("unknown argument {a}; {usage}")),
         }
     }
     let out = out.ok_or(&usage)?;
     let dir = match dir {
         Some(dir) => dir,
-        None if command == "packimg" => return Err(usage),
+        None if matches!(command, "packimg" | "predidx") => return Err(usage),
         None => root().join("data/lexicon"),
     };
     let image = match command {
-        "packimg" => bopomola_engine::lexbin::packimg::build_image(&dir, &packs.ok_or(usage)?, &out)?,
+        "packimg" => {
+            let lm = lm.ok_or(&usage)?;
+            lexbin::packimg::build(&dir, &packs.ok_or(usage)?, &out, Some(&lm))?
+        }
+        "predidx" => {
+            let lm = lm.ok_or(usage)?;
+            lexbin::check_output(&out, lexbin::prediction_inputs(&dir, Some(&lm)))?;
+            bopomola_engine::predidx::build_image(&dir, &lm)
+                .map_err(|e| format!("{} ({}): {e}", dir.display(), lm.display()))?
+        }
         "engauto" => {
-            if fs::canonicalize(&out).is_ok_and(|o| fs::canonicalize(dir.join("english.tsv")).is_ok_and(|s| s == o)) {
-                return Err("--out must not overwrite english.tsv".into());
-            }
+            lexbin::check_output(&out, [dir.join("english.tsv")])?;
             bopomola_engine::engauto::build_image(&dir).map_err(|e| format!("{}: {e}", dir.display()))?
         }
-        "lexbin" => bopomola_engine::lexbin::build_image(&dir).map_err(|e| format!("{}: {e}", dir.display()))?,
+        "lexbin" => {
+            lexbin::check_output(&out, lexbin::SOURCES.map(|name| dir.join(name)))?;
+            lexbin::build_image(&dir).map_err(|e| format!("{}: {e}", dir.display()))?
+        }
         _ => unreachable!(),
     };
-    bopomola_engine::lexbin::write_atomic(&out, &image).map_err(|e| format!("{}: {e}", out.display()))?;
+    lexbin::write_atomic(&out, &image).map_err(|e| format!("{}: {e}", out.display()))?;
     eprintln!("{command}: wrote {} ({} bytes)", out.display(), image.len());
-    Ok(())
-}
-
-fn run_predidx(args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "usage: shanjie-eval predidx build --lexicon DIR --lm FILE --out FILE";
-    let mut it = args.iter();
-    if it.next().map(String::as_str) != Some("build") {
-        return Err(USAGE.into());
-    }
-    let (mut out, mut dir, mut lm) = (None::<PathBuf>, None::<PathBuf>, None::<PathBuf>);
-    while let Some(a) = it.next() {
-        let mut val = || it.next().map(PathBuf::from).ok_or_else(|| format!("{a}: missing value"));
-        match a.as_str() {
-            "--out" => out = Some(val()?),
-            "--lexicon" => dir = Some(val()?),
-            "--lm" => lm = Some(val()?),
-            _ => return Err(format!("unknown argument {a}; {USAGE}")),
-        }
-    }
-    let (out, dir, lm) = (out.ok_or(USAGE)?, dir.ok_or(USAGE)?, lm.ok_or(USAGE)?);
-    let image = bopomola_engine::predidx::build_image(&dir, &lm)
-        .map_err(|e| format!("{} ({}): {e}", dir.display(), lm.display()))?;
-    bopomola_engine::lexbin::write_atomic(&out, &image).map_err(|e| format!("{}: {e}", out.display()))?;
-    eprintln!("predidx: wrote {} ({} bytes)", out.display(), image.len());
     Ok(())
 }
 
@@ -404,11 +391,9 @@ fn run_lmidx(args: &[String]) -> Result<(), String> {
         }
     }
     let (out, lm) = (out.ok_or(USAGE)?, lm.ok_or(USAGE)?);
-    if fs::canonicalize(&out).is_ok_and(|o| fs::canonicalize(&lm).is_ok_and(|m| m == o)) {
-        return Err("--out is the model file; give the index its own path".into());
-    }
+    lexbin::check_output(&out, [lm.clone()])?;
     let image = bopomola_engine::lmidx::build_image(&lm).map_err(|e| format!("{}: {e}", lm.display()))?;
-    bopomola_engine::lexbin::write_atomic_checked(&out, &image, |p| bopomola_engine::lmidx::check_file(&lm, p))
+    lexbin::write_atomic_checked(&out, &image, |p| bopomola_engine::lmidx::check_file(&lm, p))
         .map_err(|e| format!("{}: {e}", out.display()))?;
     eprintln!("lmidx: wrote {} ({} bytes)", out.display(), image.len());
     Ok(())
@@ -979,8 +964,7 @@ fn run_keymatrix(args: &[String]) -> Result<(), String> {
 fn run() -> Result<(), String> {
     let all: Vec<String> = std::env::args().skip(1).collect();
     match all.first().map(String::as_str) {
-        Some(command @ ("lexbin" | "engauto" | "packimg")) => run_lexicon_index(command, &all[1..]),
-        Some("predidx") => run_predidx(&all[1..]),
+        Some(command @ ("lexbin" | "engauto" | "packimg" | "predidx")) => run_lexicon_index(command, &all[1..]),
         Some("lmidx") => run_lmidx(&all[1..]),
         Some("keymatrix") => run_keymatrix(&all[1..]),
         _ if all.iter().any(|a| a == "--lm") => run_lm(&all),

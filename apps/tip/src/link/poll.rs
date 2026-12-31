@@ -240,6 +240,10 @@ pub struct Poller {
 }
 
 impl Poller {
+    pub fn pending_generation(&self) -> Option<u64> {
+        (self.armed && self.asked.is_none() && !self.in_pending_key()).then_some(self.generation)
+    }
+
     pub fn last_snapshot(&self) -> u64 {
         self.acked
     }

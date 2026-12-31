@@ -77,10 +77,10 @@ fn check_word_boost_rows(
     rows: &[WordBoostRow],
 ) -> Result<(), LoadError> {
     let bad = |detail: String| LoadError::Parse { source, file: load_file_name(path), detail };
+    let view = lex.core.startup_view();
     for r in rows {
         let ids = lex.core.ids(&r.syls);
-        let found =
-            lex.core.find(&ids).is_some_and(|ri| lex.core.range(ri).any(|p| lex.core.word(p) == r.word.as_str()));
+        let found = view.find(&ids).is_some_and(|ri| view.range(ri).any(|p| view.word(p) == r.word.as_str()));
         if !found {
             return Err(bad(format!("line {}: word under this reading is not in the core lexicon", r.line)));
         }

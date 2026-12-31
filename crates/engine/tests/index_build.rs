@@ -90,7 +90,6 @@ fn builds_loadable_lexbin_predidx_and_lmidx_and_rejects_bad_inputs() {
     let sjpi = lex_dir.join("predidx-core.sjpi");
     let sjli = dir.join("tiny.sjli");
 
-    // 1. lexbin build produces a valid SJLX file loadable by the engine.
     let out = Command::new(BIN)
         .args(["lexbin", "build", "--lexicon"])
         .arg(&lex_dir)
@@ -104,16 +103,18 @@ fn builds_loadable_lexbin_predidx_and_lmidx_and_rejects_bad_inputs() {
     assert_eq!(lex.core_source(), "mmap");
     assert!(lex.has(&["ㄋㄧˇ".to_string(), "ㄏㄠˇ".to_string()], "你好"));
 
-    // 2. predidx build produces a valid SJPI file bound to lexicon-core.sjlx and tiny.sjlm.
-    let out = Command::new(BIN)
-        .args(["predidx", "build", "--lexicon"])
-        .arg(&lex_dir)
-        .arg("--lm")
-        .arg(&lm_path)
-        .arg("--out")
-        .arg(&sjpi)
-        .output()
-        .unwrap();
+    let predidx = |out: &Path| {
+        Command::new(BIN)
+            .args(["predidx", "build", "--lexicon"])
+            .arg(&lex_dir)
+            .arg("--lm")
+            .arg(&lm_path)
+            .arg("--out")
+            .arg(out)
+            .output()
+            .unwrap()
+    };
+    let out = predidx(&sjpi);
     assert!(out.status.success(), "predidx build failed: {}", String::from_utf8_lossy(&out.stderr));
     let without_classes = Lm::load_opts_mode(&lm_path, false, false, &[], AssetMode::MemoryFirst).unwrap();
     assert!(matches!(
@@ -128,13 +129,18 @@ fn builds_loadable_lexbin_predidx_and_lmidx_and_rejects_bad_inputs() {
     drop(lex);
     drop(lm);
 
-    // 3. lmidx build produces a valid SJLI file verified against tiny.sjlm.
     let out =
         Command::new(BIN).args(["lmidx", "build", "--lm"]).arg(&lm_path).arg("--out").arg(&sjli).output().unwrap();
     assert!(out.status.success(), "lmidx build failed: {}", String::from_utf8_lossy(&out.stderr));
     bopomola_engine::lmidx::check_file(&lm_path, &sjli).unwrap();
 
-    // 4. Invalid inputs are rejected cleanly with non-zero exit status.
+    for input in [&lm_path, &sjlx, &dir.join("classes.sjc"), &lex_dir.join("demote.tsv")] {
+        let original = fs::read(input).unwrap();
+        let out = predidx(input);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("--out must not overwrite an input"));
+        assert_eq!(fs::read(input).unwrap(), original);
+    }
     let same_path =
         Command::new(BIN).args(["lmidx", "build", "--lm"]).arg(&lm_path).arg("--out").arg(&lm_path).output().unwrap();
     assert!(!same_path.status.success(), "lmidx build must refuse overwriting --lm");

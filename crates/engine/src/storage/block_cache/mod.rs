@@ -17,9 +17,10 @@ mod file;
 mod tests;
 
 pub(crate) use fence::{Fence, StrFence};
-pub(crate) use file::{BlockFile, LocalBlocks};
+pub(crate) use file::BlockFile;
+#[cfg(test)]
+pub(crate) use file::LocalBlocks;
 
-use crate::storage::mmap::AnonBuf;
 use std::fs::File;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -88,7 +89,7 @@ struct Shard {
     ref_hi: u64,
     hand: u8,
     used: u8,
-    data: Option<AnonBuf<u8>>,
+    data: Option<Vec<u8>>,
 }
 
 impl Shard {
@@ -196,15 +197,11 @@ impl Shard {
             return Some(slot);
         }
 
-        // Allocate the shard's backing buffer BEFORE mutating `used`, `hand`, or `ht` so an OOM /
-        // `mmap` failure leaves the shard untouched and lets the caller serve directly from `buf`
-        // while keeping future misses free to retry allocation.
-        if self.data.is_none() {
-            let mem = AnonBuf::try_new_zeroed(SLOTS_PER_SHARD * BLOCK_SIZE)?;
-            self.data = Some(mem);
-        }
-
         let slot = if (self.used as usize) < SLOTS_PER_SHARD {
+            // Publish the slot only after a complete block fits. On allocation failure the caller uses its read buffer.
+            let slab = self.data.get_or_insert_default();
+            slab.try_reserve(BLOCK_SIZE).ok()?;
+            slab.extend_from_slice(buf);
             let s = self.used as usize;
             self.used += 1;
             s
@@ -228,12 +225,11 @@ impl Shard {
             self.hand = ((victim + 1) % SLOTS_PER_SHARD) as u8;
             let old_key = self.keys[victim];
             self.ht_remove(victim, old_key);
+            let slab = self.data.as_mut().expect("full shard");
+            let off = victim * BLOCK_SIZE;
+            slab[off..off + BLOCK_SIZE].copy_from_slice(buf);
             victim
         };
-
-        let slab = self.data.as_mut().expect("shard slab allocated above");
-        let off = slot * BLOCK_SIZE;
-        slab[off..off + BLOCK_SIZE].copy_from_slice(buf);
         self.keys[slot] = key;
         self.valid_len[slot] = valid;
         // Scan-resistant insert at counter 0: survives one full shard sweep to earn a second hit,
@@ -311,7 +307,7 @@ pub(crate) fn resident_bytes() -> usize {
     for shard in &cache.shards {
         let g = lock_shard(&shard.0);
         if let Some(slab) = &g.data {
-            total += slab.len();
+            total += slab.capacity();
         }
     }
     total

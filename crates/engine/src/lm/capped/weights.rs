@@ -1,3 +1,4 @@
+// Adapted from Nanako0129/BopoMola v1.4.0 core/src/lm.rs (Apache-2.0) for Mini's startup demotion checks.
 use crate::Lexicon;
 use crate::storage::sha256::sha256_hex;
 use std::collections::{HashMap, HashSet};
@@ -104,11 +105,12 @@ impl Demote {
 
     /// Whether every row names an entry of `lex` (what `Engine::new` requires of demote.tsv).
     pub fn check(&self, lex: &Lexicon) -> bool {
+        let lv = lex.startup_view();
         self.rows.iter().all(|(reading, word, _)| {
             if reading == "*" {
-                lex.has_word(word)
+                lv.has_word(word)
             } else {
-                lex.has(&reading.split('-').map(str::to_string).collect::<Vec<_>>(), word)
+                lv.has(&reading.split('-').map(str::to_string).collect::<Vec<_>>(), word)
             }
         })
     }

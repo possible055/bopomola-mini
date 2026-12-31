@@ -1,3 +1,4 @@
+// Adapted from Nanako0129/BopoMola v1.4.0 core/src/engine.rs (Apache-2.0) for Mini's strict pack image loader.
 use super::packs::{pack_row_site, read_packs_split, stream_packs_into_layer};
 use super::{
     EngineError, LEXICON_BIN, LEXICON_BIN_FILE, LoadError, LoadSource, NAMES_FILE, PACK_FILES, PACK_PROTECT_SUFFIX,
@@ -256,7 +257,7 @@ pub(crate) fn load_lexicon_engine(
         }
     };
     let lex_res = match packs {
-        Some((dir, mask)) => match crate::lexbin::packimg::load(core, data_dir, dir, mask)? {
+        Some((dir, mask)) => match crate::lexbin::packimg::load(core, data_dir, dir, mask, mode)? {
             Some(lex) => Ok(lex),
             None => stream_packs_into_layer(core, dir, mask)?,
         },

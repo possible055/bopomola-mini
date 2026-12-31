@@ -1,108 +1,89 @@
-use super::lookup::DigitLookup;
+// Adapted from Nanako0129/BopoMola v1.4.0 core/src/digits.rs (Apache-2.0) for Mini's capped lexicon.
 use crate::language::layout::Layout;
 use crate::learn::is_han;
 use crate::lexicon::binary::digits::{DigitTable, SEC_P_INNER, SEC_W, TONE_CHARS};
-use crate::predict::digits::words::DigitWords;
-use crate::predict::index::Index;
-use crate::predict::{Unit, units_of};
+use crate::lm::Lm;
+use crate::predict::{DigitWords, Index, Unit, units_of};
 use std::borrow::Borrow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+use std::ops::Range;
 
-/// A row of the count table whose word the lexicon has no entry of.
 const NO_WORD: u32 = u32::MAX;
 
-#[derive(Default)]
-pub(super) struct DigitCounts {
-    pub(super) nd: u64,
-    pub(super) start: u64,
-    prefixes: Vec<u32>,
-}
-
-/// What the digit-context `lp_z` reads of the count table over the index, built once per index and table (`DigitCache`): for the `W` rows, per
-/// prefix, Σ N(D->w) over the words compatible with the prefix (an integer, so its order does not matter); and the `wix` of each `W` and `P`
-/// row's word (contract slowkey-1 §1.2).
 pub struct DigitSums {
-    /// By prefix number (`Index::pid`).
     pub(super) sum_nd: Box<[u64]>,
-    pub(super) p_wix: Box<[u32]>,
-    pub(super) prefix_words: Box<[Box<[u32]>]>,
+    w_wix: Box<[u32]>,
+    p_wix: Box<[u32]>,
+    start_run: Range<usize>,
     pub(super) start_nv: Box<[u64]>,
-    pub(super) start_seen: Box<[[f64; 2]]>,
-    pub(super) lookup: DigitLookup,
 }
 
 impl DigitSums {
-    pub fn build(table: &DigitTable, idx: &Index, words: &DigitWords, lm: &crate::lm::Lm) -> DigitSums {
+    pub fn build(table: &DigitTable, idx: &Index, words: &DigitWords, lm: &Lm) -> DigitSums {
+        idx.start_totals(lm);
         let arena = table.read_arena_direct();
+        let units = idx.word_units();
         let wix = |w: &str| words.wix(w).unwrap_or(NO_WORD);
-        let mut sum_nd = vec![0u64; idx.n_pids()];
-        let mut counts = HashMap::new();
-        let prefixes = idx.word_prefix_lookup();
+        let mut w_wix = Vec::with_capacity(table.v().n(SEC_W));
+        let mut sum_nd = vec![0u64; idx.n_units()];
+        let mut at = Vec::new();
         table.for_each_row_with_arena(&arena, SEC_W, |w, cnt| {
             let x = wix(w);
+            w_wix.push(x);
             if x != NO_WORD {
-                let pids = prefixes(x);
-                for &pid in &pids {
-                    sum_nd[pid as usize] += cnt;
+                units.of(x, &mut at);
+                for &i in &at {
+                    sum_nd[i as usize] += cnt;
                 }
-                counts.insert(x, DigitCounts { nd: cnt, prefixes: pids, ..Default::default() });
             }
         });
         let mut p_wix = Vec::with_capacity(table.v().n(SEC_P_INNER));
-        let start = table.p_run("<s>");
-        let mut start_nv = vec![0u64; idx.n_pids()];
+        let start_run = table.p_run("<s>");
+        let mut start_nv = vec![0u64; sum_nd.len()];
         table.for_each_row_with_arena(&arena, SEC_P_INNER, |w, cnt| {
-            let x = wix(w);
-            if x != NO_WORD {
-                let word =
-                    counts.entry(x).or_insert_with(|| DigitCounts { prefixes: prefixes(x), ..Default::default() });
-                if start.contains(&p_wix.len()) {
-                    word.start = cnt;
-                    for &pid in &word.prefixes {
-                        start_nv[pid as usize] += cnt;
-                    }
+            let (i, x) = (p_wix.len(), wix(w));
+            p_wix.push(x);
+            if x != NO_WORD && start_run.contains(&i) {
+                units.of(x, &mut at);
+                for &i in &at {
+                    start_nv[i as usize] += cnt;
                 }
             }
-            p_wix.push(x);
         });
-        drop(prefixes);
-        let mut start_row = Vec::new();
-        let start_seen = if idx.lpz_fast() { idx.sentence_start_sums(lm, &mut start_row) } else { Box::default() };
-        let lookup = DigitLookup::build(idx, lm, &counts, &start_row);
-        let mut prefix_words = vec![Vec::new(); idx.n_pids()];
-        for (wix, word) in counts {
-            for pid in word.prefixes {
-                prefix_words[pid as usize].push(wix);
-            }
-        }
-        let prefix_words = prefix_words
-            .into_iter()
-            .map(|mut v| {
-                v.sort_unstable();
-                v.into_boxed_slice()
-            })
-            .collect();
         DigitSums {
             sum_nd: sum_nd.into(),
+            w_wix: w_wix.into(),
             p_wix: p_wix.into(),
-            prefix_words,
+            start_run,
             start_nv: start_nv.into(),
-            start_seen,
-            lookup,
         }
+    }
+
+    #[inline]
+    pub(crate) fn w_wix(&self, i: usize) -> Option<u32> {
+        Some(self.w_wix[i]).filter(|&x| x != NO_WORD)
+    }
+
+    #[inline]
+    pub(crate) fn p_wix(&self, i: usize) -> Option<u32> {
+        Some(self.p_wix[i]).filter(|&x| x != NO_WORD)
+    }
+
+    pub(crate) fn start_run(&self) -> Range<usize> {
+        self.start_run.clone()
+    }
+
+    pub(crate) fn w_rows(&self) -> usize {
+        self.w_wix.len()
     }
 
     #[cfg(test)]
     pub fn bytes(&self) -> Vec<(&'static str, usize)> {
         vec![
-            ("digits: Σ N(D->w) by prefix", self.sum_nd.len() * 8),
-            ("digits: wix of the P rows", self.p_wix.len() * 4),
-            (
-                "digits: words by prefix",
-                size_of_val(&*self.prefix_words) + self.prefix_words.iter().map(|v| size_of_val(&**v)).sum::<usize>(),
-            ),
-            ("digits: sentence start", self.start_nv.len() * 8 + self.start_seen.len() * 16),
-            ("digits: reading lookup", self.lookup.bytes()),
+            ("digits: Σ N(D->w) by unit", size_of_val(&*self.sum_nd)),
+            ("digits: wix of the W rows", size_of_val(&*self.w_wix)),
+            ("digits: wix of the P rows", size_of_val(&*self.p_wix)),
+            ("digits: Σ N(<s>,D->w) by unit", size_of_val(&*self.start_nv)),
         ]
     }
 }

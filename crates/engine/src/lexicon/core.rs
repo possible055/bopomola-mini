@@ -238,11 +238,11 @@ impl Core {
         (first_syl_off, by_word_fence)
     }
 
-    /// Transient non-`Send`/non-`Sync` direct read-only view (`TempMapped` when `CoreBytes::Cached`,
-    /// unmapped immediately on `Drop`) for one-shot startup/build sweeps (mirrors `Lm::startup_view`).
+    // Sweep a separate view so validation does not populate the long-lived mapping or block cache.
     pub(crate) fn startup_view(&self) -> CoreStartupView<'_> {
         let bytes = match &self.bytes {
-            CoreBytes::Owned(b) => Some(CoreSliceOrTemp::Borrowed(b)),
+            CoreBytes::Owned(OwnedBytes::Map(m)) => m.temp_map().ok().map(CoreSliceOrTemp::Temp),
+            CoreBytes::Owned(OwnedBytes::Heap(b)) => Some(CoreSliceOrTemp::Borrowed(b)),
             CoreBytes::Cached(bf) => bf.temp_map().map(CoreSliceOrTemp::Temp),
         };
         CoreStartupView { core: self, bytes }

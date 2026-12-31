@@ -18,6 +18,7 @@ pub use language::flypy;
 pub use language::zhuyin::{fuzzy, tone3};
 pub use learn::store as learn_store;
 pub use lexicon::binary as lexbin;
+pub(crate) use lexicon::binary::packimg;
 pub use lexicon::{
     Error, Learner, Lexicon, ManualSet, NoLearning, OverlayLayer, Syls, VARIANT_GAP, VariantOrder, VariantRow, WordBuf,
     decode, decode_beam, decode_beam_toneless,
@@ -30,8 +31,7 @@ pub(crate) use language::english::{auto as english_auto, mixed, next as english_
 pub(crate) use language::zhuyin::reading;
 pub(crate) use language::{pattern, pinyin};
 pub(crate) use lexicon::{
-    Builder, Ent, KeyIds, Keys, LexStartupView, MANUAL_TAG, ROW_EXEMPT, ROW_FORCED, gallop, le32, le64, overlay_row,
-    search,
+    Builder, Ent, KeyIds, LexStartupView, MANUAL_TAG, ROW_EXEMPT, ROW_FORCED, gallop, le32, le64, overlay_row, search,
 };
 #[cfg(test)]
 pub(crate) use lexicon::{Core, CoreParts, ROW_PACK, Reading};

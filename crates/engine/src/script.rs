@@ -5,7 +5,7 @@ use crate::storage::sha256::Sha256;
 use std::collections::HashSet;
 use std::fs;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const TONES: &str = "ˊˇˋ˙";
 const PINYIN_HEADER: &str = "case_id\tscript\tpinyin\ttext";
@@ -78,7 +78,7 @@ fn bench_asset(dir: &str, name: &str) -> bool {
     }
 }
 
-pub fn bench_data_sha256(root: &Path) -> Result<String, String> {
+fn bench_files(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
     let root = root.canonicalize().map_err(|e| format!("resolve {}: {e}", root.display()))?;
     let mut paths = Vec::new();
     for dir in ["lexicon", "lm", "packs", "opencc"] {
@@ -104,13 +104,59 @@ pub fn bench_data_sha256(root: &Path) -> Result<String, String> {
         return Err("no benchmark data files found".into());
     }
     paths.sort_unstable();
+    Ok(paths)
+}
+
+pub fn bench_data_sha256(root: &Path) -> Result<String, String> {
     let mut digest = Sha256::new();
-    for (relative, path) in paths {
+    for (relative, path) in bench_files(root)? {
         digest.update(relative.as_bytes());
         digest.update(&[0]);
         digest.update(bench_file_sha256(&path)?.as_bytes());
     }
     Ok(digest.finish_hex())
+}
+
+pub fn check_replay_inputs(root: &Path, base: &Path) -> Result<(), String> {
+    let inputs = |dir: &Path| -> Result<_, String> {
+        let mut files = bench_files(dir)?;
+        files.retain(|(name, _)| {
+            !matches!(name.as_str(), "data/lexicon/predidx-core.sjpi" | "data/lexicon/packs-default.sjpk")
+        });
+        Ok(files)
+    };
+    let (current, baseline) = (inputs(root)?, inputs(base)?);
+    if current.len() != baseline.len() {
+        return Err("--base-data and --data have different input files".into());
+    }
+    for ((name, path), (other, old)) in current.into_iter().zip(baseline) {
+        if name != other {
+            return Err(format!("--base-data and --data have different input files: {other} vs {name}"));
+        }
+        if !same_bytes(&path, &old).map_err(|e| format!("compare {name}: {e}"))? {
+            return Err(format!("--base-data and --data differ in {name}"));
+        }
+    }
+    Ok(())
+}
+
+fn same_bytes(path: &Path, other: &Path) -> std::io::Result<bool> {
+    let (mut a, mut b) = (fs::File::open(path)?, fs::File::open(other)?);
+    let mut left = a.metadata()?.len();
+    if left != b.metadata()?.len() {
+        return Ok(false);
+    }
+    let (mut x, mut y) = ([0; 64 * 1024], [0; 64 * 1024]);
+    while left > 0 {
+        let n = left.min(x.len() as u64) as usize;
+        a.read_exact(&mut x[..n])?;
+        b.read_exact(&mut y[..n])?;
+        if x[..n] != y[..n] {
+            return Ok(false);
+        }
+        left -= n as u64;
+    }
+    Ok(true)
 }
 
 #[derive(Clone)]

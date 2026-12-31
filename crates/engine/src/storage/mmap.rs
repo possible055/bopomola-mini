@@ -70,20 +70,14 @@ pub(crate) fn open_regular_file(path: &Path, max: Option<u64>) -> Result<(std::f
     Ok((f, len))
 }
 
-/// Temporary read-only mapping over an already-opened regular `File` for load-time validation and hashing only.
-/// Distinct from `StagedMapped`: neither `Send` nor `Sync` (raw pointer field), non-sealable (`SEC-BC-01`),
-/// and `Drop` unmaps the view only without closing the caller's `File`.
+// Keep a duplicate file handle so the original sharing restrictions outlive every temporary view.
 pub(crate) struct TempMapped {
     ptr: *mut c_void,
     len: usize,
-    /// Speed first (`BlockFile::temp_map` over a whole-file mapping): a view into that mapping, kept alive by this reference and not unmapped here.
-    keep: Option<std::sync::Arc<Mapped>>,
+    _file: std::fs::File,
 }
 
 impl TempMapped {
-    /// Maps `0..len` of an already-opened regular `file` read-only for validation before switching to `BlockFile`.
-    /// Creates a read-only section for `len` bytes, maps one view, and immediately closes the section handle.
-    ///
     /// # Safety
     /// The file must not be truncated or rewritten in place while `TempMapped` is alive.
     pub(crate) unsafe fn from_open_file(file: &std::fs::File, len: usize) -> Result<TempMapped, MapError> {
@@ -96,6 +90,7 @@ impl TempMapped {
         if len > isize::MAX as usize {
             return Err(MapError::TooLarge);
         }
+        let pin = file.try_clone().map_err(|_| MapError::Io)?;
         let len64 = len as u64;
         let h = file.as_raw_handle();
         // SAFETY: `h` is a valid open read-only file handle; `len64` is non-zero and `<= isize::MAX`.
@@ -112,12 +107,7 @@ impl TempMapped {
         if view.Value.is_null() {
             return Err(MapError::Io);
         }
-        Ok(TempMapped { ptr: view.Value, len, keep: None })
-    }
-
-    /// Borrows a view into an already-sealed `Arc<Mapped>` without creating a second OS mapping.
-    pub(crate) fn from_mapped_arc(m: std::sync::Arc<Mapped>) -> TempMapped {
-        TempMapped { ptr: m.as_ptr() as *mut c_void, len: m.len(), keep: Some(m) }
+        Ok(TempMapped { ptr: view.Value, len, _file: pin })
     }
 }
 
@@ -132,9 +122,6 @@ impl Deref for TempMapped {
 
 impl Drop for TempMapped {
     fn drop(&mut self) {
-        if self.keep.is_some() {
-            return; // a view into a `Mapped` this does not own
-        }
         // SAFETY: unmaps only the temporary mapping; never closes the caller's `File`.
         let _ = unsafe {
             windows_sys::Win32::System::Memory::UnmapViewOfFile(
@@ -242,7 +229,7 @@ impl StagedMapped {
             old_ptr
         };
         drop(section);
-        Mapped { ptr, len, _file: file }
+        Mapped { ptr, len, file }
     }
 }
 
@@ -271,12 +258,19 @@ impl Drop for StagedMapped {
 pub(crate) struct Mapped {
     pub(super) ptr: *mut c_void,
     len: usize,
-    _file: std::fs::File,
+    file: std::fs::File,
 }
 
 // SAFETY: this handle only reads, so sharing it between threads is a plain shared read.
 unsafe impl Send for Mapped {}
 unsafe impl Sync for Mapped {}
+
+impl Mapped {
+    pub(crate) fn temp_map(&self) -> Result<TempMapped, MapError> {
+        // SAFETY: the new view pins the validated file, which excludes writers until both views drop.
+        unsafe { TempMapped::from_open_file(&self.file, self.len) }
+    }
+}
 
 impl Deref for Mapped {
     type Target = [u8];

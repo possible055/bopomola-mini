@@ -1,9 +1,11 @@
 use super::dual::Dual;
+use super::scratch::ScratchBuf;
 use crate::tinylm::cancel;
 use crate::tinylm::compute::kernel::{bias_rows_into, layer_norm_into, logit_norm};
 use crate::tinylm::inference::{Scratch, ensure_len, mul_checked};
 use crate::tinylm::load::TinyLm;
 use crate::tinylm::trace;
+use crate::tinylm::weights::Weights;
 use crate::tinylm::{ActiveBackend, Backend, LN10, MAX_CTX, RerankContext, TOPK, TinyLmError};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -39,18 +41,62 @@ struct CachedRow {
     age: u8,
     parent: Option<usize>,
     data: Arc<RowData>,
+    recent: [(u32, f32); TOPK],
+    next: usize,
 }
 
 struct RowData {
     token: u32,
     kv: Box<[f32]>,
-    logits: Box<[f32]>,
+    // Store the normalized input and original row geometry for Q8, full logits for F32.
+    batch: (usize, usize),
+    projection: Box<[f32]>,
     norm: (f32, f64),
 }
 
 impl CachedRow {
     fn reuse(&self, parent: Option<usize>, age: u8) -> Self {
-        Self { parent, age, data: self.data.clone() }
+        Self { parent, age, data: self.data.clone(), recent: self.recent, next: self.next }
+    }
+
+    fn remember(&mut self, target: usize, value: f32) {
+        self.recent[self.next] = (target as u32, value);
+        self.next = (self.next + 1) % TOPK;
+    }
+
+    fn target(
+        &mut self,
+        model: &TinyLm,
+        be: Backend,
+        target: usize,
+        workspace: (&mut ScratchBuf, &mut ScratchBuf),
+    ) -> Result<f32, TinyLmError> {
+        if matches!(model.emb.w, Weights::F32(_)) {
+            return Ok(self.data.projection[target]);
+        }
+        if let Some((_, value)) = self.recent.iter().find(|(t, _)| *t as usize == target) {
+            return Ok(*value);
+        }
+        let value = if be == Backend::Int8 {
+            match &model.runtime {
+                #[cfg(target_arch = "x86_64")]
+                crate::tinylm::compute::backend::Runtime::Int8(weights) => {
+                    weights.target_logit(model, &self.data.projection, target)?
+                }
+                _ => return Err(TinyLmError::Format),
+            }
+        } else {
+            model.replay_logit(be, &self.data.projection, self.data.batch, target, workspace)?
+        };
+        self.remember(target, value);
+        Ok(value)
+    }
+}
+
+impl Drop for CachedRow {
+    fn drop(&mut self) {
+        self.recent.fill((0, 0.0));
+        std::hint::black_box(self);
     }
 }
 
@@ -58,7 +104,7 @@ impl Drop for RowData {
     fn drop(&mut self) {
         self.token = 0;
         self.kv.fill(0.0);
-        self.logits.fill(0.0);
+        self.projection.fill(0.0);
         self.norm = (0.0, 0.0);
         std::hint::black_box(self);
     }
@@ -84,14 +130,15 @@ impl Drop for StretchScores {
 pub(super) struct TreeCache {
     pub(super) epoch: u64,
     isa: &'static str,
+    backend: Backend,
     rows: Vec<CachedRow>,
     stretches: Vec<Option<StretchScores>>,
 }
 
 impl TreeCache {
-    fn prepare<'a>(cache: &'a mut Option<Self>, epoch: u64, isa: &'static str) -> &'a mut Self {
-        if cache.as_ref().is_none_or(|c| c.epoch != epoch || c.isa != isa) {
-            *cache = Some(Self { epoch, isa, rows: Vec::new(), stretches: Vec::new() });
+    fn prepare<'a>(cache: &'a mut Option<Self>, epoch: u64, isa: &'static str, backend: Backend) -> &'a mut Self {
+        if cache.as_ref().is_none_or(|c| c.epoch != epoch || c.isa != isa || c.backend != backend) {
+            *cache = Some(Self { epoch, isa, backend, rows: Vec::new(), stretches: Vec::new() });
         }
         cache.as_mut().expect("initialized cache")
     }
@@ -119,7 +166,8 @@ impl PrefixTree {
             let mut hit = None;
             if ni < keep {
                 let old = node.previous_index(previous, &matched);
-                let scored = node.logits_row.is_some() || old.is_some_and(|i| !previous[i].data.logits.is_empty());
+                let scored = node.logits_row.is_some() || old.is_some_and(|i| !previous[i].data.projection.is_empty());
+                // Keep the same prefix eviction policy for dense and sparse rows.
                 let cost = kv_len + if scored { model.v } else { 0 };
                 if cost <= budget {
                     budget -= cost;
@@ -131,7 +179,7 @@ impl PrefixTree {
             if let Some(idx) = hit {
                 remap[idx] = Some(ni);
             }
-            if let Some(idx) = hit.filter(|&i| node.logits_row.is_none() || !previous[i].data.logits.is_empty()) {
+            if let Some(idx) = hit.filter(|&i| node.logits_row.is_none() || !previous[i].data.projection.is_empty()) {
                 rows.push(previous[idx].reuse(node.parent, 0));
             } else {
                 node.fresh = Some(fresh.len());
@@ -139,11 +187,14 @@ impl PrefixTree {
                 if ni < keep {
                     rows.push(CachedRow {
                         age: 0,
+                        recent: [(u32::MAX, 0.0); TOPK],
+                        next: 0,
                         parent: node.parent,
                         data: Arc::new(RowData {
                             token: node.tok,
                             kv: vec![0.0; kv_len].into_boxed_slice(),
-                            logits: Box::default(),
+                            batch: (0, 0),
+                            projection: Box::default(),
                             norm: (0.0, 0.0),
                         }),
                     });
@@ -166,7 +217,7 @@ impl PrefixTree {
                 Some(p) => remap[p],
                 None => None,
             };
-            let cost = row.data.kv.len() + row.data.logits.len();
+            let cost = row.data.kv.len() + if row.data.projection.is_empty() { 0 } else { model.v };
             if cost > budget {
                 continue;
             }
@@ -258,7 +309,7 @@ impl TinyLm {
         between_passes: impl FnOnce(),
     ) -> Result<Vec<f64>, TinyLmError> {
         cancel::check()?;
-        let mut cache = context.epoch.map(|e| TreeCache::prepare(&mut scratch.tree, e, self.active_isa_name()));
+        let mut cache = context.epoch.map(|e| TreeCache::prepare(&mut scratch.tree, e, self.active_isa_name(), be));
         let mut scores_slot = None;
         if let (Some(cache), Some((index, count))) = (cache.as_mut(), context.stretch) {
             cache.stretches.truncate(count);
@@ -289,6 +340,14 @@ impl TinyLm {
         // Do not consume a completed prefix when a newer key cancels this pass.
         let previous = cache.as_ref().map_or(&[][..], |c| c.rows.as_slice());
         let (fresh, mut cached) = tree.reuse(self, previous, cache.is_some());
+        // Reuse the previous pass's workspace before the new forward pass overwrites it.
+        let mut reused = Vec::new();
+        for &(row, target) in tree.cand_edges.iter().flatten() {
+            let i = tree.scored_nodes[row];
+            if tree.nodes[i].fresh.is_none() {
+                reused.push(cached[i].target(self, be, target, (&mut scratch.ln, &mut scratch.big))?);
+            }
+        }
         let n_nodes = fresh.len();
         let mut n_scored = 0;
         for &ni in &tree.scored_nodes {
@@ -301,20 +360,19 @@ impl TinyLm {
         let dh = d / h;
         let scale = (dh as f32).sqrt();
         let rd = mul_checked(n_nodes, d);
-        let big_need = mul_checked(8, rd);
+        let big_need = mul_checked(4, rd);
 
         // The tree does not need the prediction path's K/V buffer.
         let mut dual = Dual::borrow(&self.worker, &mut scratch.kv, n_nodes);
         let x = ensure_len(&mut scratch.x, rd);
         let ln = ensure_len(&mut scratch.ln, rd);
-        let proj = ensure_len(&mut scratch.proj, rd);
         let big = ensure_len(&mut scratch.big, big_need);
 
         let t_emb = trace::start();
-        let mut emb_tmp = vec![0f32; d];
         for (i, &ni) in fresh.iter().enumerate() {
             let node = &tree.nodes[ni];
-            self.emb_row(node.tok as usize, &mut emb_tmp);
+            let emb_tmp = &mut ln[..d];
+            self.emb_row(node.tok as usize, emb_tmp);
             let p = &self.pos[node.depth * d..][..d];
             x[i * d..(i + 1) * d].iter_mut().zip(emb_tmp.iter().zip(p)).for_each(|(o, (a, b))| *o = a + b);
         }
@@ -323,7 +381,7 @@ impl TinyLm {
             trace::record(|st| st.emb_us += dt);
         }
 
-        let (seg0, fc1) = big.split_at_mut(mul_checked(4, rd));
+        // Attention and the MLP run sequentially. Both use four rows of scratch per node.
 
         for (layer, l) in self.layers.iter().enumerate() {
             if n_nodes == 0 {
@@ -331,7 +389,7 @@ impl TinyLm {
             }
             cancel::check()?;
             {
-                let (qkv, att) = seg0.split_at_mut(mul_checked(3, rd));
+                let (qkv, att) = big.split_at_mut(mul_checked(3, rd));
                 bias_rows_into(&l.qkv_b, n_nodes, qkv);
                 let t_ln = trace::start();
                 layer_norm(dual.as_ref(), x, &l.ln1_w, &l.ln1_b, ln)?;
@@ -390,11 +448,13 @@ impl TinyLm {
                     trace::record(|st| st.attn_us += dt);
                 }
                 cancel::check()?;
+                let proj = &mut *ln;
                 bias_rows_into(&l.proj_b, n_nodes, proj);
                 self.mul_with_worker::<AVX2_RERANK_PASSES>(be, att, &l.proj_w, proj, (n_nodes, d, d), dual.as_mut())?;
                 x.iter_mut().zip(proj.iter()).for_each(|(a, b)| *a += b);
             }
             cancel::check()?;
+            let fc1 = &mut *big;
             bias_rows_into(&l.fc1_b, n_nodes, fc1);
             let t_ln2 = trace::start();
             layer_norm(dual.as_ref(), x, &l.ln2_w, &l.ln2_b, ln)?;
@@ -419,19 +479,20 @@ impl TinyLm {
                 trace::record(|st| st.gelu_us += dt);
             }
             cancel::check()?;
+            let proj = &mut *ln;
             bias_rows_into(&l.fc2_b, n_nodes, proj);
             self.mul_with_worker::<AVX2_RERANK_PASSES>(be, fc1, &l.fc2_w, proj, (n_nodes, 4 * d, d), dual.as_mut())?;
             x.iter_mut().zip(proj.iter()).for_each(|(a, b)| *a += b);
         }
 
         let rows_need = mul_checked(n_scored, d);
-        let scored_x = &mut proj[..rows_need];
+        let scored_x = &mut big[..rows_need];
         for &ni in &tree.scored_nodes {
             if let (Some(i), Some(row)) = (tree.nodes[ni].fresh, tree.nodes[ni].logits_row) {
                 scored_x[row * d..][..d].copy_from_slice(&x[i * d..][..d]);
             }
         }
-        let logits_in = ensure_len(&mut scratch.rows, rows_need);
+        let logits_in = &mut ln[..rows_need];
         let t_lnf = trace::start();
         layer_norm(dual.as_ref(), scored_x, &self.lnf_w, &self.lnf_b, logits_in)?;
         if t_lnf.is_some() {
@@ -457,6 +518,8 @@ impl TinyLm {
         let t_p3 = trace::start();
         let v = self.v;
         let logits_need = mul_checked(n_scored, v);
+        let storage = &mut scratch.big.storage;
+        storage.reserve_exact(logits_need.saturating_sub(storage.len()));
         let logits = ensure_len(&mut scratch.big, logits_need);
         if n_scored > 0 {
             self.mul_logits_with_worker::<true>(be, logits_in, logits, (n_scored, d, v), dual.as_mut())?;
@@ -474,7 +537,6 @@ impl TinyLm {
             }
             Ok(())
         })?;
-        let mut scores = Vec::with_capacity(tree.scored_nodes.len());
         for &ni in &tree.scored_nodes {
             let node = &tree.nodes[ni];
             if node.fresh.is_some()
@@ -482,24 +544,35 @@ impl TinyLm {
             {
                 let row = node.logits_row.expect("scored node");
                 let r = Arc::get_mut(&mut r.data).expect("fresh row");
-                r.logits = logits[row * v..][..v].into();
+                r.projection = match self.emb.w {
+                    Weights::Q8 { .. } => logits_in[row * d..][..d].into(),
+                    Weights::F32(_) => logits[row * v..][..v].into(),
+                };
+                r.batch = (row, n_scored);
                 r.norm = norms[row];
             }
         }
-        for &ni in &tree.scored_nodes {
-            if let Some(r) = cached.get(ni) {
-                scores.push((&*r.data.logits, r.data.norm));
-            } else {
-                let row = tree.nodes[ni].logits_row.expect("scored node");
-                scores.push((&logits[row * v..][..v], norms[row]));
-            }
-        }
+        let mut reused = reused.into_iter();
         let mut ll = Vec::with_capacity(seqs.len());
         for edges in tree.cand_edges {
             let mut score = 0.0f64;
             for (row, target) in edges {
-                let (z, (m, log_sum)) = scores[row];
-                score += (f64::from(z[target] - m) - log_sum) / LN10;
+                let ni = tree.scored_nodes[row];
+                let node = &tree.nodes[ni];
+                let (value, (m, log_sum)) = if let Some(r) = cached.get_mut(ni) {
+                    let value = if node.fresh.is_some() {
+                        let z = logits[node.logits_row.expect("fresh node") * v + target];
+                        r.remember(target, z);
+                        z
+                    } else {
+                        reused.next().expect("one saved logit per reused edge")
+                    };
+                    (value, r.data.norm)
+                } else {
+                    let k = node.logits_row.expect("uncached node");
+                    (logits[k * v + target], norms[k])
+                };
+                score += (f64::from(value - m) - log_sum) / LN10;
             }
             ll.push(score);
         }

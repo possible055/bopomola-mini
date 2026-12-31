@@ -1,3 +1,4 @@
+// Adapted from shanjie v1.4.0 flypy/mod.rs (Apache-2.0) for Mini.
 use super::{FirstKeyBodies, FlySeg, MAX_COMBOS, strip_tone};
 use crate::Lexicon;
 use crate::language::zhuyin::fuzzy;
@@ -29,9 +30,94 @@ impl TonelessSourceId {
 #[derive(Clone, Copy)]
 struct Bucket {
     key_off: u32,
-    key_len: u32,
     reading_off: u32,
-    reading_len: u32,
+}
+
+enum Buckets {
+    Packed { pages: Vec<Bucket>, offsets: Vec<[u8; 2]> },
+    Wide(Vec<Bucket>),
+}
+
+impl Buckets {
+    const PAGE: usize = 32;
+
+    fn new(rows: Vec<Bucket>) -> Self {
+        let mut pages = Vec::with_capacity(rows.len().div_ceil(Self::PAGE));
+        let mut offsets = Vec::with_capacity(rows.len());
+        for page in rows.chunks(Self::PAGE) {
+            let first = page[0];
+            pages.push(first);
+            for entry in page {
+                let (Ok(key), Ok(reading)) =
+                    (u8::try_from(entry.key_off - first.key_off), u8::try_from(entry.reading_off - first.reading_off))
+                else {
+                    return Self::Wide(rows);
+                };
+                offsets.push([key, reading]);
+            }
+        }
+        Self::Packed { pages, offsets }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Packed { offsets, .. } => offsets.len(),
+            Self::Wide(rows) => rows.len(),
+        }
+    }
+
+    #[inline]
+    fn get(&self, i: usize) -> Bucket {
+        match self {
+            Self::Packed { pages, offsets } => {
+                let base = pages[i / Self::PAGE];
+                let [key, reading] = offsets[i];
+                Bucket { key_off: base.key_off + u32::from(key), reading_off: base.reading_off + u32::from(reading) }
+            }
+            Self::Wide(rows) => rows[i],
+        }
+    }
+}
+
+fn row_prefix(ids: &[u32]) -> u32 {
+    let mut prefix = 0;
+    // Zero pads shorter keys. Stop at a saturated digit so ties still follow full-key order.
+    for (&id, shift) in ids.iter().zip([20, 10, 0]) {
+        if id >= 1022 {
+            prefix |= 1023 << shift;
+            break;
+        }
+        prefix |= (id + 1) << shift;
+    }
+    prefix
+}
+
+struct Row {
+    prefix: u32,
+    number: u32,
+}
+
+// The public bucket iterator lends u32 slices. Completion needs only their lengths.
+enum BodyIds {
+    Narrow { ids: Vec<u16>, wide: std::sync::OnceLock<Vec<u32>> },
+    Wide(Vec<u32>),
+}
+
+impl BodyIds {
+    fn get(&self, i: usize) -> u32 {
+        match self {
+            Self::Narrow { ids, .. } => u32::from(ids[i]),
+            Self::Wide(v) => v[i],
+        }
+    }
+
+    fn slice(&self, range: std::ops::Range<usize>) -> &[u32] {
+        let pool = match self {
+            Self::Narrow { ids, wide } => wide.get_or_init(|| ids.iter().map(|&id| u32::from(id)).collect()),
+            Self::Wide(v) => v,
+        };
+        &pool[range]
+    }
 }
 
 /// Lazy, scheme-independent CSR index mapping toneless Bopomofo body sequences to every matching
@@ -41,8 +127,8 @@ pub struct TonelessIndex {
     body_names: Vec<String>,
     body_map: HashMap<String, u32>,
     syl_to_body: Vec<u32>,
-    key_pool: Vec<u32>,
-    buckets: Vec<Bucket>,
+    key_pool: BodyIds,
+    buckets: Buckets,
     readings: Vec<TonelessSourceId>,
     max_std_len: usize,
     max_any_len: usize,
@@ -84,42 +170,71 @@ impl TonelessIndex {
             syl_to_body.push(intern_body(strip_tone(s)));
         }
         let lv = lex.startup_view();
-        let n_readings = lex.n_readings();
-        let mut keys = Vec::new();
-        let mut rows = Vec::with_capacity(n_readings + lex.n_colloq());
+        let (n_readings, n_colloq) = (lex.n_readings(), lex.n_colloq());
+        let mut ids: Vec<u32> =
+            Vec::with_capacity((0..n_readings).map(|r| lv.key_of(r).len()).sum::<usize>() + 4 * n_colloq);
+        let mut offsets = Vec::with_capacity(n_readings + n_colloq + 1);
+        offsets.push(0);
         for r in 0..n_readings {
-            let start = keys.len();
-            keys.extend(lv.key_of(r).iter().map(|id| syl_to_body[id as usize]));
-            rows.push((start..keys.len(), TonelessSourceId::new(r, false)));
-        }
-        let max_std_len = lex.max_len;
-        let mut max_any_len = max_std_len;
-        for c in 0..lex.n_colloq() {
-            let (syls, _) = lex.colloq_entry(c);
-            max_any_len = max_any_len.max(syls.len());
-            let start = keys.len();
-            keys.extend(syls.iter().map(|s| intern_body(strip_tone(s))));
-            rows.push((start..keys.len(), TonelessSourceId::new(c, true)));
+            ids.extend(lv.key_of(r).iter().map(|sid| syl_to_body[sid as usize]));
+            offsets.push(u32::try_from(ids.len()).expect("toneless key pool fits u32"));
         }
         drop(lv);
-
-        rows.sort_unstable_by(|(a, x), (b, y)| keys[a.clone()].cmp(&keys[b.clone()]).then(x.0.cmp(&y.0)));
-        let mut key_pool = Vec::with_capacity(keys.len());
-        let mut buckets = Vec::with_capacity(rows.len());
-        let mut readings = Vec::with_capacity(rows.len());
-        for group in rows.chunk_by(|a, b| keys[a.0.clone()] == keys[b.0.clone()]) {
-            let k = &keys[group[0].0.clone()];
-            let key_off = u32::try_from(key_pool.len()).expect("toneless key pool fits u32");
-            let key_len = u32::try_from(k.len()).expect("toneless key length fits u32");
-            key_pool.extend_from_slice(k);
-            let reading_off = u32::try_from(readings.len()).expect("toneless reading list fits u32");
-            let reading_len = u32::try_from(group.len()).expect("toneless bucket count fits u32");
-            readings.extend(group.iter().map(|r| r.1));
-            buckets.push(Bucket { key_off, key_len, reading_off, reading_len });
+        let mut max_colloq_len = 0usize;
+        for c in 0..n_colloq {
+            let (syls, _) = lex.colloq_entry(c);
+            max_colloq_len = max_colloq_len.max(syls.len());
+            ids.extend(syls.iter().map(|s| intern_body(strip_tone(s))));
+            offsets.push(u32::try_from(ids.len()).expect("toneless key pool fits u32"));
         }
-        key_pool.shrink_to_fit();
-        buckets.shrink_to_fit();
+        let max_std_len = lex.max_len;
+        let max_any_len = max_std_len.max(max_colloq_len);
+        let key = |number: u32| {
+            let i = number as usize;
+            &ids[offsets[i] as usize..offsets[i + 1] as usize]
+        };
+        let count = u32::try_from(n_readings + n_colloq).expect("toneless reading list fits u32");
+        let mut rows: Vec<_> = (0..count).map(|number| Row { prefix: row_prefix(key(number)), number }).collect();
+        rows.sort_unstable_by_key(|r| r.prefix);
+        for ties in rows.chunk_by_mut(|a, b| a.prefix == b.prefix) {
+            if ties.len() > 1 {
+                ties.sort_unstable_by(|a, b| key(a.number).cmp(key(b.number)).then_with(|| a.number.cmp(&b.number)));
+            }
+        }
+        let starts =
+            |i: usize| i == 0 || rows[i - 1].prefix != rows[i].prefix || key(rows[i - 1].number) != key(rows[i].number);
+        let (n_keys, n_ids) =
+            (0..rows.len()).filter(|&i| starts(i)).fold((0, 0), |(n, len), i| (n + 1, len + key(rows[i].number).len()));
+        let mut key_pool = if body_names.len() <= u16::MAX as usize + 1 {
+            BodyIds::Narrow { ids: Vec::with_capacity(n_ids), wide: Default::default() }
+        } else {
+            BodyIds::Wide(Vec::with_capacity(n_ids))
+        };
+        let mut buckets: Vec<Bucket> = Vec::with_capacity(n_keys + 1);
+        let mut readings = Vec::with_capacity(rows.len());
+        let mut key_offset = 0;
+        for (i, r) in rows.iter().enumerate() {
+            if starts(i) {
+                let ids_of_row = key(r.number);
+                buckets.push(Bucket { key_off: key_offset, reading_off: i as u32 });
+                match &mut key_pool {
+                    BodyIds::Narrow { ids, .. } => ids.extend(ids_of_row.iter().map(|&id| id as u16)),
+                    BodyIds::Wide(ids) => ids.extend_from_slice(ids_of_row),
+                }
+                key_offset = key_offset.checked_add(ids_of_row.len() as u32).expect("toneless key pool fits u32");
+            }
+            let id = r.number as usize;
+            readings.push(if id < n_readings {
+                TonelessSourceId::new(id, false)
+            } else {
+                TonelessSourceId::new(id - n_readings, true)
+            });
+        }
+        buckets.push(Bucket { key_off: key_offset, reading_off: count });
 
+        drop(ids);
+        drop(rows);
+        drop(offsets);
         let mut fuzzy_alts: [HashMap<u32, Vec<u32>>; 16] = std::array::from_fn(|_| HashMap::new());
         for (mask_idx, table) in fuzzy_alts.iter_mut().enumerate().skip(1) {
             let mask = mask_idx as u32;
@@ -143,7 +258,7 @@ impl TonelessIndex {
             body_map,
             syl_to_body,
             key_pool,
-            buckets,
+            buckets: Buckets::new(buckets),
             readings,
             max_std_len,
             max_any_len,
@@ -172,46 +287,55 @@ impl TonelessIndex {
     }
 
     #[inline]
-    fn bucket_key(&self, b: &Bucket) -> &[u32] {
-        let s = b.key_off as usize;
-        &self.key_pool[s..s + b.key_len as usize]
+    fn bucket_count(&self) -> usize {
+        self.buckets.len() - 1
     }
 
-    /// Iterates every indexed bucket whose key begins with `prefix`, in sorted key order.
+    #[inline]
+    fn bucket_key(&self, i: usize) -> std::ops::Range<usize> {
+        self.buckets.get(i).key_off as usize..self.buckets.get(i + 1).key_off as usize
+    }
+
+    fn compare(&self, i: usize, prefix: &[u32]) -> std::cmp::Ordering {
+        self.bucket_key(i).map(|p| self.key_pool.get(p)).cmp(prefix.iter().copied())
+    }
+
+    fn bucket_readings(&self, i: usize) -> &[TonelessSourceId] {
+        &self.readings[self.buckets.get(i).reading_off as usize..self.buckets.get(i + 1).reading_off as usize]
+    }
+
+    pub(crate) fn prefix_ranges<'a>(
+        &'a self,
+        prefix: &'a [u32],
+    ) -> impl Iterator<Item = (std::ops::Range<usize>, &'a [TonelessSourceId])> {
+        let n = self.bucket_count();
+        let first = crate::lexicon::partition(n, |i| self.compare(i, prefix).is_lt());
+        (first..n).map_while(move |i| {
+            let key = self.bucket_key(i);
+            let matches = key.len() >= prefix.len()
+                && prefix.iter().enumerate().all(|(j, &id)| self.key_pool.get(key.start + j) == id);
+            matches.then(|| (key, self.bucket_readings(i)))
+        })
+    }
+
     pub fn find_prefix_buckets<'a>(
         &'a self,
         prefix: &'a [u32],
     ) -> impl Iterator<Item = (&'a [u32], &'a [TonelessSourceId])> {
-        let i = if prefix.is_empty() { 0 } else { self.buckets.partition_point(|b| self.bucket_key(b) < prefix) };
-        self.buckets[i..].iter().map_while(move |b| {
-            let key = self.bucket_key(b);
-            key.starts_with(prefix).then(|| {
-                let s = b.reading_off as usize;
-                (key, &self.readings[s..s + b.reading_len as usize])
-            })
-        })
+        self.prefix_ranges(prefix).map(|(key, readings)| (self.key_pool.slice(key), readings))
     }
 
-    /// Returns whether any indexed bucket key begins with `prefix`.
     pub fn has_prefix(&self, prefix: &[u32]) -> bool {
-        if prefix.is_empty() {
-            return !self.buckets.is_empty();
-        }
-        let i = self.buckets.partition_point(|b| self.bucket_key(b) < prefix);
-        self.buckets.get(i).is_some_and(|b| self.bucket_key(b).starts_with(prefix))
+        self.prefix_ranges(prefix).next().is_some()
     }
 
-    /// Returns every lexicon reading matching the toneless `body_ids` sequence.
     pub fn find_exact(&self, body_ids: &[u32]) -> &[TonelessSourceId] {
-        let Ok(i) = self.buckets.binary_search_by(|b| self.bucket_key(b).cmp(body_ids)) else {
-            return &[];
-        };
-        let b = &self.buckets[i];
-        let s = b.reading_off as usize;
-        &self.readings[s..s + b.reading_len as usize]
+        match crate::search(self.bucket_count(), |i| self.compare(i, body_ids)) {
+            Ok(i) => self.bucket_readings(i),
+            Err(_) => &[],
+        }
     }
 
-    /// Fuzzy-sound body alternatives of `body_id` under bits 0..3 (`fuzzy::FUZZY_SOUND`).
     #[inline]
     pub fn fuzzy_body_alts(&self, body_id: u32, sound_mask: u32) -> &[u32] {
         let idx = (sound_mask & fuzzy::FUZZY_SOUND) as usize;
@@ -219,6 +343,13 @@ impl TonelessIndex {
             return &[];
         }
         self.fuzzy_alts[idx].get(&body_id).map_or(&[], Vec::as_slice)
+    }
+
+    fn matching_body(&self, start: usize, end: usize, step: usize, id: u32) -> (usize, usize) {
+        let body = |i| self.key_pool.get(self.buckets.get(i).key_off as usize + step);
+        let lo = start + crate::lexicon::partition(end - start, |i| body(start + i) < id);
+        let hi = lo + crate::lexicon::partition(end - lo, |i| body(lo + i) <= id);
+        (lo, hi)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -236,7 +367,7 @@ impl TonelessIndex {
         if out.len() >= MAX_COMBOS || *probes >= Self::MAX_COMBO_PROBES || lo >= hi {
             return;
         }
-        let start = if self.buckets[lo].key_len as usize == step { lo + 1 } else { lo };
+        let start = if self.bucket_key(lo).len() == step { lo + 1 } else { lo };
         if start >= hi {
             return;
         }
@@ -246,14 +377,13 @@ impl TonelessIndex {
                 break;
             }
             *probes += 1;
-            let sub_lo = start + self.buckets[start..hi].partition_point(|b| self.bucket_key(b)[step] < id);
-            let sub_hi = sub_lo + self.buckets[sub_lo..hi].partition_point(|b| self.bucket_key(b)[step] <= id);
+            let (sub_lo, sub_hi) = self.matching_body(start, hi, step, id);
             if sub_lo >= sub_hi {
                 continue;
             }
             scratch.push(id);
             if step == last {
-                if !exact_last || self.buckets[sub_lo].key_len as usize == per_seg.len() {
+                if !exact_last || self.bucket_key(sub_lo).len() == per_seg.len() {
                     out.push(scratch.clone());
                 }
             } else {
@@ -296,7 +426,7 @@ impl TonelessIndex {
         let mut out = Vec::new();
         let mut scratch = Vec::with_capacity(segs.len());
         let mut probes = 0usize;
-        self.dfs_combos(&per_seg, 0, 0, self.buckets.len(), exact_last, &mut scratch, &mut out, &mut probes);
+        self.dfs_combos(&per_seg, 0, 0, self.bucket_count(), exact_last, &mut scratch, &mut out, &mut probes);
         out
     }
 
@@ -330,7 +460,7 @@ impl TonelessIndex {
         let mut out = Vec::new();
         let mut scratch = Vec::with_capacity(per_seg.len());
         let mut probes = 0usize;
-        self.dfs_combos(&per_seg, 0, 0, self.buckets.len(), exact_last, &mut scratch, &mut out, &mut probes);
+        self.dfs_combos(&per_seg, 0, 0, self.bucket_count(), exact_last, &mut scratch, &mut out, &mut probes);
         out
     }
 
@@ -395,7 +525,7 @@ impl TonelessIndex {
         if out.len() >= MAX_COMBOS || *probes >= Self::MAX_COMBO_PROBES || lo >= hi {
             return;
         }
-        let start = if self.buckets[lo].key_len as usize == step { lo + 1 } else { lo };
+        let start = if self.bucket_key(lo).len() == step { lo + 1 } else { lo };
         if start >= hi {
             return;
         }
@@ -411,14 +541,13 @@ impl TonelessIndex {
                     return;
                 }
                 *probes += 1;
-                let sub_lo = start + self.buckets[start..hi].partition_point(|b| self.bucket_key(b)[step] < id);
-                let sub_hi = sub_lo + self.buckets[sub_lo..hi].partition_point(|b| self.bucket_key(b)[step] <= id);
+                let (sub_lo, sub_hi) = self.matching_body(start, hi, step, id);
                 if sub_lo >= sub_hi {
                     continue;
                 }
                 scratch.push(id);
                 if step == last {
-                    if self.buckets[sub_lo].key_len as usize == per_seg.len() {
+                    if self.bucket_key(sub_lo).len() == per_seg.len() {
                         out.push(scratch.clone());
                     }
                 } else {
@@ -481,7 +610,7 @@ impl TonelessIndex {
             &per_seg,
             0,
             0,
-            self.buckets.len(),
+            self.bucket_count(),
             last_fuzzy_pos,
             false,
             &mut scratch,

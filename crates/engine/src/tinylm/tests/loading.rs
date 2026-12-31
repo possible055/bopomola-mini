@@ -247,6 +247,14 @@ fn packed_model_reopens_and_repairs_changed_bytes() {
             assert_eq!(bits(&b), bits(&m.ll_pred(&words, "一").unwrap().unwrap()));
             bits(&a)
         };
+        for model in [&models.0, &models.1] {
+            let context = crate::tinylm::RerankContext { epoch: Some(model.pred_epoch()), ..Default::default() };
+            for words in [["一丁", "一丂"], ["一丂", "一七"], ["一丁", "一七"]] {
+                let expected = model.rerank_ll_with(Backend::Int8, &words, "丁").unwrap();
+                let got = model.score_tree(Backend::Int8, &words, "丁", context, || {}).unwrap();
+                assert_eq!(bits(&got), bits(&expected));
+            }
+        }
         let expected = scores(&models.0);
         check_packed_logits(&models.0);
         assert_eq!(expected, scores(&models.1));
@@ -308,6 +316,15 @@ fn check_packed_logits(model: &TinyLm) {
         }
     }
     let mut out = vec![0.5; m * n];
+    let crate::tinylm::compute::backend::Runtime::Int8(packed) = &model.runtime else { panic!("expected INT8") };
+    let mut dense = vec![0.0; m * n];
+    model.mul_logits_with_worker::<true>(Backend::Int8, &input, &mut dense, (m, k, n), None).unwrap();
+    for (row, scores) in input.chunks_exact(k).zip(dense.chunks_exact(n)) {
+        for target in [0, 15, 16, n - 1] {
+            let logit = packed.target_logit(model, row, target).unwrap();
+            assert_eq!(logit.to_bits(), scores[target].to_bits());
+        }
+    }
     model.mul_logits(Backend::Int8, &input, &mut out, (m, k, n)).unwrap();
     for (row, scores) in input.chunks_exact(k).zip(out.chunks_exact(n)) {
         for ((weights, &scale), &score) in w.chunks_exact(k).zip(scales).zip(scores) {

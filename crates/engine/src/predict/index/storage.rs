@@ -1,8 +1,6 @@
-use crate::Lexicon;
-use crate::predict::index::binary::Image;
-use crate::predict::{Syl, parse_syl};
+// Adapted from Nanako0129/BopoMola v1.4.0 core/src/predict.rs (Apache-2.0) for Mini.
+use super::binary::Image;
 use std::cmp::Ordering;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 /// One lexicon entry of the index, 24 bytes with no padding on 32-bit and 64-bit targets (all fields are full `f64`/`u32`, nothing is packed).
@@ -33,7 +31,7 @@ impl Ent {
         b
     }
     #[inline]
-    pub(super) fn from_le(b: &[u8; ENT_BYTES]) -> Ent {
+    fn from_le(b: &[u8; ENT_BYTES]) -> Ent {
         let u = |at: usize| u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
         Ent {
             lp: f64::from_bits(u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])),
@@ -155,7 +153,7 @@ impl Iterator for U32CachedIter<'_> {
 }
 
 /// Iterator over `U32View`.
-#[allow(clippy::large_enum_variant)] // stack-allocated hot-path iterator over prediction index slices
+#[allow(clippy::large_enum_variant)]
 enum U32ViewIter<'a> {
     Native(std::slice::Iter<'a, u32>),
     Le(std::slice::Iter<'a, [u8; 4]>),
@@ -199,30 +197,54 @@ impl Ents {
     pub(crate) fn view(&self) -> EntsView<'_> {
         match self {
             Ents::Built(v) => EntsView::Native(v),
-            Ents::Mapped { image, off, n } => match image.bytes() {
-                Some(b) => EntsView::Le(b[*off..off + n * ENT_BYTES].as_chunks::<ENT_BYTES>().0),
-                None => match &**image {
-                    Image::Cached(file) => EntsView::Cached { file, off: *off, n: *n },
-                    Image::Owned(_) => unreachable!(),
-                },
-            },
-        }
-    }
-    pub(in crate::predict) fn startup<'a>(&'a self, mapped: Option<&'a [u8]>) -> EntsView<'a> {
-        match (self, mapped) {
-            (Ents::Mapped { off, n, .. }, Some(b)) => {
-                EntsView::Le(b[*off..off + n * ENT_BYTES].as_chunks::<ENT_BYTES>().0)
+            Ents::Mapped { image, off, n } => {
+                if let Some(b) = image.mapped_bytes() {
+                    let byte_end =
+                        n.checked_mul(ENT_BYTES).and_then(|d| off.checked_add(d)).expect("entry range overflow");
+                    assert!(byte_end <= b.len(), "entry range out of bounds");
+                    EntsView::Le(b[*off..byte_end].as_chunks::<ENT_BYTES>().0)
+                } else {
+                    match &**image {
+                        Image::Cached(file) => EntsView::Cached { file, off: *off, n: *n },
+                        Image::Owned(_) => unreachable!("Image::Owned always returns Some from mapped_bytes"),
+                    }
+                }
             }
-            _ => self.view(),
         }
     }
-
     pub(crate) fn iter(&self) -> impl Iterator<Item = Ent> + '_ {
         self.view().iter()
     }
     #[inline]
     pub(crate) fn is_mapped(&self) -> bool {
         matches!(self, Ents::Mapped { .. })
+    }
+    pub(crate) fn built(&self) -> &[Ent] {
+        let Ents::Built(v) = self else { panic!("a table made here") };
+        v
+    }
+    pub(crate) fn startup_view(&self) -> EntsStartupView<'_> {
+        let tmp = match self {
+            Ents::Mapped { image, .. } => image.temp_map(),
+            Ents::Built(_) => None,
+        };
+        EntsStartupView { src: self, tmp }
+    }
+}
+
+pub(crate) struct EntsStartupView<'a> {
+    src: &'a Ents,
+    tmp: Option<crate::mmap::TempMapped>,
+}
+
+impl EntsStartupView<'_> {
+    pub(crate) fn view(&self) -> EntsView<'_> {
+        match (self.src, &self.tmp) {
+            (Ents::Mapped { off, n, .. }, Some(t)) => {
+                EntsView::Le(t[*off..*off + n * ENT_BYTES].as_chunks::<ENT_BYTES>().0)
+            }
+            (src, _) => src.view(),
+        }
     }
 }
 
@@ -279,6 +301,10 @@ impl U32s {
             U32s::Mapped { n, .. } => *n,
         }
     }
+    #[cfg(test)]
+    pub(crate) fn heap(&self) -> usize {
+        if let U32s::Built(v) = self { v.len() * 4 } else { 0 }
+    }
     #[inline]
     pub(crate) fn get(&self, i: usize) -> u32 {
         self.view(i, 1).at(0)
@@ -291,22 +317,25 @@ impl U32s {
             U32s::Mapped { image, off, n } => {
                 assert!(at.checked_add(len).is_some_and(|e| e <= *n), "a range past the end");
                 let byte_off = at.checked_mul(4).and_then(|d| off.checked_add(d)).expect("u32 offset overflow");
-                match image.bytes() {
-                    Some(b) => {
-                        let byte_end =
-                            len.checked_mul(4).and_then(|d| byte_off.checked_add(d)).expect("u32 end overflow");
-                        U32View::Le(b[byte_off..byte_end].as_chunks::<4>().0)
-                    }
-                    None => match &**image {
+                if let Some(b) = image.mapped_bytes() {
+                    let byte_end = len.checked_mul(4).and_then(|d| byte_off.checked_add(d)).expect("u32 end overflow");
+                    assert!(byte_end <= b.len(), "u32 range out of bounds");
+                    U32View::Le(b[byte_off..byte_end].as_chunks::<4>().0)
+                } else {
+                    match &**image {
                         Image::Cached(file) => U32View::Cached { file, off: byte_off, n: len },
-                        Image::Owned(_) => unreachable!(),
-                    },
+                        Image::Owned(_) => unreachable!("Image::Owned always returns Some from mapped_bytes"),
+                    }
                 }
             }
         }
     }
     pub(crate) fn all(&self) -> U32View<'_> {
         self.view(0, self.len())
+    }
+    pub(crate) fn built(&self) -> &[u32] {
+        let U32s::Built(v) = self else { panic!("a table made here") };
+        v
     }
     /// One-shot startup/build view over `U32s` that temporarily maps a file-backed `predidx-core.sjpi`
     /// (falling back to `Owned` bytes or `BlockFile`) and unmaps on `Drop` without polluting `BlockCache`.
@@ -325,10 +354,6 @@ pub(crate) struct U32StartupView<'a> {
 }
 
 impl U32StartupView<'_> {
-    pub(in crate::predict) fn mapping(&self) -> Option<&[u8]> {
-        self.tmp.as_deref()
-    }
-
     #[inline]
     pub(crate) fn get(&self, i: usize) -> u32 {
         match (self.src, &self.tmp) {
@@ -377,18 +402,6 @@ impl<'a> U32View<'a> {
             }
         }
     }
-    #[inline]
-    pub(crate) fn slice(self, at: usize, len: usize) -> U32View<'a> {
-        match self {
-            U32View::Native(v) => U32View::Native(&v[at..at + len]),
-            U32View::Le(v) => U32View::Le(&v[at..at + len]),
-            U32View::Cached { file, off, n } => {
-                assert!(at.checked_add(len).is_some_and(|e| e <= n), "u32 slice out of bounds");
-                let byte_off = at.checked_mul(4).and_then(|d| off.checked_add(d)).expect("u32 slice offset overflow");
-                U32View::Cached { file, off: byte_off, n: len }
-            }
-        }
-    }
     pub(crate) fn iter(self) -> impl Iterator<Item = u32> + 'a {
         match self {
             U32View::Native(v) => U32ViewIter::Native(v.iter()),
@@ -398,141 +411,144 @@ impl<'a> U32View<'a> {
     }
 }
 
-/// Borrowed view over a `Prefixes` table (or raw little-endian sections over `TempMapped` before unmapping into `BlockFile`).
-#[derive(Clone, Copy)]
-pub(crate) struct PrefixesView<'a> {
-    pub(crate) chars: U32View<'a>,
-    pub(crate) tab: U32View<'a>,
-    pub(crate) pos: U32View<'a>,
+pub(crate) trait Elem: Copy {
+    const BYTES: usize;
+    fn of_le(b: &[u8]) -> Self;
 }
 
-impl<'a> PrefixesView<'a> {
-    pub(crate) fn len(self) -> usize {
-        self.tab.len() / 4
+impl Elem for u16 {
+    const BYTES: usize = 2;
+    #[inline]
+    fn of_le(b: &[u8]) -> u16 {
+        u16::from_le_bytes([b[0], b[1]])
     }
-    pub(crate) fn key(self, i: usize) -> U32View<'a> {
-        let t = self.tab.slice(i * 4, 4);
-        self.chars.slice(t.at(0) as usize, t.at(1) as usize)
+}
+impl Elem for [u16; 2] {
+    const BYTES: usize = 4;
+    #[inline]
+    fn of_le(b: &[u8]) -> [u16; 2] {
+        [u16::of_le(b), u16::of_le(&b[2..])]
     }
-    pub(crate) fn bucket(self, i: usize) -> U32View<'a> {
-        let t = self.tab.slice(i * 4, 4);
-        self.pos.slice(t.at(2) as usize, t.at(3) as usize)
+}
+impl Elem for u32 {
+    const BYTES: usize = 4;
+    #[inline]
+    fn of_le(b: &[u8]) -> u32 {
+        crate::le32(b, 0)
     }
-    pub(in crate::predict) fn keys(self) -> Vec<Vec<char>> {
-        (0..self.len())
-            .map(|i| self.key(i).iter().map(|c| char::from_u32(c).unwrap_or(char::REPLACEMENT_CHARACTER)).collect())
-            .collect()
+}
+impl Elem for (u32, u32) {
+    const BYTES: usize = 8;
+    #[inline]
+    fn of_le(b: &[u8]) -> (u32, u32) {
+        (crate::le32(b, 0), crate::le32(b, 4))
+    }
+}
+impl Elem for f64 {
+    const BYTES: usize = 8;
+    #[inline]
+    fn of_le(b: &[u8]) -> f64 {
+        f64::from_bits(crate::le64(b, 0))
     }
 }
 
-/// The buckets of the core's part: for every prefix of an entry's first syllable (its zhuyin characters), the positions of the entries that have
-/// it, ascending. A flat table sorted by the prefix (its characters as code points), searched by bisection: `chars` holds every key's characters
-/// one key after another, `pos` every bucket's positions likewise, and `tab` four numbers per key (where its characters start and how many, where its
-/// bucket starts and how long it is). The same three tables are the sections of `predidx-core.sjpi`, so a file's content is unique.
-pub(crate) struct Prefixes {
-    pub(crate) chars: U32s,
-    pub(crate) tab: U32s,
-    pub(crate) pos: U32s,
+pub(crate) enum Table<T> {
+    Built(Box<[T]>),
+    Mapped { image: Arc<Image>, off: usize, n: usize, stride: usize },
 }
 
-impl Prefixes {
-    pub(super) fn from_buckets(map: HashMap<Vec<char>, Vec<u32>>) -> Prefixes {
-        let mut keys: Vec<(Vec<char>, Vec<u32>)> = map.into_iter().collect();
-        keys.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        let (mut chars, mut tab, mut pos) =
-            (Vec::new(), Vec::with_capacity(keys.len() * 4), Vec::with_capacity(keys.iter().map(|k| k.1.len()).sum()));
-        for (k, v) in keys {
-            tab.extend([chars.len() as u32, k.len() as u32, pos.len() as u32, v.len() as u32]);
-            chars.extend(k.iter().map(|&c| c as u32));
-            pos.extend(v);
-        }
-        chars.shrink_to_fit();
-        Prefixes { chars: U32s::Built(chars), tab: U32s::Built(tab), pos: U32s::Built(pos) }
+impl<T: Elem> Table<T> {
+    pub(in crate::predict) fn section(pack: &crate::packimg::PackImage, i: usize) -> Table<T> {
+        let (off, n) = pack.tab(i);
+        Table::Mapped { image: pack.image.clone(), off, n, stride: T::BYTES }
     }
-    pub(crate) fn view(&self) -> PrefixesView<'_> {
-        PrefixesView { chars: self.chars.all(), tab: self.tab.all(), pos: self.pos.all() }
-    }
+    #[inline]
     pub(crate) fn len(&self) -> usize {
-        self.tab.len() / 4
-    }
-    /// The characters of key `i` (code points).
-    pub(crate) fn key(&self, i: usize) -> U32View<'_> {
-        let t = self.tab.view(i * 4, 4);
-        self.chars.view(t.at(0) as usize, t.at(1) as usize)
-    }
-    /// The bucket of key `i`.
-    pub(crate) fn bucket(&self, i: usize) -> U32View<'_> {
-        let t = self.tab.view(i * 4, 4);
-        self.pos.view(t.at(2) as usize, t.at(3) as usize)
-    }
-    /// The number of the key `p`: a bisection over the sorted keys, comparing code points (the order `Vec<char>` sorts in).
-    fn find(&self, p: &[char]) -> Option<usize> {
-        crate::search(self.len(), |i| self.key(i).iter().cmp(p.iter().map(|&c| c as u32))).ok()
-    }
-    /// The bucket of the prefix `p`, `None` when no entry has it.
-    pub(crate) fn get(&self, p: &[char]) -> Option<U32View<'_>> {
-        self.find(p).map(|i| self.bucket(i))
-    }
-    /// Every key, in order.
-    #[allow(dead_code)]
-    pub(in crate::predict) fn keys(&self) -> Vec<Vec<char>> {
-        self.view().keys()
-    }
-}
-
-/// The syllable tables the core's part is built from and a mapped file is checked against: each syllable of the lexicon's core parsed
-/// (`None`: no zhuyin character), and its rank among the syllable names by their text.
-pub(crate) struct SylTables {
-    pub(crate) syls: Vec<Option<Syl>>,
-    rank: Vec<u32>,
-}
-
-impl SylTables {
-    pub(crate) fn new(base: &Lexicon) -> SylTables {
-        let names = base.syllables();
-        let syls: Vec<Option<Syl>> = names.iter().map(|s| parse_syl(s)).collect();
-        let mut by_name: Vec<u32> = (0..names.len() as u32).collect();
-        by_name.sort_unstable_by_key(|&i| names[i as usize].as_str());
-        let mut rank = vec![0u32; names.len()];
-        for (k, &i) in by_name.iter().enumerate() {
-            rank[i as usize] = k as u32;
+        match self {
+            Table::Built(v) => v.len(),
+            Table::Mapped { n, .. } => *n,
         }
-        SylTables { syls, rank }
     }
-    /// Whether the index lists reading `r`: every syllable of it has a zhuyin character.
-    pub(crate) fn listed_view(&self, base: &crate::LexStartupView<'_>, r: u32) -> bool {
-        base.reading_syl_ids(r as usize).iter().all(|s| self.syls.get(s as usize).is_some_and(Option::is_some))
+    #[inline]
+    pub(crate) fn get(&self, i: usize) -> T {
+        self.get_with_map(i, None)
     }
-    /// The order the readings are numbered in: joined text compares like the syllable sequence because `-` sorts below every syllable
-    /// character, so it is the lexicographic order of the syllables' text ranks (not of their ids).
-    pub(crate) fn reading_cmp_view(&self, base: &crate::LexStartupView<'_>, a: u32, b: u32) -> Ordering {
-        let ka = base.reading_syl_ids(a as usize);
-        let kb = base.reading_syl_ids(b as usize);
-        ka.iter()
-            .map(|s| self.rank.get(s as usize).copied().unwrap_or(u32::MAX))
-            .cmp(kb.iter().map(|s| self.rank.get(s as usize).copied().unwrap_or(u32::MAX)))
-    }
-    /// The characters of the first syllable of reading `r` (`None`: the reading has no syllable, or one the index does not list).
-    pub(crate) fn first_chars_view(&self, base: &crate::LexStartupView<'_>, r: u32) -> Option<&[char]> {
-        let s = base.reading_syl_ids(r as usize).first()?;
-        self.syls.get(s as usize)?.as_ref().map(|y| &y.chars[..])
-    }
-}
-
-/// Entries sorted by (-lp, word length, reading, word) and bucketed by every prefix of the first syllable's characters (predict.py `Index`).
-pub(super) fn buckets<'s>(ents: &[Ent], first: impl Fn(&Ent) -> &'s [char]) -> HashMap<Vec<char>, Vec<u32>> {
-    let mut by_prefix: HashMap<Vec<char>, Vec<u32>> = HashMap::new();
-    for (i, e) in ents.iter().enumerate() {
-        let c0 = first(e);
-        for j in 1..=c0.len() {
-            match by_prefix.get_mut(&c0[..j]) {
-                Some(v) => v.push(i as u32),
-                None => {
-                    by_prefix.insert(c0[..j].to_vec(), vec![i as u32]);
+    #[inline]
+    fn get_with_map(&self, i: usize, map: Option<&[u8]>) -> T {
+        match self {
+            Table::Built(v) => v[i],
+            Table::Mapped { image, off, n, stride } => {
+                assert!(i < *n, "a table index out of bounds");
+                let at = off + i * stride;
+                match map.or_else(|| image.mapped_bytes()) {
+                    Some(b) => T::of_le(&b[at..at + T::BYTES]),
+                    None => {
+                        let mut b = [0u8; 8];
+                        image.read_exact_at(at, &mut b[..T::BYTES]);
+                        T::of_le(&b[..T::BYTES])
+                    }
                 }
             }
         }
     }
-    by_prefix.values_mut().for_each(Vec::shrink_to_fit);
-    by_prefix
+    pub(crate) fn built(&self) -> &[T] {
+        let Table::Built(v) = self else { panic!("a table made here") };
+        v
+    }
+    #[cfg(test)]
+    pub(crate) fn heap(&self) -> usize {
+        if let Table::Built(v) = self { std::mem::size_of_val::<[T]>(v) } else { 0 }
+    }
+    pub(crate) fn startup_view(&self) -> TableView<'_, T> {
+        let tmp = match self {
+            Table::Built(_) => None,
+            Table::Mapped { image, .. } => image.temp_map(),
+        };
+        TableView { src: self, tmp }
+    }
+    pub(crate) fn to_vec(&self) -> Vec<T> {
+        let v = self.startup_view();
+        (0..self.len()).map(|i| v.get(i)).collect()
+    }
+}
+
+impl<T> From<Vec<T>> for Table<T> {
+    fn from(v: Vec<T>) -> Self {
+        Table::Built(v.into())
+    }
+}
+impl<T> FromIterator<T> for Table<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(it: I) -> Self {
+        Table::Built(it.into_iter().collect())
+    }
+}
+
+pub(crate) struct TableView<'a, T> {
+    src: &'a Table<T>,
+    tmp: Option<crate::mmap::TempMapped>,
+}
+
+impl<T: Elem> TableView<'_, T> {
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        self.src.len()
+    }
+    #[inline]
+    pub(crate) fn get(&self, i: usize) -> T {
+        self.src.get_with_map(i, self.tmp.as_deref())
+    }
+}
+
+#[inline]
+pub(in crate::predict) fn places_of_wix(
+    n: usize,
+    wix: u32,
+    get: impl Fn(usize) -> (u32, u32),
+) -> impl Iterator<Item = u32> {
+    let (mut lo, mut hi) = (0, n);
+    while lo < hi {
+        let m = lo + (hi - lo) / 2;
+        if get(m).0 < wix { lo = m + 1 } else { hi = m }
+    }
+    (lo..n).map(get).take_while(move |x| x.0 == wix).map(|x| x.1)
 }

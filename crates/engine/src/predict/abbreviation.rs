@@ -1,4 +1,5 @@
-/// At most this many cuts of the unfinished symbols are queried (docs/spec/prediction.md §6).
+// Adapted from Nanako0129/BopoMola v1.4.0 core/src/predict.rs (Apache-2.0) for Mini.
+
 pub const ABBR_MAX_CUTS: usize = 64;
 
 /// The column of a Zhuyin symbol: 0 initial, 1 medial (ㄧㄨㄩ), 2 final.

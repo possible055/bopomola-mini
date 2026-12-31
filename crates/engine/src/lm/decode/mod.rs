@@ -17,8 +17,8 @@ pub(crate) use toneless::{TonelessDecodeCache, decode_segment_toneless_cached};
 pub(crate) use toneless_span::flypy_sstart_layer;
 pub use toneless_span::{DecodedTonelessWord, ScoredToneless, toneless_to_scored};
 pub(in crate::lm) use toneless_span::{
-    TonelessItem, TonelessScore, TonelessScoreCfg, TonelessScoreEnv, cmp_bg_hit, newword_toneless_item,
-    toneless_span_items, top_k_sorted,
+    TonelessItem, TonelessScore, TonelessScoreCfg, TonelessScoreEnv, newword_toneless_item, toneless_span_items,
+    top_k_sorted,
 };
 pub use zhuyin::decode_segment_fuzzy;
 pub(crate) use zhuyin::{ZhuyinDecodeCache, decode_segment_fuzzy_cached};

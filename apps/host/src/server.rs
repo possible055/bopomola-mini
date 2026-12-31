@@ -808,6 +808,7 @@ impl Drop for Slot {
 }
 
 struct Client {
+    allow_completion: bool,
     who: Who,
     low_trust: bool,
     auth: ConnAuth,
@@ -856,10 +857,12 @@ fn check_client(p: &Pipe, me: &Facts, pid: Option<u32>, hello_identity: AppIdent
     let medium_or_higher = token::is_medium_or_higher_non_restricted(&facts);
     let queried_exe = query_pid_exe_basename(pid);
     let password_manager = queried_exe.as_deref().is_some_and(crate::startup::is_password_manager_exe);
+    let allow_completion = plain_medium && queried_exe.is_some() && !password_manager;
     let learning = !proto::ids::BENCH_BUILD || std::env::var_os("BOPOMOLA_BENCH_NO_LEARNING").is_none();
     let (exe_basename, may_toggle_app_chat, verified_identity) =
         resolve_client_app_chat(plain_medium, queried_exe, hello_identity);
     let auth = ConnAuth {
+        completion: None,
         may_learn_read: learning && medium_or_higher,
         may_learn_write: learning && plain_medium && !password_manager,
         may_clear_learning: medium_or_higher,
@@ -870,7 +873,7 @@ fn check_client(p: &Pipe, me: &Facts, pid: Option<u32>, hello_identity: AppIdent
         identity: verified_identity,
         exe_basename,
     };
-    Some(Client { who, low_trust: !medium_or_higher, auth })
+    Some(Client { allow_completion, who, low_trust: !medium_or_higher, auth })
 }
 
 fn accept_frame(session: &mut HostSession, mut frame: Vec<u8>) -> Accept {
@@ -890,12 +893,15 @@ fn serve(p: &Pipe, conn: u64, ctx: &Arc<ServerCtx>, pid: Option<u32>, pending: P
     };
     let hello_identity = AppIdentity::from_hello_app_id(&app_id);
     drop(app_id);
-    let Some(client) = check_client(p, &ctx.me, pid, hello_identity) else {
+    let Some(mut client) = check_client(p, &ctx.me, pid, hello_identity) else {
         return last_word(p, seq, &ServerMsg::Refuse { reason: proto::REFUSE_CLIENT });
     };
     let Some(_slot) = Slot::take(ctx, client.who.clone(), client.low_trust) else {
         return last_word(p, seq, &ServerMsg::Refuse { reason: proto::REFUSE_LIMIT });
     };
+    if client.allow_completion {
+        client.auth.completion = crate::completion::Completion::create(pid, seq);
+    }
     let welcome = ServerMsg::Welcome { config: ctx.service.client_config_for(&client.auth) };
     if !send(p, seq, &welcome) {
         return;

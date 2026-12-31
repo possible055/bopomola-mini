@@ -78,7 +78,7 @@ fn debug_trace_records_timeline_jobs_without_input_or_application_names() {
         gate.recv_timeout(Duration::from_secs(10)).unwrap();
         run_job_cancellable(job, live, expected)
     });
-    worker.put(me, background_job());
+    worker.put(me, background_job(), Default::default());
     ready.recv_timeout(Duration::from_secs(10)).unwrap();
     worker.discard();
     resume.send(()).unwrap();
@@ -148,15 +148,15 @@ fn cancellable_worker_flips_live_token_on_put_and_drop() {
     });
 
     let replacement = background_job();
-    worker.put(me, background_job());
+    worker.put(me, background_job(), Default::default());
     assert_eq!(started_rx.recv_timeout(WAIT).unwrap(), 0);
-    worker.put(me, replacement);
+    worker.put(me, replacement, Default::default());
     assert_eq!(started_rx.recv_timeout(WAIT).unwrap(), 1);
     assert!(!worker.wait_until_ready(me, WAIT));
     assert!(worker.take_done(me).is_some(), "job 1 result must be delivered");
     assert_eq!(cancelled_count.load(Ordering::SeqCst), 1);
 
-    worker.put(me, background_job());
+    worker.put(me, background_job(), Default::default());
     assert_eq!(started_rx.recv_timeout(WAIT).unwrap(), 2);
     drop(worker);
     assert_eq!(cancelled_count.load(Ordering::SeqCst), 2);

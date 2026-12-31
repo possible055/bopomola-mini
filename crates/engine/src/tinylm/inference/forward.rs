@@ -1,4 +1,5 @@
 use super::dual::{Dual, MIN_ROWS};
+use super::scratch::{ScratchBuf, ScratchBufU8};
 use crate::tinylm::cancel;
 use crate::tinylm::compute::kernel::{
     bias_rows_into, check_gemm_q8, gelu_into, gemm_kernel, gemm_strided_kernel, kernel_name, layer_norm_into,
@@ -12,6 +13,69 @@ use crate::tinylm::weights::{Matrix, Weights};
 use crate::tinylm::{Backend, TinyLmError};
 
 impl TinyLm {
+    fn logits_chunk<'a>(&'a self, buf: &'a mut ScratchBufU8, off: usize, len: usize) -> &'a [u8] {
+        if let Some(map) = self.raw.mapped() {
+            return map
+                .get(off..off.saturating_add(len))
+                .unwrap_or_else(|| panic!("{}", crate::block_cache::IO_PANIC_MSG));
+        }
+        let bytes = buf.ensure_len(len);
+        let t = trace::start();
+        self.raw.read_exact_at(off, bytes);
+        if t.is_some() {
+            let elapsed = trace::elapsed_us(t);
+            trace::record(|st| {
+                st.logits_q8_read_us += elapsed;
+                st.logits_q8_read_bytes += len as u64;
+            });
+        }
+        bytes
+    }
+
+    pub(super) fn replay_logit(
+        &self,
+        be: Backend,
+        hidden: &[f32],
+        (row, m): (usize, usize),
+        target: usize,
+        (ln, big): (&mut ScratchBuf, &mut ScratchBuf),
+    ) -> Result<f32, TinyLmError> {
+        cancel::check()?;
+        let Weights::Q8 { at, scales } = &self.emb.w else { return Err(TinyLmError::Format) };
+        let (k, n) = (self.d, self.v);
+        let base = target / Q8_TILE_ROWS * Q8_TILE_ROWS;
+        let count = (n - base).min(Q8_TILE_ROWS);
+        let mut loan = self.borrow_weight_scratch();
+        let ws = loan.as_mut();
+        let q = self.logits_chunk(&mut ws.q_buf, *at + base * k, mul_checked(count, k));
+        let t = trace::start();
+        let tile = ws.f32_tile.ensure_len(q.len());
+        let kernel = self.plain_kernel();
+        let restore = if be == Backend::OneDnn { selected_kernel() } else { kernel };
+        restore_rows_with(restore, q, &scales[base..base + count], k, tile);
+
+        // GEMV and GEMM may round differently. Keep the original height, strides and row position.
+        let a = ensure_len(ln, mul_checked(m, k));
+        a.fill(0.);
+        a[row * k..][..k].copy_from_slice(hidden);
+        let c = ensure_len(big, mul_checked(m, n));
+        for dst in c.chunks_exact_mut(n) {
+            dst[base..base + count].fill(0.);
+        }
+        if be == Backend::OneDnn {
+            let od = self.runtime.onednn().ok_or(TinyLmError::Format)?;
+            od.sgemm_strided(a, 0, k, tile, k, &mut Columns::new(c, n), base, (m, k, count), true);
+        } else {
+            let ran = gemm_strided_kernel(kernel, a, 0, k, tile, c, base, n, (m, k, count), true);
+            assert!(ran, "the selected kernel is one this CPU has");
+        }
+        if t.is_some() {
+            let elapsed = trace::elapsed_us(t);
+            trace::record(|st| st.logits_gemm_us += elapsed);
+        }
+        Ok(c[row * n + target])
+    }
+
     /// Writes the final-LayerNorm hidden states (B * T rows of d) of the padded batch `ids` (B * T)
     /// with real lengths `lens` into `scratch.ln[..ids.len() * d]`.
     /// Attention only runs for real positions and only looks backwards (the causal mask); padded rows are never read.
@@ -369,8 +433,7 @@ impl TinyLm {
                 let kernel = self.plain_kernel();
                 let restore_kernel = if od.is_some() { selected_kernel() } else { kernel };
                 let per = Q8_TILE_ROWS;
-                let mapped = self.raw.mapped();
-                let chunk_rows = if mapped.is_some() && od.is_some() && dual.is_some() {
+                let chunk_rows = if self.raw.mapped().is_some() && od.is_some() && dual.is_some() {
                     n
                 } else {
                     let limit = ((512usize << 10) / k.max(1)).clamp(per, 1024);
@@ -385,22 +448,7 @@ impl TinyLm {
                     let off = at
                         .checked_add(mul_checked(chunk0, k))
                         .unwrap_or_else(|| panic!("{}", crate::block_cache::IO_PANIC_MSG));
-                    let q_chunk: &[u8] = if let Some(map) = mapped {
-                        map.get(off..off.saturating_add(len))
-                            .unwrap_or_else(|| panic!("{}", crate::block_cache::IO_PANIC_MSG))
-                    } else {
-                        let buf = ws.q_buf.ensure_len(len);
-                        let t_io = trace::start();
-                        self.raw.read_exact_at(off, buf);
-                        if t_io.is_some() {
-                            let dt = trace::elapsed_us(t_io);
-                            trace::record(|st| {
-                                st.logits_q8_read_us += dt;
-                                st.logits_q8_read_bytes += len as u64;
-                            });
-                        }
-                        buf
-                    };
+                    let q_chunk = self.logits_chunk(&mut ws.q_buf, off, len);
                     let t_g = trace::start();
                     if let Some(worker) = dual.as_deref_mut().filter(|_| cur_rows >= 2 * per) {
                         worker.logits(

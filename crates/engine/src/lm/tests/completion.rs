@@ -713,13 +713,20 @@ fn first_body_recall_keeps_secondary_readings_and_layer_words_but_not_unrelated_
     .unwrap();
     let capped = CappedLexicon::with_packs(lex, pack, pack, &lm, None).unwrap();
     let idx = capped.predict_index(&lm);
-    let ctx = lm.plain_ctx(lm.context_of("<s>"));
+    let scores = lm.scores(lm.scoring(Profile::Chat), lm.context_of("<s>"));
     let tl = capped.base().toneless();
     let mut hits = Vec::new();
-    idx.for_matching_successors(1..=2, tl, &[tl.body_id("ㄒㄧㄥ").unwrap()], &ctx, |id, count, hit| {
-        assert_eq!(idx.reading_names(hit)[0], "ㄒㄧㄥˊ");
-        hits.push((id, count));
-    });
+    idx.seen_under(
+        &scores,
+        &[tl.body_id("ㄒㄧㄥ").unwrap()],
+        1..=2,
+        |s| tl.syl_body(s),
+        &mut crate::predict::run::RunScratch::default(),
+        |id, count, _, spot| {
+            assert_eq!(idx.reading_names(idx.hit_of(&spot))[0], "ㄒㄧㄥˊ");
+            hits.push((id, count));
+        },
+    );
     hits.sort_unstable();
     assert_eq!(hits, [(2, 1), (3, 3), (5, 2)]);
 }

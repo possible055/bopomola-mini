@@ -1,9 +1,8 @@
 use crate::Lexicon;
 use crate::lm::{CappedLexicon, Lm};
-use crate::predict::lpz::LayerLpz;
 use crate::predict::{
-    Ent, Ents, Index, LpzCore, Mode, PagedF64, PagedU32, Unit, compat_words, predict_capped, predict_english_capped,
-    units_of,
+    Ent, Ents, Index, Mode, PagedF64, PagedU32, ScanScratch, Unit, compat_words, predict_capped,
+    predict_capped_with_scratch, predict_english_capped, units_of,
 };
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -61,8 +60,11 @@ fn reading_numbers_follow_the_joined_text_and_bare_tones_are_left_out() {
     assert_eq!(order, ["˙ㄅㄚ", "ㄅ", "ㄅ-ㄚ", "ㄅㄚ", "ㄅㄚ-ㄅㄚ", "ㄅㄚˋ"]);
     let left_out = ["嗯", "把嗯", "嗯爸"];
     assert!(words(&idx).iter().all(|w| !left_out.contains(&w.as_str())));
-    let first = idx.by_prefix.get(&['ㄅ']).expect("the bucket of ㄅ");
-    assert!(first.len() > 0 && first.iter().all(|i| !left_out.contains(&idx.word(&idx.ents.get(i as usize)).as_str())));
+    let units = units_of("ㄅ");
+    let first = idx.entries(&units, Mode::P, &ScanScratch::default());
+    let scanned = crate::predict::scan::Scan::new(&idx).words(&units);
+    assert!(compat_words(&idx, &units).into_iter().map(|x| x.0).eq(scanned.into_iter().map(|h| idx.hword(h))));
+    assert!(!first.is_empty() && first.iter().all(|h| !left_out.contains(&idx.hword(*h).as_str())));
     assert!(!idx.has_toneless_syllable(&['ˇ']) && !idx.has_toneless_syllable(&['ˊ']));
     assert!(idx.has_toneless_syllable(&['ㄅ', 'ㄚ']) && idx.has_toneless_syllable(&['ㄅ']));
 }
@@ -101,9 +103,6 @@ fn the_shipped_lexicon_numbers_readings_in_text_order() {
     assert_eq!(left_out, 4, "the four bare-tone readings");
 }
 
-/// A word whose best core entry is in a reading the layer replaces: `digit_words_shared` walks the core's entries for its next one, by
-/// word number, and gives what `digit_words` gives over the same rows parsed as one text. In a build with debug assertions the walk also
-/// checks that no entry it passes over by number is a word it looks for.
 #[test]
 fn the_digit_words_of_a_replaced_reading_are_found_by_word_number() {
     let lm = lm();
@@ -269,24 +268,21 @@ fn predict_lazy_pred_ctx_skips_when_no_candidate_needs_lm() {
     assert_eq!(eng_rows[0].0, "媽");
     assert_eq!(crate::lm::take_pred_ctx_calls_for_test(), 0);
 
-    // 6. Non-empty bucket with compatible entries (`ㄅㄚ`): initializes `pred_ctx` exactly once,
-    // and passing the returned `PredCtx` to a follow-up query reuses it with 0 extra calls.
-    let (rows, built) = crate::predict::predict_capped_in(idx, &lm, 0.5, "<s>", &u_ba, Mode::P, 10, None, None, None);
+    let mut scratch = ScanScratch::default();
+    let query = |scratch: &mut ScanScratch<'_>| {
+        predict_capped_with_scratch(idx, &lm, 0.5, "<s>", &u_ba, Mode::P, 10, None, scratch)
+    };
+    let rows = query(&mut scratch);
     assert_eq!(rows.len(), 2);
     assert_eq!(crate::lm::take_pred_ctx_calls_for_test(), 1);
-    let cached = built.expect("pred_ctx built");
-    let (rows2, built2) =
-        crate::predict::predict_capped_in(idx, &lm, 0.5, "<s>", &u_ba, Mode::P, 10, None, Some(&cached), None);
-    assert_eq!(rows2, rows);
-    assert!(built2.is_none());
+    assert!(scratch.fallback.get().is_some());
+    assert_eq!(query(&mut scratch), rows);
     assert_eq!(crate::lm::take_pred_ctx_calls_for_test(), 0);
 
-    // 7. Cancelled scan exits immediately with empty result and 0 `pred_ctx` calls.
     let live = std::sync::atomic::AtomicU64::new(2);
-    let (rows3, built3) =
-        crate::predict::predict_capped_in(idx, &lm, 0.5, "<s>", &u_ba, Mode::P, 10, None, None, Some((&live, 1)));
-    assert!(rows3.is_empty());
-    assert!(built3.is_none());
+    let mut stale = ScanScratch::for_job(&live, 1);
+    assert!(query(&mut stale).is_empty());
+    assert!(stale.fallback.get().is_none());
     assert_eq!(crate::lm::take_pred_ctx_calls_for_test(), 0);
 }
 
@@ -304,8 +300,24 @@ fn refill_readings_are_left_out_before_the_word_dedupe() {
     let readings_of = |rows: &[(String, f64, bool, Vec<String>)], w: &str| {
         rows.iter().filter(|r| r.0 == w).map(|r| r.3.join("-")).collect::<Vec<_>>()
     };
+    let scan = crate::predict::scan::Scan::new(idx);
     for mode in [Mode::P, Mode::PA] {
-        let run = |u: &[Unit]| predict_capped(idx, &lm, 0.5, "<s>", u, mode, 10, None);
+        let run = |u: &[Unit]| {
+            for profile in [crate::lm::Profile::Chat, crate::lm::Profile::Formal] {
+                let cfg = lm.scoring(profile);
+                for limit in [1, 10] {
+                    let q =
+                        crate::predict::Query { units: u, mode, limit, max_chars: None, cancel: Default::default() };
+                    let indexed = idx.row_run(&lm, cfg, "<s>", &q, &mut Default::default()).expect("single-unit run");
+                    let reference = scan.general(&lm, cfg, "<s>", &q);
+                    let item = |(h, score, tier): (crate::predict::Hit, f64, usize)| {
+                        (h.0.wix, h.0.rd, h.1, score.to_bits(), tier)
+                    };
+                    assert!(indexed.into_iter().map(item).eq(reference.into_iter().map(item)));
+                }
+            }
+            predict_capped(idx, &lm, 0.5, "<s>", u, mode, 10, None)
+        };
         // A single unfinished unit (the bucket fast path) and a finished toned one.
         let b = run(&[unit(&['ㄅ'], false, None)]);
         assert_eq!(readings_of(&b, "北"), ["ㄅㄟˇ"], "listed once, by the reading that is not left out");
@@ -328,9 +340,6 @@ fn refill_readings_are_left_out_before_the_word_dedupe() {
     assert_eq!(readings_of(&b, "北"), ["ㄅㄛˋ"]);
 }
 
-/// SEC-3A-06: `PagedF64` multi-page indexing across page boundaries and safe empty
-/// `class_slice()` on `LpzCore::default()` (`fast == false`, `slots == 0`) and
-/// `LayerLpz::default()`.
 #[test]
 fn paged_f64_multi_page_and_empty_prefix_tab_guards() {
     let len = PagedF64::PAGE_LEN * 2 + 5;
@@ -348,14 +357,14 @@ fn paged_f64_multi_page_and_empty_prefix_tab_guards() {
     let empty = PagedF64::new(0);
     assert!(empty.pages.is_empty());
 
-    // `LpzCore::default()` (`fast == false`, empty `tab_off`) & `LayerLpz::default()` never panic on `class_slice`.
-    let core_empty = LpzCore::default();
-    assert!(!core_empty.fast);
-    assert!(core_empty.class_slice(0).0.is_empty());
-    assert!(core_empty.class_slice(999).0.is_empty());
-    let layer_empty = LayerLpz::default();
-    assert!(layer_empty.class_slice(0).0.is_empty());
-    assert!(layer_empty.class_slice(999).0.is_empty());
+    let lm = lm();
+    let idx = toy("ㄅ 八 -1\n", &lm);
+    for chars in [Vec::new(), vec!['ㄆ'; 999]] {
+        let unit = Unit { chars, done: false, tone: None };
+        for profile in 0..=1 {
+            assert!(idx.unit_sums(&unit, profile, true).is_none());
+        }
+    }
 }
 
 /// SEC-3A-05: `CompactDigitWords` stores `Arc<Lexicon>` matching pack-layer syllables so

@@ -80,7 +80,8 @@ impl Assets {
         let packs_dir = install_dir.join("data/packs");
         let mut eng = Engine::new_with_mode(&lex_dir, Layout::Standard, Some((&packs_dir, 0)), mode)
             .map_err(BenchLoadError::Engine)?;
-        eng.load_lm(&lm_dir.join("bigram.sjlm")).map_err(BenchLoadError::Engine)?;
+        eng.load_lm(&lm_dir.join("bigram.sjlm"))
+            .map_err(|e| eng.predidx_error().map_or(BenchLoadError::Engine(e), BenchLoadError::PredictionIndex))?;
         eng.load_tinylm_with_bench_backend(&lm_dir.join("tinylm.sjtl"), request, isa, threads)?;
         eng.finish_model_bundle(&lm_dir).map_err(BenchLoadError::Engine)?;
         let shared = eng.share().ok_or(BenchLoadError::Engine(EngineError::Internal))?;

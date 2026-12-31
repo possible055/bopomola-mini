@@ -3,6 +3,7 @@ mod pending;
 #[cfg(test)]
 mod tests;
 mod transport;
+mod wake;
 
 use crate::guard;
 use crate::link::poll::Asked;
@@ -52,6 +53,17 @@ pub(super) struct Link {
     pub(super) last: Instant,
     /// The thread timer of the idle check (0: none).
     pub(super) timer: usize,
+    wake: Option<wake::Wait>,
+}
+
+pub(crate) fn wait_for_completion(generation: u64) {
+    let _ = LINK.try_with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut()
+            && let Some(wait) = slot.as_mut().and_then(|link| link.wake.as_mut())
+        {
+            wait.arm(generation);
+        }
+    });
 }
 
 impl Drop for Link {

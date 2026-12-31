@@ -83,7 +83,7 @@ mod flat_tests {
 mod lpz_tests {
     use crate::engine::{PACK_OOV, capping_overlay, load_lexicon_packs, read_packs_detailed};
     use crate::lm::{CappedLexicon, Demote, Lm, Profile};
-    use crate::predict::digits::{DigitSums, DigitTable, Found, PlainReuse, SEC_P_OUTER, SEC_Q, Scorer};
+    use crate::predict::digits::{DigitSums, DigitTable, PlainReuse, SEC_P_OUTER, SEC_Q, Scorer};
     use crate::predict::{Index, Unit};
     use std::path::{Path, PathBuf};
     use std::sync::OnceLock;
@@ -279,7 +279,7 @@ mod lpz_tests {
     fn a_prefix_without_words_is_minus_infinity() {
         with_scorer(shared_capped(29), Profile::Chat, |sc, idx| {
             let p: Vec<char> = "ㄦㄦㄦ".chars().collect();
-            assert!(idx.prefix_sums(&p, 0).is_none());
+            assert!(idx.unit_sums(&unit(&p)[0], 0, false).is_none());
             for digit in [false, true] {
                 assert_eq!(sc.lp_z("下午", digit, &unit(&p)), f64::NEG_INFINITY);
                 assert_eq!(sc.lp_z_whole("下午", digit, &unit(&p)), f64::NEG_INFINITY);
@@ -287,21 +287,18 @@ mod lpz_tests {
         });
     }
 
-    /// The seen words of a plain `Found` as (model id, count, score bits); `None` for the other kinds and for no `Found`.
-    fn plain_seen_bits(f: &Option<Found<'_>>) -> Option<Vec<(u32, u32, u64)>> {
-        match f {
-            Some(Found::Plain { seen, .. }) => Some(seen.iter().map(|&(w, k, lp)| (w, k, lp.to_bits())).collect()),
-            _ => None,
-        }
-    }
-
-    /// `split_find` for `p` with and without the kept list: the same words in the same order with the same score bits, and the same `lp_z` bits.
-    /// Returns whether the kept list was walked.
     fn same_both_ways(sc: &Scorer, r: &mut PlainReuse, c: &str, p: &[char]) -> bool {
         let before = r.hits;
-        let (a, b) = (sc.split_find(c, false, p, None), sc.split_find(c, false, p, Some(&mut *r)));
-        assert_eq!(plain_seen_bits(&a), plain_seen_bits(&b), "{c:?} {p:?}: the seen words");
-        assert_eq!(sc.split_total(a).to_bits(), sc.split_total(b).to_bits(), "{c:?} {p:?}: lp_z");
+        let u = unit(p);
+        let cx = sc.lm.context_of(c);
+        let scores = sc.lm.scores(sc.cfg, cx);
+        let seen = |reuse: &mut PlainReuse| {
+            let mut words = Vec::new();
+            reuse.walk(sc.idx, cx, &scores, &u[0], |id, count, lp, _| words.push((id, count, lp.to_bits())));
+            words
+        };
+        assert_eq!(seen(&mut PlainReuse::default()), seen(r));
+        assert_eq!(sc.lp_z(c, false, &u).to_bits(), sc.lp_z_reusing(c, false, &u, r).to_bits());
         r.hits > before
     }
 
@@ -326,7 +323,9 @@ mod lpz_tests {
                     if c == "<s>" {
                         for digit in [false, true] {
                             for p in [p1.as_slice(), p2.as_slice()] {
-                                let walk = sc.split_total(sc.split_find(c, digit, p, None));
+                                let mut direct = PlainReuse::default();
+                                direct.off = true;
+                                let walk = sc.lp_z_reusing(c, digit, &unit(p), &mut direct);
                                 assert_eq!(sc.lp_z(c, digit, &unit(p)).to_bits(), walk.to_bits());
                             }
                         }
@@ -336,7 +335,7 @@ mod lpz_tests {
                     assert!(!same_both_ways(sc, &mut r, c, &p1) || p1.len() > 1);
                     let hit = same_both_ways(sc, &mut r, c, p2);
                     assert!(!hit || p2.starts_with(&p1), "{c:?} {p1:?} {p2:?}: walked a list of another prefix");
-                    if i % 5 != 4 && sc.idx.pid(&p1).is_some() && idx.prefix_sums(&p1, 0).is_some() {
+                    if i % 5 != 4 && sc.idx.pid(&p1).is_some() && idx.unit_sums(&unit(&p1)[0], 0, false).is_some() {
                         assert!(hit, "{c:?} {p1:?} {p2:?}: the list of p1 was not walked");
                     }
                     // A third call on the same list: the list was not changed by the call that walked it.
@@ -432,7 +431,7 @@ mod lpz_tests {
         for mask in [0u32, 29, 1] {
             let cap = capped(mask);
             let idx = cap.predict_index(&e.lm);
-            let (core, layer) = idx.lpz_bytes();
+            let [core, layer] = idx.order_bytes();
             let words = idx.digit_words_shared(&e.table.all_words());
             let digits = DigitSums::build(&e.table, idx, &words, &e.lm).bytes();
             let (c, l, d): (usize, usize, usize) =

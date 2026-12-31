@@ -5,9 +5,10 @@ use crate::engine::zhuyin::DigitCache;
 use crate::engine::{Engine, EngineError, Output, PREDICT_LONG_CAP, PREDICT_MAX};
 use crate::english_next::EnglishTable;
 use crate::learn::EN_PREFIX;
-use crate::lm::{PredCtx, Scoring};
+use crate::lm::Scoring;
 use crate::predict::{
-    Mode, Unit, predict_capped_in, predict_digits_capped, predict_english_capped_in, predict_next_word,
+    Mode, ScanScratch, Unit, predict_capped_with_scratch, predict_digits_capped_with_scratch,
+    predict_english_capped_with_scratch, predict_next_word,
 };
 use crate::tinylm::TinyLm;
 use crate::tinylm::trace::{self as tl_trace, TinyLmTraceStats};
@@ -459,11 +460,11 @@ impl PredJob {
         let idx = self.st.capped.predict_index(&self.st.lm);
         let lm = &self.st.lm;
         let hit3 = |(word, _, reading): (String, f64, Vec<String>)| PHit { word, score: 0.0, is_succ: false, reading };
-        let cancel = Some((&*self.live, self.generation));
-        let mut ctx_cache: HashMap<&str, PredCtx> = HashMap::new();
+        let mut scratch = ScanScratch::for_job(&self.live, self.generation);
+        let t_scan = trace_on.then(Instant::now);
+        scratch.plan(idx, self.plan.qs.iter().map(|q| (&q.units[..], q.mode)));
         let mut hits = Vec::with_capacity(self.plan.qs.len());
         let mut cancelled = false;
-        let t_scan = trace_on.then(Instant::now);
         for q in &self.plan.qs {
             if self.is_stale() {
                 cancelled = true;
@@ -473,17 +474,18 @@ impl PredJob {
                 PCall::Digits(dv) => {
                     q_digits += 1;
                     match (self.dtable.as_deref(), self.dcache.as_deref()) {
-                        (Some(t), Some(c)) => predict_digits_capped(
+                        (Some(t), Some(c)) => predict_digits_capped_with_scratch(
                             idx,
                             lm,
                             t,
+                            Some((&c.sums, &c.after)),
                             &c.words,
                             self.cfg,
                             dv,
                             &q.units,
                             q.limit,
                             q.max_chars,
-                            cancel,
+                            &mut scratch,
                         )
                         .into_iter()
                         .map(hit3)
@@ -495,7 +497,7 @@ impl PredJob {
                     q_english += 1;
                     match (self.etable.as_deref().and_then(|t| t.get(word)), self.ecache.as_deref()) {
                         (Some(f), Some(c)) => {
-                            let (rows, built) = predict_english_capped_in(
+                            let rows = predict_english_capped_with_scratch(
                                 idx,
                                 lm,
                                 f,
@@ -506,12 +508,8 @@ impl PredJob {
                                 q.mode,
                                 q.limit,
                                 q.max_chars,
-                                ctx_cache.get(v.as_str()),
-                                cancel,
+                                &mut scratch,
                             );
-                            if let Some(pctx) = built {
-                                ctx_cache.insert(v.as_str(), pctx);
-                            }
                             rows.into_iter().map(hit3).collect()
                         }
                         _ => Vec::new(),
@@ -519,7 +517,7 @@ impl PredJob {
                 }
                 PCall::General(v) => {
                     q_general += 1;
-                    let (rows, built) = predict_capped_in(
+                    let rows = predict_capped_with_scratch(
                         idx,
                         lm,
                         self.cfg,
@@ -528,22 +526,28 @@ impl PredJob {
                         q.mode,
                         q.limit,
                         q.max_chars,
-                        ctx_cache.get(v.as_str()),
-                        cancel,
+                        &mut scratch,
                     );
-                    if let Some(pctx) = built {
-                        ctx_cache.insert(v.as_str(), pctx);
-                    }
                     rows.into_iter()
                         .map(|(word, score, is_succ, reading)| PHit { word, score, is_succ, reading })
                         .collect()
                 }
                 PCall::NextWord { u, v } => {
                     q_next_word += 1;
-                    predict_next_word(idx, lm, &self.st.capped, self.cfg, self.demote, u.as_deref(), v, q.limit)
-                        .into_iter()
-                        .map(|(word, score, reading)| PHit { word, score, is_succ: true, reading })
-                        .collect()
+                    predict_next_word(
+                        idx,
+                        lm,
+                        &self.st.capped,
+                        self.cfg,
+                        self.demote,
+                        u.as_deref(),
+                        v,
+                        q.limit,
+                        &scratch,
+                    )
+                    .into_iter()
+                    .map(|(word, score, reading)| PHit { word, score, is_succ: true, reading })
+                    .collect()
                 }
             };
             if self.is_stale() {

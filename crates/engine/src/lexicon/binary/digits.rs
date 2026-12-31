@@ -1,3 +1,4 @@
+// Adapted from Nanako0129/BopoMola v1.4.0 core/src/digits.rs (Apache-2.0) for Mini's binary table views.
 use super::LexbinError;
 pub(crate) use super::sharded_words::ShardedWords;
 use crate::lexicon::{Core, CoreBytes, WordBuf, le32, le64, read_word_buf_from_block_file};
@@ -172,7 +173,7 @@ impl<'a> View<'a> {
 
     /// The values that are not rows, and the conditions on the counts: `t`, `nd` and the sum of the `C` counts above 0 (`DigitCounts`; with no
     /// `C` count `p_ch` is 0/0 and every score NaN), no `L` count for a length of 0 (`DigitCounts`: the text has no such row), and the sums
-    /// of the `W`, `L`, `C` and `P` counts each within 64 bits (`DigitOverflow`: `p_len`, `DigitSums::build` and `Scorer::split_find` add
+    /// of the `W`, `L`, `C` and `P` counts each within 64 bits (`DigitOverflow`: `p_len`, `DigitSums::build` and `Scorer::counts` add
     /// parts of them without a check).
     fn head(self) -> Result<Head, LexbinError> {
         fn sum(mut it: impl Iterator<Item = u64>) -> Result<u64, LexbinError> {
@@ -613,11 +614,6 @@ impl DigitTable {
         }
     }
 
-    /// N(v,D->w) of row `i` of `p_inner`.
-    pub(crate) fn p_n(&self, i: usize) -> u64 {
-        self.v().count(SEC_P_INNER, i, 0)
-    }
-
     pub(crate) fn p_count(&self, v: &str, w: &str) -> Option<u64> {
         let t = self.v();
         t.find(SEC_P_INNER, self.p_run(v), w.as_bytes()).map(|i| t.count(SEC_P_INNER, i, 0))
@@ -662,18 +658,49 @@ impl DigitTable {
         n as f64 / self.head.sum_c as f64
     }
 
-    /// (N(D->w) + gamma P(w)) / (N(D) + gamma); no W row: N(D->w) = 0.
-    fn p_w_given_d(&self, w: &str, pw: f64) -> f64 {
-        (self.w_count(w).unwrap_or(0) as f64 + GAMMA * pw) / (self.head.nd as f64 + GAMMA)
+    #[inline]
+    pub(crate) fn p_after(&self, q: Option<u64>, nw: u64, np: u64, pw: f64) -> f64 {
+        let base = (nw as f64 + GAMMA * pw) / (self.head.nd as f64 + GAMMA);
+        match q {
+            None => base,
+            Some(q) => (np as f64 + GAMMA * base) / (q as f64 + GAMMA),
+        }
+    }
+
+    pub(crate) fn after(&self, v: &str) -> (Option<u64>, std::ops::Range<usize>) {
+        (self.q_count(v), self.p_run(v))
+    }
+
+    pub(crate) fn w_row(&self, i: usize) -> (WordBuf<'_>, u64) {
+        (self.v().key_str(SEC_W, i), self.w_row_count(i))
+    }
+
+    pub(crate) fn p_row(&self, i: usize) -> (WordBuf<'_>, u64) {
+        (self.v().key_str(SEC_P_INNER, i), self.p_row_count(i))
+    }
+
+    #[inline]
+    pub(crate) fn w_row_count(&self, i: usize) -> u64 {
+        self.v().count(SEC_W, i, 0)
+    }
+
+    #[inline]
+    pub(crate) fn p_row_count(&self, i: usize) -> u64 {
+        self.v().count(SEC_P_INNER, i, 0)
+    }
+
+    pub(crate) fn each_w_row(&self, f: impl FnMut(&str, u64)) {
+        self.for_each_row_with_arena(&self.read_arena_direct(), SEC_W, f);
+    }
+
+    pub(crate) fn each_p_row(&self, f: impl FnMut(&str, u64)) {
+        self.for_each_row_with_arena(&self.read_arena_direct(), SEC_P_INNER, f);
     }
 
     /// (N(v,D->w) + gamma P(w | D)) / (N(v,D->.) + gamma); no Q row for `v`: P(w | D); no P row: N(v,D->w) = 0.
     pub fn p_w_given_vd(&self, w: &str, v: &str, pw: f64) -> f64 {
-        let base = self.p_w_given_d(w, pw);
-        match self.q_count(v) {
-            None => base,
-            Some(q) => (self.p_count(v, w).unwrap_or(0) as f64 + GAMMA * base) / (q as f64 + GAMMA),
-        }
+        let (q, nw) = (self.q_count(v), self.w_count(w).unwrap_or(0));
+        self.p_after(q, nw, q.and_then(|_| self.p_count(v, w)).unwrap_or(0), pw)
     }
 
     /// The successor layer of docs/spec/english-mixed.md §7.6: words with N(v,D->w) > 0 or N(D->w) > 0.

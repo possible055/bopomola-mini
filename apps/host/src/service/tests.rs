@@ -345,7 +345,8 @@ fn poll_dispatches_prediction_after_rerank_and_replays_until_ack() {
         paused.recv_timeout(wait).expect("rerank was not released");
         run_job(job)
     });
-    let auth = ConnAuth::default();
+    let (private, _, private_event) = crate::completion::test_event();
+    let auth = ConnAuth { completion: Some(private), ..ConnAuth::default() };
     let me = Owner { conn: 1, ctx: 1 };
     let keys = ['t', '6'];
     for c in keys {
@@ -385,8 +386,18 @@ fn poll_dispatches_prediction_after_rerank_and_replays_until_ack() {
     assert!(!commit.is_empty());
     assert!(utf16_to_string(&send_key(&svc, 1, 1, key_enter(), &auth).commit) == commit);
 
+    let (normal, _, normal_event) = crate::completion::test_event();
+    let auth = ConnAuth { may_learn_write: false, completion: Some(normal), ..ConnAuth::default() };
     for c in keys {
-        send_key(&svc, 1, 1, ch(c), &auth);
+        let key = ClientMsg::Key {
+            ctx: 1,
+            shown_snap: 0,
+            key: ch(c),
+            allow_learning: true,
+            full_width: false,
+            left_context: vec![],
+        };
+        assert!(matches!(svc.handle(1, key, &auth), Some(ServerMsg::Out(_))));
     }
     resume.send(()).unwrap();
     assert!(!svc.rerank_worker.wait_until_ready(me, wait));
@@ -395,6 +406,14 @@ fn poll_dispatches_prediction_after_rerank_and_replays_until_ack() {
     assert_eq!(preview.candidate_selected, 0);
     assert!(!preview.pending && !preview.pred_pending);
     assert!(preview.candidates == out.candidates);
+    drop(svc);
+    use windows::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows::Win32::System::Threading::WaitForSingleObject;
+    // SAFETY: the workers have joined; both wait-only handles are still owned here.
+    unsafe {
+        assert_eq!(WaitForSingleObject(private_event.0, 0), WAIT_TIMEOUT);
+        assert_eq!(WaitForSingleObject(normal_event.0, 0), WAIT_OBJECT_0);
+    }
 }
 
 fn type_until_reranked(svc: &InputService, keys: &str) -> (proto::Out, u64, proto::Out) {
@@ -791,9 +810,9 @@ fn a_failed_background_job_does_not_take_the_next_one_with_it() {
     });
 
     // The first job is running when the second one replaces it; then the first one fails.
-    worker.put(me, background_job());
+    worker.put(me, background_job(), Default::default());
     on_start.recv_timeout(WAIT).expect("the first job starts");
-    worker.put(me, background_job());
+    worker.put(me, background_job(), Default::default());
     go.send(()).unwrap();
     on_start.recv_timeout(WAIT).expect("the second job still starts");
     go.send(()).unwrap();
@@ -807,7 +826,7 @@ fn a_failed_background_job_ends_without_a_result() {
     let me = Owner { conn: 1, ctx: 1 };
     let tracer = Arc::new(DebugTracer::new(None, false));
     let worker = BackgroundWorker::spawn("test-worker", tracer, |_| panic!("every job fails"));
-    worker.put(me, background_job());
+    worker.put(me, background_job(), Default::default());
     worker.wait_until_ready(me, Duration::from_secs(30));
     assert!(worker.take_done(me).is_none());
     assert!(!worker.pending(me), "nobody keeps waiting for a job that failed");

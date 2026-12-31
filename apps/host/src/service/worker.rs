@@ -1,11 +1,12 @@
 use super::rerank::{Owner, Slots};
+use crate::completion::Completion;
 use crate::debug_trace::{DebugTracer, JobTraceMeta, sample_cpu};
 use bopomola_engine::api::{BackgroundJob, JobResult, PredTrace, RerankOutcome, RerankTrace};
 use bopomola_engine::engine::RerankWarmup;
 use bopomola_protocol::ids::BENCH_BUILD;
 use bopomola_winutil::guard;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 struct TracedJob {
@@ -15,6 +16,7 @@ struct TracedJob {
     owner: Owner,
     queued_at_us: Option<u64>,
     is_rerank: bool,
+    completion: Weak<Completion>,
 }
 
 #[allow(clippy::large_enum_variant)] // Keep the single worker slot inline without allocating on each key.
@@ -189,6 +191,9 @@ impl BackgroundWorker {
                         cv.notify_all();
                         (dropped, kept, latency)
                     };
+                    if kept && let Some(event) = tj.completion.upgrade() {
+                        event.signal();
+                    }
                     drop(dropped);
 
                     if trace_on {
@@ -250,7 +255,7 @@ impl BackgroundWorker {
         drop(old);
     }
 
-    pub(crate) fn put(&self, owner: Owner, job: BackgroundJob) -> bool {
+    pub(crate) fn put(&self, owner: Owner, job: BackgroundJob, completion: Weak<Completion>) -> bool {
         let Some(active) = &self.active else { return false };
         let (is_rerank, generation) = match &job {
             BackgroundJob::Rerank(j) => (true, j.generation()),
@@ -264,6 +269,7 @@ impl BackgroundWorker {
             owner,
             queued_at_us: trace_on.then(|| self.tracer.now_us()),
             is_rerank,
+            completion,
         };
         let (mu, cv) = &*active.shared;
         let (old, warmup) = {

@@ -9,6 +9,7 @@ use std::fmt;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BenchLoadError {
     Engine(EngineError),
+    PredictionIndex(crate::predidx::PredidxError),
     Model(TinyLmError),
     Backend(BackendFallback),
 }
@@ -17,6 +18,7 @@ impl fmt::Display for BenchLoadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Engine(e) => write!(f, "engine load error: {e:?}"),
+            Self::PredictionIndex(e) => write!(f, "{e}; rebuild the prediction and pack indexes with this version"),
             Self::Model(e) => write!(f, "model load error: {e}"),
             Self::Backend(b) => write!(f, "backend unavailable: {b:?}"),
         }

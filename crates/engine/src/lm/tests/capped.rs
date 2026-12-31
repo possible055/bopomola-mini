@@ -386,14 +386,11 @@ fn word_masks_equal_the_text_on_colloquial_words_and_crlf_files() {
     let rows_c = old.base.colloq_ranges().flatten().count();
     assert_eq!(rows_c, 2, "the colloquial entries: 只, a");
     // what the layer remembers of its rows: two words of the exempt packs (占, 站), four pack words in all (and 甲, b of the other pack), one forced
-    let l = layered.layer.as_ref().unwrap();
+    let view = layered.startup_view();
     let flagged = |bit: u8| {
-        l.ents
-            .iter()
-            .zip(&l.src)
-            .zip(&l.flags)
-            .filter(|((_, s), f)| **s == u32::MAX && **f & bit != 0)
-            .map(|((e, _), _)| layered.str_at(e.off, e.len))
+        (0..view.layer_len())
+            .filter(|&i| view.layer_src(i) == u32::MAX && view.layer_cap_class(i, "").1 & bit != 0)
+            .map(|i| view.word(view.core_ents() + i).to_string())
             .collect::<HashSet<_>>()
             .len()
     };

@@ -23,11 +23,9 @@ impl OneSyllable {
     fn build(capped: &CappedLexicon, lm: &Lm, rd: &ReadingDecode) -> Self {
         let lv = capped.base.startup_view();
         let mv = lm.startup_view();
-        let core = &capped.core.ents;
-        let mapped = core.temp_map();
+        let maps = capped.cent_maps();
         let model_id = |word: &str| {
-            let forced = capped.packs.binary_search_by(|&(off, len)| lv.str_at(off, len).as_str().cmp(word)).is_ok();
-            if forced { NO_ID } else { mv.word_id(word).unwrap_or(NO_ID) }
+            if capped.is_pack(word) { NO_ID } else { mv.word_id(word).unwrap_or(NO_ID) }
         };
         let mut readings = lv.single_readings();
         readings.sort_unstable_by_key(|(_, range)| range.start);
@@ -47,12 +45,8 @@ impl OneSyllable {
             }
 
             // The first plain row determines the score, but the decoder sees the capped order.
-            let entries = if range.start < core.len() {
-                core.to_vec_with_map(range.clone(), mapped.as_ref())
-            } else {
-                range.clone().map(|p| capped.cent(p)).collect()
-            };
-            for e in entries {
+            for p in range.clone() {
+                let e = capped.cent_with_map(p, Some(&maps));
                 let word = lv.str_at(e.off, e.len);
                 if let Some(c) = only_char(&word) {
                     chars.push((c, ids.len() as u32, scores[&c]));

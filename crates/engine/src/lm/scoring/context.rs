@@ -1,5 +1,7 @@
-use crate::lm::model::{Lm, LmLayout, NO_CLASS, U32ChunkIter, io_panic};
+// Adapted from Nanako0129/BopoMola v1.4.0 core/src/lm.rs (Apache-2.0).
+use crate::lm::model::{Lm, LmLayout, LmV2Layout, NO_CLASS, U32ChunkIter, io_panic};
 use crate::lm::{Scoring, pow10, word_term};
+#[cfg(test)]
 use crate::storage::block_cache::BLOCK_SIZE;
 
 /// A previous word as the probability function needs it: its vocabulary id (for the class term),
@@ -32,6 +34,10 @@ pub(crate) struct PlainCtx<'a> {
 impl PlainCtx<'_> {
     /// The successors with a non-zero count, `(model id, count)`, ascending by id.
     pub fn seen(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        self.seen_from(self.lm.raw.bytes())
+    }
+
+    pub(super) fn seen_from<'a>(&'a self, mapped: Option<&'a [u8]>) -> impl Iterator<Item = (u32, u32)> + 'a {
         let raw = &self.lm.raw;
         let len = self.hi - self.lo;
         let (nxt_off, mut counts) = match &self.lm.layout {
@@ -40,19 +46,50 @@ impl PlainCtx<'_> {
             }
             LmLayout::V2(v2) => (v2.edges_off, None),
         };
-        let edges = U32ChunkIter::new(raw, nxt_off + 4 * self.lo, len);
-        edges.enumerate().filter_map(move |(i, edge)| match &self.lm.layout {
-            LmLayout::V1 { .. } => {
-                let count = counts.as_mut().and_then(Iterator::next).unwrap_or_else(|| io_panic());
-                (count != 0).then_some((edge, count))
-            }
-            LmLayout::V2(v2) => {
-                let count = v2.next_count(raw, self.lo + i, (edge >> 24) as u8, &mut counts);
-                Some((edge & 0x00ff_ffff, count))
+        let mut edges = U32ChunkIter::new(raw, nxt_off + 4 * self.lo, len);
+        let mut overflow = None;
+        (self.lo..self.hi).filter_map(move |j| {
+            let edge = match mapped {
+                Some(bytes) => crate::le32(bytes, nxt_off + 4 * j),
+                None => edges.next().unwrap_or_else(|| io_panic()),
+            };
+            match &self.lm.layout {
+                LmLayout::V1 { cnt_off, .. } => {
+                    let count = match mapped {
+                        Some(bytes) => crate::le32(bytes, cnt_off + 4 * j),
+                        None => counts.as_mut().and_then(Iterator::next).unwrap_or_else(|| io_panic()),
+                    };
+                    (count != 0).then_some((edge, count))
+                }
+                LmLayout::V2(v2) => {
+                    let (wid, low) = (edge & 0x00ff_ffff, (edge >> 24) as u8);
+                    if wid as usize >= self.lm.v {
+                        io_panic();
+                    }
+                    let count = match mapped {
+                        Some(bytes) => LmV2Layout::resolve_count(low, || {
+                            let pos = overflow.get_or_insert_with(|| {
+                                bytes[v2.cnt_ov_idx_off..v2.cnt_ov_val_off]
+                                    .as_chunks::<4>()
+                                    .0
+                                    .partition_point(|&b| (u32::from_le_bytes(b) as usize) < j)
+                            });
+                            if *pos >= v2.n_ov_cnt || crate::le32(bytes, v2.cnt_ov_idx_off + 4 * *pos) as usize != j {
+                                io_panic();
+                            }
+                            let count = crate::le32(bytes, v2.cnt_ov_val_off + 4 * *pos);
+                            *pos += 1;
+                            count
+                        }),
+                        None => v2.next_count(raw, j, low, &mut counts),
+                    };
+                    Some((wid, count))
+                }
             }
         })
     }
 
+    #[cfg(test)]
     /// Nonzero successors in ascending, disjoint half-open word ID ranges.
     pub(crate) fn seen_in<'a>(&'a self, mut ranges: &'a [(u32, u32)]) -> impl Iterator<Item = (u32, u32)> + 'a {
         let raw = &self.lm.raw;
@@ -118,31 +155,24 @@ impl PlainCtx<'_> {
         (k as f64 - self.lm.d) / self.tot
     }
 
-    /// Kept-bigram (`k != 0`, without trigram or class backoff) coarse pre-ranking score used for top-K prefiltering.
-    pub(crate) fn word_kept(&self, cfg: Scoring, wid: u32, k: u32, lp: f64) -> f64 {
-        let pb = self.lm.kn_blend(self.lm.kn_beta_of(cfg), Some(wid), pow10(lp));
-        word_term(cfg.lam, self.kept(k) + self.back * pb, lp)
+    #[inline]
+    pub(crate) fn mixed(&self, pb: f64, pc: f64, emit: f64) -> f64 {
+        let (m1, mu) = self.mix();
+        m1 * pb + mu * pc * emit
     }
 
-    /// B(w): the back-off distribution for the word `w` with single-word term `pb` and no class mixing when either word has no class.
-    pub fn base(&self, w: Option<u32>, pb: f64) -> f64 {
-        if let (Some(c), Some(cv), Some(w)) = (&self.lm.classes, self.cv, w) {
-            let cw = c.cls(w as usize);
-            if cw != NO_CLASS {
-                return (1.0 - c.mu) * pb + c.mu * c.pc(cv, cw as usize) * c.emit(w as usize);
-            }
-        }
-        pb
+    #[inline]
+    pub(crate) fn seen_term(&self, k: u32, pb: f64, base: f64) -> f64 {
+        self.kept(k) + self.back * (pb - base)
+    }
+
+    pub(crate) fn pc_row(&self) -> Option<Vec<f64>> {
+        Some(self.lm.classes.as_ref()?.pc_row(self.cv?))
     }
 
     /// `(1 - mu, mu)` of the class mixing.
     pub fn mix(&self) -> (f64, f64) {
         self.lm.classes.as_ref().map_or((1.0, 0.0), |c| (1.0 - c.mu, c.mu))
-    }
-
-    /// Pc[cv][cw] of the context's class against the class `cw`, `None` when the context has no class.
-    pub fn pc(&self, cw: usize) -> Option<f64> {
-        Some(self.lm.classes.as_ref()?.pc(self.cv?, cw))
     }
 }
 

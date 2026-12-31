@@ -203,7 +203,10 @@ impl Cache {
         let path = dir.join("tinylm.sjtp");
         let tmp;
         let bytes = match &model.raw {
-            SjtlBytes::Map(m) => &m[..],
+            SjtlBytes::Map(m) => {
+                tmp = m.temp_map().map_err(|_| CacheUnavailable)?;
+                &tmp[..]
+            }
             SjtlBytes::Mem(v) => &v[..],
             SjtlBytes::File(f) => {
                 tmp = f.temp_map().ok_or(CacheUnavailable)?;
@@ -259,6 +262,37 @@ impl super::Packed {
         run(buf)
     }
 
+    pub(in crate::tinylm) fn target_logit(
+        &self,
+        model: &TinyLm,
+        hidden: &[f32],
+        target: usize,
+    ) -> Result<f32, TinyLmError> {
+        let Weights::Q8 { scales, .. } = &model.emb.w else { return Err(TinyLmError::Format) };
+        let section = &self.cache.sections[0];
+        let cols = section.n.div_ceil(N);
+        let col = target / N;
+        let start = col * N;
+        let scale = &scales[start..(start + N).min(section.n)];
+        let mut logits = [0.0; N];
+        let tmp: [Packet; 4] = if let Some(mapped) = self.cache.mapped(section) {
+            std::array::from_fn(|i| mapped[i * cols + col])
+        } else {
+            let t = trace::start();
+            let mut packets = [ZERO_PACKET; 4];
+            for (i, item) in packets.iter_mut().enumerate() {
+                self.cache.read(section.first + i * cols + col, std::slice::from_mut(item))?;
+            }
+            trace::record(|st| {
+                st.logits_q8_read_us += trace::elapsed_us(t);
+                st.logits_q8_read_bytes += size_of_val(&packets) as u64;
+            });
+            packets
+        };
+        self.logits::<true>(hidden, scale, &mut logits, 1, 0, &tmp)?;
+        Ok(logits[target % N])
+    }
+
     pub(in crate::tinylm) fn for_each_head(
         &self,
         model: &TinyLm,
@@ -288,9 +322,11 @@ impl super::Packed {
     }
 }
 
+// SAFETY: Packet contains only integer vectors, for which all-zero bits are valid.
+const ZERO_PACKET: Packet = unsafe { std::mem::zeroed() };
+
 pub(in crate::tinylm) fn packet_buffer() -> Box<[Packet]> {
-    // SAFETY: Packet contains only integer vectors, for which all-zero bits are valid.
-    vec![unsafe { std::mem::zeroed() }; BUFFER_PACKETS].into_boxed_slice()
+    vec![ZERO_PACKET; BUFFER_PACKETS].into_boxed_slice()
 }
 
 struct HashWriter<'a, W> {

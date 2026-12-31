@@ -1,14 +1,15 @@
+// Adapted from Nanako0129/BopoMola v1.4.0 core/src/lib.rs (Apache-2.0) for Mini's local block reads.
 use super::binary as lexbin;
-use super::{CoreBytes, Layer, Reading, Tab};
+use super::layer::LayerView;
+use super::{CoreBytes, Reading, Tab};
 use crate::block_cache;
 
-/// The key of a reading: its syllable ids, either borrowed from a pool (`Slice` or `Narrow`), stack-inlined up to 16 ids (`Inline`),
+/// The key of a reading: its syllable ids, either borrowed from a pool (`Slice`), stack-inlined up to 16 ids (`Inline`),
 /// or heap-boxed up to `lexbin::MAX_KEY_LEN` ids (`Heap`) when read through `BlockFile`. Two keys compare and hash by their logical `u32`
 /// syllable id sequence regardless of backing variant.
 #[derive(Clone, Debug)]
 pub(crate) enum KeyIds<'a> {
     Slice(&'a [[u8; 4]]),
-    Narrow(&'a [u16]),
     Inline { buf: [u32; 16], len: u8 },
     Heap(Box<[u32]>),
 }
@@ -65,7 +66,6 @@ impl<'a> KeyIds<'a> {
     fn get_unchecked_idx(&self, i: usize) -> u32 {
         match self {
             KeyIds::Slice(s) => u32::from_le_bytes(s[i]),
-            KeyIds::Narrow(s) => u32::from(s[i]),
             KeyIds::Inline { buf, .. } => buf[i],
             KeyIds::Heap(s) => s[i],
         }
@@ -74,7 +74,6 @@ impl<'a> KeyIds<'a> {
     pub(crate) fn len(&self) -> usize {
         match self {
             KeyIds::Slice(s) => s.len(),
-            KeyIds::Narrow(s) => s.len(),
             KeyIds::Inline { len, .. } => (*len as usize).min(16),
             KeyIds::Heap(s) => s.len(),
         }
@@ -88,7 +87,6 @@ impl<'a> KeyIds<'a> {
     pub(crate) fn first(&self) -> Option<u32> {
         match self {
             KeyIds::Slice(s) => s.first().map(|b| u32::from_le_bytes(*b)),
-            KeyIds::Narrow(s) => s.first().copied().map(u32::from),
             KeyIds::Inline { buf, len } => (*len > 0).then(|| buf[0]),
             KeyIds::Heap(s) => s.first().copied(),
         }
@@ -270,7 +268,7 @@ pub(crate) struct Keys<'a> {
     pub(crate) bytes: &'a CoreBytes,
     pub(crate) readings: Tab,
     pub(crate) key_pool: Tab,
-    pub(crate) layer: Option<&'a Layer>,
+    pub(super) layer: Option<LayerView<'a>>,
 }
 
 impl<'a> Keys<'a> {
@@ -283,21 +281,7 @@ impl<'a> Keys<'a> {
                 CoreBytes::Cached(bf) => key_at_cached(bf, self.key_pool, &reading_at_cached(bf, self.readings, r)),
             }
         } else {
-            let l = self.layer.expect("a layer reading index");
-            l.key_of(r - self.readings.n)
-        }
-    }
-
-    /// `key_of`, a `Cached` image read through `lb` (a scan reading the keys of many readings of a few blocks, PERKEY-LOOKUP-1 §1.2).
-    #[inline]
-    pub(crate) fn key_of_local(&self, lb: &mut block_cache::LocalBlocks, r: usize) -> KeyIds<'a> {
-        match self.bytes {
-            CoreBytes::Cached(bf) if r < self.readings.n => {
-                let mut read = |o: usize, d: &mut [u8]| lb.read_exact_at(bf, o, d);
-                let rd = reading_at_with(&mut read, self.readings, r);
-                key_at_with(&mut read, self.key_pool, &rd)
-            }
-            _ => self.key_of(r),
+            self.layer.expect("a layer reading index").key(r - self.readings.n)
         }
     }
 }

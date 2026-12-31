@@ -79,6 +79,19 @@ thread_local! {
     static TIMERS: RefCell<[TimerSlot; TIMER_COUNT]> = const { RefCell::new([const { None }; TIMER_COUNT]) };
 }
 
+pub(crate) fn poll_ready(generation: u64) {
+    let svc = TIMERS
+        .try_with(|cell| {
+            let slots = cell.try_borrow().ok()?;
+            slots[TimerKind::Poll as usize].as_ref().map(|(_, svc)| svc.clone())
+        })
+        .ok()
+        .flatten();
+    if let Some(svc) = svc {
+        svc.poll_ready(generation);
+    }
+}
+
 unsafe extern "system" fn timer_proc(_hwnd: HWND, _msg: u32, id: usize, _time: u32) {
     guard::run(
         (),
